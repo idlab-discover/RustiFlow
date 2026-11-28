@@ -396,3 +396,9 @@ measurements.
 With the sibling `concap` repository and a Kubernetes cluster,
 `./scripts/concap_smoke.sh ../concap nmap-tcp-syn-version.yaml` runs a small
 end-to-end capture and reprocesses it with the local checkout.
+
+For physical realtime benchmarks, the [host Ethernet gauntlet](docs/ethernet-gauntlet.md)
+stages Linux pktgen trials on a directly cabled pair of NICs with CAIDA-derived
+packet sizes and rates from 1 to 400 Gbit/s.
+The [DuckDB benchmark history](docs/benchmark-history.md) records matrix subsets,
+resource measurements and experiment outcomes across builds.
