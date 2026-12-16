@@ -37,11 +37,14 @@ history: `git show 2cd5df81:docs/profiling/overnight-<name>.md`.
    (at most 320 KiB with the 128-packet batches used in the experiment).
    Paced live capture used 3.4–3.6% fewer cycles per frame. Full-feature replay
    stayed within 1.4%.
-5. **Staged lookup.** Groups of eight packets are hashed and probed and their
-   flows are prefetched before being applied in order. At 262,144 flows it
-   saved 20.5% of cycles in the isolated hit loop and raised replay 4.8–5.2%.
-   At 650 kpps on veth it used 5.3% more cycles per frame. It also switches
-   the table to hashbrown's `HashTable`.
+5. **Staged lookup.** This build switches to hashbrown's `HashTable`. With
+   the environment switch enabled on Linux x86-64, workers probe the control
+   bytes three packets ahead and prefetch the first candidate entry. Workers
+   check the complete key in packet order, repeating lookup after a false
+   match, eviction or resize. On six Ryzen cores at 100,000 flows the rolling
+   window reached 13.07 Mpps versus 11.45 for the previous groups of eight.
+   With all cores available the difference from the default table was within
+   run-to-run variation. This remains opt-in.
 6. **Deadline index.** With one-second expiration checks, ordered mostly-live
    replay rose from 2.10 to 3.02 Mpps and churn from 1.40 to 1.82 Mpps. At the
    default 60-second interval it cost 6.8% more cycles per packet and ran 4.6%

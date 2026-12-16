@@ -1,41 +1,41 @@
-use std::{
-    arch::x86_64::{_mm_prefetch, _MM_HINT_T0},
-    mem::size_of,
-};
+use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
 
 use super::{FlowTable, PacketLookup};
 use crate::{packet_features::PacketFeatures, Flow};
 
-const LOOKAHEAD: usize = 8;
-const PREFETCH_BYTES: usize = 256;
+const LOOKAHEAD: usize = 3;
 
 impl<T: Flow> FlowTable<T> {
-    pub(super) async fn process_staged_batch(&mut self, packets: &[PacketFeatures]) {
-        let (chunks, remainder) = packets.as_chunks::<LOOKAHEAD>();
-        for chunk in chunks {
-            let mut lookups: [PacketLookup; LOOKAHEAD] =
-                std::array::from_fn(|i| self.packet_lookup(&chunk[i]));
-            for lookup in &mut lookups {
-                lookup.bucket_hint = self
-                    .flow_map
-                    .find_bucket_index(lookup.hash, |entry| entry.key == lookup.key);
-                if let Some(entry) = lookup.bucket_hint.and_then(|i| self.flow_map.get_bucket(i)) {
-                    let address = std::ptr::from_ref(&entry.flow).cast::<i8>();
-                    for offset in (0..size_of::<T>().min(PREFETCH_BYTES)).step_by(64) {
-                        // SAFETY: x86-64 guarantees SSE. Each address is inside
-                        // the live flow, which is only borrowed during staging.
-                        unsafe { _mm_prefetch::<_MM_HINT_T0>(address.add(offset)) };
-                    }
-                }
-            }
-            for (packet, lookup) in chunk.iter().zip(lookups) {
-                self.check_and_export_expired_flows(packet.timestamp_us)
-                    .await;
-                self.apply_lookup(packet, lookup).await;
+    fn stage_lookup(&self, packet: &PacketFeatures) -> PacketLookup {
+        let mut lookup = self.packet_lookup(packet);
+        // Probe the compact control bytes only. Comparing keys here would wait
+        // for the very cache miss we want to overlap with earlier updates.
+        // apply_lookup checks the full key and retries on a stale or false hint.
+        lookup.bucket_hint = self.flow_map.iter_hash_buckets(lookup.hash).next();
+        if let Some(entry) = lookup.bucket_hint.and_then(|i| self.flow_map.get_bucket(i)) {
+            let address = std::ptr::from_ref(entry).cast::<i8>();
+            for offset in (0..size_of_val(entry)).step_by(64) {
+                // SAFETY: x86-64 guarantees SSE. These addresses are inside
+                // the live entry and are never retained across updates.
+                unsafe { _mm_prefetch::<_MM_HINT_T0>(address.add(offset)) };
             }
         }
-        for packet in remainder {
-            self.process_packet(packet).await;
+        lookup
+    }
+
+    pub(super) async fn process_staged_batch(&mut self, packets: &[PacketFeatures]) {
+        // Stage packet i + LOOKAHEAD before applying packet i. Only keys and
+        // bucket indices survive a table mutation, never entry references.
+        let mut future = packets.iter();
+        let mut pending: [Option<PacketLookup>; LOOKAHEAD] =
+            std::array::from_fn(|_| future.next().map(|packet| self.stage_lookup(packet)));
+        for (index, packet) in packets.iter().enumerate() {
+            let next = future.next().map(|packet| self.stage_lookup(packet));
+            let lookup = std::mem::replace(&mut pending[index % LOOKAHEAD], next)
+                .expect("each packet was staged once");
+            self.check_and_export_expired_flows(packet.timestamp_us)
+                .await;
+            self.apply_lookup(packet, lookup).await;
         }
     }
 }
@@ -85,7 +85,7 @@ mod tests {
             packet(3, 2_000_004), // sweep removes the hinted flow before this hit
             packet(3, 2_000_005),
             packet(4, 2_000_020), // idle expiration without a sweep
-            packet(1, 2_100_000), // scalar tail
+            packet(1, 2_100_000), // final pending lookup
         ];
         if staged {
             table.process_staged_batch(&batch).await;
@@ -101,6 +101,32 @@ mod tests {
             rows.push((flow.dump(), flow.basic_flow.flow_expire_cause));
         }
         rows
+    }
+
+    #[tokio::test]
+    async fn a_false_hash_candidate_never_updates_another_flow() {
+        let (sender, mut receiver) = mpsc::channel(4);
+        let mut table = FlowTable::<RustiFlow>::new(60, 60, None, sender, 60);
+        let first = packet(1, 0);
+        let second = packet(2, 1);
+        table.process_packet(&first).await;
+        let wrong_slot = table.stage_lookup(&first).bucket_hint.unwrap();
+        // Force a partial hash match even with a random per-table seed.
+        let mut lookup = table.packet_lookup(&second);
+        lookup.bucket_hint = Some(wrong_slot);
+        table.apply_lookup(&second, lookup).await;
+        table.process_staged_batch(&[]).await;
+        table.process_staged_batch(&[packet(2, 2)]).await;
+        table.export_all_flows(2).await;
+        drop(table);
+        let mut counts = Vec::new();
+        while let Some(flow) = receiver.recv().await {
+            counts.push((
+                flow.basic_flow.ip_source,
+                flow.packet_len_stats.flow_count(),
+            ));
+        }
+        assert_eq!(counts, [(first.source_ip, 1), (second.source_ip, 2)]);
     }
 
     #[tokio::test]
