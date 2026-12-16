@@ -154,6 +154,18 @@ mod tests {
     }
 
     #[test]
+    fn uninterrupted_bulk_counts_more_than_four_gibibytes() {
+        let mut bulk = BulkStats::new();
+        let mut p = packet(0);
+        p.length = u16::MAX;
+        for _ in 0..65_538 {
+            bulk.update(&p, true, 0);
+        }
+        bulk.close(0, FlowExpireCause::ExporterShutdown);
+        assert_eq!(bulk.fwd_bulk_payload_size.get_total(), 65_538.0 * 65_535.0);
+    }
+
+    #[test]
     fn bulk_rates_preserve_microseconds_and_use_seconds() {
         for forward in [true, false] {
             for (times, duration_ms, rate) in [

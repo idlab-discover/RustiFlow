@@ -12,7 +12,7 @@ pub struct BulkState {
     pub start_time: i64,
     pub last_time: i64,
     pub packet_count: u32,
-    pub size: u32,
+    pub size: u64,
 }
 
 impl BulkState {
@@ -21,13 +21,13 @@ impl BulkState {
             start_time,
             last_time: start_time,
             packet_count: 1,
-            size: packet_len as u32,
+            size: u64::from(packet_len),
         }
     }
 
     pub fn update(&mut self, packet_len: u16, timestamp: i64) {
         self.packet_count += 1;
-        self.size += packet_len as u32;
+        self.size += u64::from(packet_len);
         self.start_time = self.start_time.min(timestamp);
         self.last_time = self.last_time.max(timestamp);
     }
