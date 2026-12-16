@@ -7,17 +7,19 @@ const MIN_BULK_PACKETS: u32 = 4;
 const BULK_IDLE_US: i64 = 1_000_000;
 
 #[derive(Clone)]
-pub struct BulkState {
+struct BulkState {
+    forward: bool,
     // Timestamps retain integer microseconds from PacketFeatures.
-    pub start_time: i64,
-    pub last_time: i64,
-    pub packet_count: u32,
-    pub size: u64,
+    start_time: i64,
+    last_time: i64,
+    packet_count: u32,
+    size: u64,
 }
 
 impl BulkState {
-    pub fn new(start_time: i64, packet_len: u16) -> Self {
+    fn new(start_time: i64, packet_len: u16, forward: bool) -> Self {
         Self {
+            forward,
             start_time,
             last_time: start_time,
             packet_count: 1,
@@ -25,7 +27,7 @@ impl BulkState {
         }
     }
 
-    pub fn update(&mut self, packet_len: u16, timestamp: i64) {
+    fn update(&mut self, packet_len: u16, timestamp: i64) {
         self.packet_count += 1;
         self.size += u64::from(packet_len);
         self.start_time = self.start_time.min(timestamp);
@@ -36,8 +38,8 @@ impl BulkState {
 #[repr(C)]
 #[derive(Clone)]
 pub struct BulkStats {
-    fwd_bulk_state: Option<BulkState>,
-    bwd_bulk_state: Option<BulkState>,
+    // A direction change ends the previous bulk, so at most one is open.
+    current: Option<BulkState>,
 
     pub fwd_bulk_payload_size: FeatureStats,
     pub fwd_bulk_packets: FeatureStats,
@@ -56,12 +58,11 @@ impl BulkStats {
             fwd_bulk_payload_size: FeatureStats::new(),
             fwd_bulk_packets: FeatureStats::new(),
             fwd_bulk_duration: FeatureStats::new(),
-            fwd_bulk_state: None,
+            current: None,
 
             bwd_bulk_payload_size: FeatureStats::new(),
             bwd_bulk_packets: FeatureStats::new(),
             bwd_bulk_duration: FeatureStats::new(),
-            bwd_bulk_state: None,
         }
     }
 
@@ -85,11 +86,11 @@ impl BulkStats {
 
     /// Finalize a BulkState (if it meets the minimum packet threshold),
     /// adding its stats to the appropriate FeatureStats.
-    fn finalize_bulk(&mut self, bulk: BulkState, is_fwd: bool) {
+    fn finalize_bulk(&mut self, bulk: BulkState) {
         if bulk.packet_count >= MIN_BULK_PACKETS {
             let duration_ms = (bulk.last_time - bulk.start_time) as f64 / 1_000.0;
 
-            if is_fwd {
+            if bulk.forward {
                 self.fwd_bulk_packets.add_value(bulk.packet_count as f64);
                 self.fwd_bulk_payload_size.add_value(bulk.size as f64);
                 self.fwd_bulk_duration.add_value(duration_ms);
@@ -100,76 +101,33 @@ impl BulkStats {
             }
         }
     }
-
-    /// Finalize the current bulk (if any) for the given direction.
-    pub fn finalize_current_bulk(&mut self, is_fwd: bool) {
-        let old_bulk = if is_fwd {
-            self.fwd_bulk_state.take()
-        } else {
-            self.bwd_bulk_state.take()
-        };
-
-        if let Some(bulk) = old_bulk {
-            self.finalize_bulk(bulk, is_fwd);
-        }
-    }
 }
 
 impl FlowFeature for BulkStats {
-    /// Update the bulk logic for a given packet and direction.
-    /// Logic adopted from CICFlowMeter's bulk feature, but adjusted for capturing stats on bulk finish.
     fn update(&mut self, packet: &PacketFeatures, is_forward: bool, _last_timestamp: i64) {
-        let current_ts = packet.timestamp_us;
-        // 1. Skip zero-length packets
-        let packet_len = packet.length;
-        if packet_len == 0 {
+        if packet.length == 0 {
             return;
         }
 
-        // Pick which bulk_state Option we modify (fwd or bwd).
-        let bulk_opt = if is_forward {
-            &mut self.fwd_bulk_state
-        } else {
-            &mut self.bwd_bulk_state
-        };
-
-        // We'll store any finished bulk here, finalize it once we drop `bulk_opt`
-        let mut old_bulk: Option<BulkState> = None;
-
-        match bulk_opt.as_mut() {
-            // 2. If there's an existing bulk in progress:
-            Some(current_bulk) => {
-                let gap_us = current_ts - current_bulk.last_time;
-
-                if gap_us > BULK_IDLE_US {
-                    // The old bulk has ended -> remove it
-                    old_bulk = bulk_opt.take();
-                    // Start a fresh bulk with the current packet
-                    *bulk_opt = Some(BulkState::new(current_ts, packet.length));
-                } else {
-                    // Continue the same bulk
-                    current_bulk.update(packet.length, current_ts);
-                }
-            }
-            // 3. If there's no bulk in progress, start one
-            None => {
-                *bulk_opt = Some(BulkState::new(current_ts, packet.length));
-                // Finalize bulk in the other direction since we're starting a new bulk in this direction
-                self.finalize_current_bulk(!is_forward);
+        if let Some(bulk) = &mut self.current {
+            if bulk.forward == is_forward
+                && packet.timestamp_us.saturating_sub(bulk.last_time) <= BULK_IDLE_US
+            {
+                bulk.update(packet.length, packet.timestamp_us);
+                return;
             }
         }
 
-        // 4. Now that we're done borrowing `bulk_opt`,
-        //    we can safely finalize the old bulk.
-        if let Some(bulk) = old_bulk {
-            self.finalize_bulk(bulk, is_forward);
+        let next = BulkState::new(packet.timestamp_us, packet.length, is_forward);
+        if let Some(previous) = self.current.replace(next) {
+            self.finalize_bulk(previous);
         }
     }
 
     fn close(&mut self, _last_timestamp: i64, _cause: FlowExpireCause) {
-        // Finalize any active bulks in both directions
-        self.finalize_current_bulk(true);
-        self.finalize_current_bulk(false);
+        if let Some(bulk) = self.current.take() {
+            self.finalize_bulk(bulk);
+        }
     }
 
     fn write_fields(&self, output: &mut impl Record) {

@@ -166,6 +166,29 @@ mod tests {
     }
 
     #[test]
+    fn zero_length_packets_do_not_split_alternating_bulks() {
+        let mut bulk = BulkStats::new();
+        for (i, forward) in [true, false, true].into_iter().enumerate() {
+            for j in 0..4 {
+                let mut p = packet((4 * i + j) as i64);
+                p.length = if forward { 100 } else { 200 };
+                bulk.update(&p, forward, 0);
+                bulk.update(&packet(p.timestamp_us), !forward, 0);
+            }
+        }
+        bulk.close(12, FlowExpireCause::ExporterShutdown);
+        assert_eq!(
+            (
+                bulk.fwd_bulk_packets.get_count(),
+                bulk.bwd_bulk_packets.get_count(),
+                bulk.fwd_bulk_payload_size.get_total(),
+                bulk.bwd_bulk_payload_size.get_total(),
+            ),
+            (2, 1, 800.0, 800.0)
+        );
+    }
+
+    #[test]
     fn bulk_rates_preserve_microseconds_and_use_seconds() {
         for forward in [true, false] {
             for (times, duration_ms, rate) in [
