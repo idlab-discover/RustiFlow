@@ -79,7 +79,9 @@ where
         }
 
         if let Some(features) = decode_frame(packet.data, timestamp_us, T::CAPTURE_TCP_PAYLOAD) {
-            dispatcher.dispatch(features).await;
+            if let Some(shard) = dispatcher.push(features) {
+                dispatcher.send_pending(shard).await;
+            }
         }
     }
     if let Some(timestamp_us) = last_timestamp_us {
@@ -512,14 +514,14 @@ impl ShardDispatcher {
         }
     }
 
-    async fn dispatch(&mut self, packet_features: PacketFeatures) {
+    /// Only a full batch needs an asynchronous channel send.
+    fn push(&mut self, packet_features: PacketFeatures) -> Option<usize> {
         let shard_index = self
             .selector
             .shard_index(&packet_features.biflow_key_value());
-        self.pending[shard_index].push(packet_features);
-        if self.pending[shard_index].len() >= SHARD_BATCH_SIZE {
-            self.send_pending(shard_index).await;
-        }
+        let batch = &mut self.pending[shard_index];
+        batch.push(packet_features);
+        (batch.len() >= SHARD_BATCH_SIZE).then_some(shard_index)
     }
 
     /// Sends every partially filled batch.
