@@ -15,7 +15,7 @@ def checksum(data):
     return total ^ 65535
 
 
-def packet(flow, reverse):
+def packet(flow, reverse, frame_bytes=None):
     ipv6 = flow % 2
     macs = (bytes.fromhex("020000000001"), bytes.fromhex("020000000002"))
     source_mac, destination_mac = macs[::-1] if reverse else macs
@@ -32,7 +32,10 @@ def packet(flow, reverse):
     ports = (10000 + flow // 2, 20000 + flow // 2)
     if reverse:
         ports = ports[::-1]
-    payload = bytes(24 if flow % 4 < 2 else 448)
+    if frame_bytes is None:
+        payload = bytes(24 if flow % 4 < 2 else 448)
+    else:
+        payload = bytes(frame_bytes - (62 if ipv6 else 42))
     length = 8 + len(payload)
     udp = struct.pack("!4H", *ports, length, 0)
     if ipv6:

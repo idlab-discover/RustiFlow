@@ -1,0 +1,111 @@
+"""Measure full RustiFlow capture through Parquet close on an isolated Linux veth."""
+
+import argparse
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+import duckdb
+
+from generate_pcap import packet
+
+
+# Only the Parquet file goes to stdout. Capture and clock readings go to stderr.
+TRIAL = """
+set -eu
+ip link add cap0 numrxqueues 8 numtxqueues 8 type veth peer name send0 numrxqueues 8 numtxqueues 8
+ip link set cap0 mtu 65535 address 02:00:00:00:01:02 promisc on up
+ip link set send0 mtu 65535 address 02:00:00:00:00:01 up
+taskset -c "$1" /rustiflow -f rustiflow --threads 8 --export-path /tmp/result.parquet \
+    realtime cap0 --ingress-only >/tmp/capture.log 2>&1 &
+pid=$!
+trap 'cat /tmp/capture.log >&2' EXIT
+for i in {1..300}; do
+    grep -q 'Waiting for Ctrl-C' /tmp/capture.log && break
+    kill -0 "$pid"
+    sleep 0.02
+done
+grep -q 'Waiting for Ctrl-C' /tmp/capture.log
+/bench/sender "$2" "$3" "$4" >&2
+kill -INT "$pid"
+wait "$pid"
+echo "close_ns=$(/bench/sender)" >&2
+echo "rx=$(cat /sys/class/net/cap0/statistics/rx_packets) bytes=$(cat /sys/class/net/cap0/statistics/rx_bytes)" >&2
+cat /tmp/result.parquet
+"""
+
+
+def check_export(path, passes, frame_bytes):
+    rows = duckdb.read_parquet(str(path))
+    totals = rows.aggregate(
+        "count(*), count(distinct flow_id), sum(packet_count), "
+        "min(fwd_packet_count), max(fwd_packet_count), "
+        "min(bwd_packet_count), max(bwd_packet_count), sum(packet_len_total)"
+    ).fetchall()[0]
+    packets = 20_000 * passes
+    expected = (10_000, 10_000, packets, passes, passes, passes, passes,
+                packets * (frame_bytes - 14))
+    if len(rows.columns) != 203 or totals != expected:
+        raise ValueError(f"unexpected Parquet export: {len(rows.columns)} columns, {totals}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path, help="new Parquet file")
+    parser.add_argument("--binary", type=Path, default=Path("target/release/rustiflow"))
+    parser.add_argument("--objects", type=Path, default=Path("target/bpfel-unknown-none/debug"))
+    parser.add_argument("--frame-bytes", type=int, default=1514, help="Ethernet bytes excluding FCS")
+    parser.add_argument("--passes", type=int, default=500, help="20,000 packets per pass")
+    parser.add_argument("--senders", type=int, default=8, help="pin senders starting at CPU 0")
+    parser.add_argument("--capture-cpus", default="8-15,24-31")
+    args = parser.parse_args()
+    if not (62 <= args.frame_bytes <= 9014 and 1 <= args.passes <= 30_000 and 1 <= args.senders <= 16):
+        parser.error("requires 62–9014 bytes, 1–30000 passes and 1–16 senders")
+    if args.output.exists():
+        parser.error(f"output already exists: {args.output}")
+    binary = args.binary.resolve(strict=True)
+    objects = args.objects.resolve(strict=True)
+    with tempfile.TemporaryDirectory(dir="target") as tmp:
+        work = Path(tmp).resolve()
+        source = Path(__file__).with_name("veth_sender.c")
+        subprocess.run(["cc", "-O3", "-Wall", "-pthread", source, "-o", work / "sender"], check=True)
+        with (work / "frames").open("wb") as out:
+            for reverse in (False, True):
+                for flow in range(10_000):
+                    out.write(packet(flow, reverse, args.frame_bytes))
+        command = [
+            "docker", "run", "--rm", "--network", "none", "--ulimit", "memlock=-1",
+            "--cap-add", "NET_ADMIN", "--cap-add", "BPF", "--cap-add", "PERFMON",
+            "--sysctl", "net.ipv6.conf.all.disable_ipv6=1",
+            "-v", f"{work}:/bench:ro", "-v", f"{binary}:/rustiflow:ro", "-v", f"{objects}:/objects:ro",
+            "-e", "RUSTIFLOW_EBPF_DIR=/objects", "-e", "RUST_LOG=info",
+            "archlinux:base", "bash", "-c", TRIAL, "trial", args.capture_cpus,
+            str(args.senders), str(args.passes), str(args.frame_bytes),
+        ]
+        result = work / "result.parquet"
+        with result.open("wb") as out:
+            trial = subprocess.run(command, stdout=out, stderr=subprocess.PIPE, text=True)
+        print(trial.stderr, end="")
+        trial.check_returncode()
+        counters = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", trial.stderr)}
+        packets = args.passes * 20_000
+        if counters["sent"] != packets or counters["rx"] != packets or counters["bytes"] != packets * args.frame_bytes:
+            raise ValueError("sender and veth counters disagree")
+        for family in ("ipv4", "ipv6"):
+            expected = (f"ingress-{family}: matched_packets={packets // 2}, "
+                        f"submitted_events={packets // 2}, dropped_packets=0")
+            if expected not in trial.stderr:
+                raise ValueError(f"missing TC accounting for {family}")
+        check_export(result, args.passes, args.frame_bytes)
+        with result.open("rb") as src, args.output.open("xb") as dst:
+            shutil.copyfileobj(src, dst)
+    for label, key in [("delivery", "end_ns"), ("through writer close", "close_ns")]:
+        ns = counters[key] - counters["start_ns"]
+        print(f"{label} {ns / 1e9:.3f} s, {packets * 1000 / ns:.3f} Mpps, "
+              f"{counters['bytes'] * 8 / ns:.3f} Gbit/s of veth RX bytes")
+
+
+if __name__ == "__main__":
+    main()

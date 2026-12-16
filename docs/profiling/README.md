@@ -21,6 +21,38 @@ after creating `target/`. Record actual offered and delivered rates, sequence
 gaps, drops and packet totals in the closed file. Each full-duplex pair of
 rows represents a single simultaneous trial. Repetition zero is the warmup.
 
+## Isolated veth throughput
+
+On Linux with Docker, a C compiler, Python and DuckDB, run from the repo root.
+The example uses a 16-core Ryzen with SMT siblings numbered 16–31. Adjust
+the CPU sets for your machine. Sender threads start at CPU 0.
+
+```bash
+cargo xtask ebpf-ipv4
+cargo xtask ebpf-ipv6
+cargo build --release -p rustiflow
+uv run --no-project --with duckdb python -B docs/profiling/veth_throughput.py \
+  --senders 12 --capture-cpus 12-15,28-31 --frame-bytes 9014 --passes 15000 \
+  target/jumbo.parquet
+```
+
+The runner creates a private veth pair inside a disposable `archlinux:base`
+container with no external network. It grants the container NET_ADMIN, BPF
+and PERFMON and loads the TC classifiers on the capture peer. Use trusted
+binaries and objects. Override the defaults with `--binary` and `--objects`
+for paired trials. Choose a new output path per run.
+
+Each pass sends one packet in each direction of 10,000 synthetic UDP flows,
+half IPv4 and half IPv6, all entering at the same hook. The fixture stays in
+memory across passes. Try 1514 for a standard MTU. Eight flow workers export
+the full RustiFlow schema. The runner checks veth frames and bytes, TC counters
+by family, schema width, distinct flows, direction counts and total IP bytes.
+These checks cannot detect a lost packet replaced by a duplicate in the same
+direction. Timing starts at sender release and ends at sender completion or
+after capture shutdown and writer close. Both rates count veth RX bytes,
+excluding FCS, preamble and interframe gap. Traffic generation shares the host
+with capture. These trials cannot validate a physical NIC.
+
 ## Baseline workflow
 
 Run from the repository root. Pin timings to one set of physical cores (on nuccore, CPUs 0–5 are its six P-cores). Use the same Rust toolchains, packet counts, flow counts, worker counts, and output destination for before/after comparisons. The scripts are Bash and take an output directory and a pcap path.
