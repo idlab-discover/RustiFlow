@@ -33,21 +33,21 @@ impl BulkState {
     }
 }
 
+#[repr(C)]
 #[derive(Clone)]
 pub struct BulkStats {
+    fwd_bulk_state: Option<BulkState>,
+    bwd_bulk_state: Option<BulkState>,
+
     pub fwd_bulk_payload_size: FeatureStats,
     pub fwd_bulk_packets: FeatureStats,
     /// Exported duration statistics are fractional milliseconds.
     pub fwd_bulk_duration: FeatureStats,
-    // Tracks "bulk in progress" state
-    fwd_bulk_state: Option<BulkState>,
 
     pub bwd_bulk_payload_size: FeatureStats,
     pub bwd_bulk_packets: FeatureStats,
     /// Exported duration statistics are fractional milliseconds.
     pub bwd_bulk_duration: FeatureStats,
-    // Tracks "bulk in progress" state
-    bwd_bulk_state: Option<BulkState>,
 }
 
 impl BulkStats {

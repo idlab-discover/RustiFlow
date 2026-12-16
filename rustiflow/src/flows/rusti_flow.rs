@@ -24,22 +24,25 @@ use super::{
 };
 
 /// Represents a Rusti Flow, a super-set of features from CICFlowMeter, CIDDS, NFStream and more.
+// Keep the measurements updated on every packet contiguous. The bulk and
+// active/idle summaries at the far end change only at period boundaries.
+#[repr(C)]
 #[derive(Clone)]
 pub struct RustiFlow {
     pub basic_flow: BasicFlow,
     pub packet_len_stats: PacketLengthStats,
-    pub iat_stats: IATStats,
-    pub tcp_flags_stats: TcpFlagStats,
     pub header_len_stats: HeaderLengthStats,
     pub payload_len_stats: PayloadLengthStats,
-    pub bulk_stats: BulkStats,
-    pub subflow_stats: SubflowStats,
-    pub active_idle_stats: ActiveIdleStats,
-    pub icmp_stats: IcmpStats,
-    pub retransmission_stats: RetransmissionStats,
-    pub tcp_quality_stats: TcpQualityStats,
     pub window_size_stats: WindowSizeStats,
+    pub iat_stats: IATStats,
     pub timing_stats: TimingStats,
+    pub subflow_stats: SubflowStats,
+    pub tcp_flags_stats: TcpFlagStats,
+    pub tcp_quality_stats: TcpQualityStats,
+    pub retransmission_stats: RetransmissionStats,
+    pub icmp_stats: IcmpStats,
+    pub active_idle_stats: ActiveIdleStats,
+    pub bulk_stats: BulkStats,
 }
 
 impl Flow for RustiFlow {
