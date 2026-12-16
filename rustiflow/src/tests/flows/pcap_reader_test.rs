@@ -130,6 +130,35 @@ mod tests {
         assert_eq!(flow_keys, ["10.99.0.1:40000-10.99.0.2:53-17"]);
     }
     #[tokio::test]
+    async fn refill_preserves_split_packets_and_absolute_error_offsets() {
+        let (source, offset) = corrupt_record_after_one_packet_pcap();
+        let mut bytes = source[..24].to_vec();
+        // Four maximum-size records straddle the 1 MiB read boundary.
+        // Leave the UDP header intact and pad the captured frame.
+        let mut record = source[24..offset].to_vec();
+        record[8..12].copy_from_slice(&262_144_u32.to_le_bytes());
+        record[12..16].copy_from_slice(&262_144_u32.to_le_bytes());
+        record.resize(16 + 262_144, 0);
+        for _ in 0..5 {
+            bytes.extend_from_slice(&record);
+        }
+        let corrupt_offset = bytes.len();
+        bytes.extend_from_slice(&source[offset..]);
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), bytes).unwrap();
+
+        let (tx, mut rx) = mpsc::channel::<RustiFlow>(8);
+        let error = read_pcap_file(file.path().to_str().unwrap(), tx, 1, 3600, 120, None, 60)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains(&format!("corrupt record at offset {corrupt_offset}"))
+        );
+        assert_eq!(rx.recv().await.unwrap().packet_len_stats.flow_count(), 5);
+        assert!(rx.recv().await.is_none());
+    }
+
+    #[tokio::test]
     async fn offline_sweeps_and_shutdown_are_independent_of_shards() {
         let (source, offset) = corrupt_record_after_one_packet_pcap();
         let mut bytes = source[..24].to_vec();

@@ -191,7 +191,10 @@ impl CaptureReader {
 
     fn next_packet(&mut self) -> anyhow::Result<Option<CapturedPacket<'_>>> {
         loop {
-            self.blocks.consume(std::mem::take(&mut self.returned_len));
+            // Refill shifts only the incomplete tail. Shifting at half capacity
+            // copies the unread half of the buffer on every full read.
+            self.blocks
+                .consume_noshift(std::mem::take(&mut self.returned_len));
             let offset = self.blocks.consumed();
             let buffer_start = self.blocks.data().as_ptr() as usize;
             // The borrow `next` returns cannot leave the loop iteration, so a
