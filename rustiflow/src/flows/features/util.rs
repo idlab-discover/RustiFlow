@@ -27,11 +27,13 @@ pub trait FlowFeature: Send + Sync + Clone {
         Self: Sized;
 }
 
+/// Store extrema at the precision of the input. Accumulation and export always
+/// use f64, including Welford's per-sample mean and second moment.
 #[derive(Clone)]
-pub struct FeatureStats {
+pub struct FeatureStats<T = f64> {
     total: f64,
-    min: f64,
-    max: f64,
+    min: T,
+    max: T,
     mean: f64,
     m2: f64,
     count: u32,
@@ -39,10 +41,26 @@ pub struct FeatureStats {
 
 impl FeatureStats {
     pub fn new() -> Self {
+        Self::empty(f64::MAX, f64::MIN)
+    }
+
+    pub fn dump_headers(prefix: &str) -> String {
+        format!("{prefix}_total,{prefix}_mean,{prefix}_std,{prefix}_max,{prefix}_min")
+    }
+}
+
+impl FeatureStats<u16> {
+    pub fn for_u16() -> Self {
+        Self::empty(u16::MAX, u16::MIN)
+    }
+}
+
+impl<T: Copy + PartialOrd + Into<f64>> FeatureStats<T> {
+    fn empty(min: T, max: T) -> Self {
         Self {
             total: 0.0,
-            min: f64::MAX,
-            max: f64::MIN,
+            min,
+            max,
             mean: 0.0,
             m2: 0.0,
             count: 0,
@@ -55,7 +73,7 @@ impl FeatureStats {
 
     pub fn get_min(&self) -> f64 {
         if self.count > 0 {
-            self.min
+            self.min.into()
         } else {
             0.0
         }
@@ -63,7 +81,7 @@ impl FeatureStats {
 
     pub fn get_max(&self) -> f64 {
         if self.count > 0 {
-            self.max
+            self.max.into()
         } else {
             0.0
         }
@@ -85,32 +103,29 @@ impl FeatureStats {
         self.count
     }
 
-    fn update_min(&mut self, value: f64) {
+    fn update_min(&mut self, value: T) {
         if value < self.min {
             self.min = value;
         }
     }
 
-    fn update_max(&mut self, value: f64) {
+    fn update_max(&mut self, value: T) {
         if value > self.max {
             self.max = value;
         }
     }
 
-    pub fn add_value(&mut self, value: f64) {
-        self.total += value;
+    pub fn add_value(&mut self, value: T) {
         self.update_min(value);
         self.update_max(value);
+        let value = value.into();
+        self.total += value;
         self.count += 1;
 
         let delta = value - self.mean;
         self.mean += delta / self.count as f64;
         let delta2 = value - self.mean;
         self.m2 += delta * delta2;
-    }
-
-    pub fn dump_headers(prefix: &str) -> String {
-        format!("{prefix}_total,{prefix}_mean,{prefix}_std,{prefix}_max,{prefix}_min")
     }
 
     pub fn write_fields(&self, output: &mut impl Record) {

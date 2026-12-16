@@ -5,28 +5,30 @@ use super::util::{FeatureStats, FlowFeature};
 
 #[derive(Clone)]
 pub struct HeaderLengthStats {
-    pub header_len: FeatureStats,
-    pub fwd_header_len: FeatureStats,
-    pub bwd_header_len: FeatureStats,
+    pub header_len: FeatureStats<u16>,
+    pub fwd_header_len: FeatureStats<u16>,
+    pub bwd_header_len: FeatureStats<u16>,
 }
 
 impl HeaderLengthStats {
     pub fn new() -> Self {
         HeaderLengthStats {
-            header_len: FeatureStats::new(),
-            fwd_header_len: FeatureStats::new(),
-            bwd_header_len: FeatureStats::new(),
+            header_len: FeatureStats::for_u16(),
+            fwd_header_len: FeatureStats::for_u16(),
+            bwd_header_len: FeatureStats::for_u16(),
         }
     }
 }
 
 impl FlowFeature for HeaderLengthStats {
     fn update(&mut self, packet: &PacketFeatures, is_forward: bool, _last_timestamp_us: i64) {
-        self.header_len.add_value(packet.header_length as f64);
+        self.header_len.add_value(u16::from(packet.header_length));
         if is_forward {
-            self.fwd_header_len.add_value(packet.header_length as f64);
+            self.fwd_header_len
+                .add_value(u16::from(packet.header_length));
         } else {
-            self.bwd_header_len.add_value(packet.header_length as f64);
+            self.bwd_header_len
+                .add_value(u16::from(packet.header_length));
         }
     }
 

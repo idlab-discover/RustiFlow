@@ -7,9 +7,9 @@ use super::util::{FeatureStats, FlowFeature};
 pub struct WindowSizeStats {
     pub fwd_init_window_size: u16,
     pub bwd_init_window_size: u16,
-    pub window_size: FeatureStats,
-    pub fwd_window_size: FeatureStats,
-    pub bwd_window_size: FeatureStats,
+    pub window_size: FeatureStats<u16>,
+    pub fwd_window_size: FeatureStats<u16>,
+    pub bwd_window_size: FeatureStats<u16>,
 }
 
 impl WindowSizeStats {
@@ -17,26 +17,26 @@ impl WindowSizeStats {
         WindowSizeStats {
             fwd_init_window_size: 0,
             bwd_init_window_size: 0,
-            window_size: FeatureStats::new(),
-            fwd_window_size: FeatureStats::new(),
-            bwd_window_size: FeatureStats::new(),
+            window_size: FeatureStats::for_u16(),
+            fwd_window_size: FeatureStats::for_u16(),
+            bwd_window_size: FeatureStats::for_u16(),
         }
     }
 }
 
 impl FlowFeature for WindowSizeStats {
     fn update(&mut self, packet: &PacketFeatures, is_forward: bool, _last_timestamp_us: i64) {
-        self.window_size.add_value(packet.window_size as f64);
+        self.window_size.add_value(packet.window_size);
         if is_forward {
             if self.fwd_window_size.get_count() == 0 {
                 self.fwd_init_window_size = packet.window_size;
             }
-            self.fwd_window_size.add_value(packet.window_size as f64);
+            self.fwd_window_size.add_value(packet.window_size);
         } else {
             if self.bwd_window_size.get_count() == 0 {
                 self.bwd_init_window_size = packet.window_size;
             }
-            self.bwd_window_size.add_value(packet.window_size as f64);
+            self.bwd_window_size.add_value(packet.window_size);
         }
     }
 

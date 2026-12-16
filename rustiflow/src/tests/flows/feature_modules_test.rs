@@ -237,6 +237,23 @@ mod tests {
     }
 
     #[test]
+    fn integer_extrema_preserve_exported_statistics() {
+        let mut compact = FeatureStats::for_u16();
+        let mut reference = FeatureStats::new();
+        for sample in [None, Some(u16::MAX), Some(123), Some(0), Some(1), Some(123)] {
+            if let Some(value) = sample {
+                compact.add_value(value);
+                reference.add_value(f64::from(value));
+            }
+            let mut actual = String::new();
+            let mut expected = String::new();
+            compact.write_fields(&mut CsvRow::new(&mut actual));
+            reference.write_fields(&mut CsvRow::new(&mut expected));
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
     fn feature_stats_match_population_statistics_and_are_order_invariant() {
         let values = [100.0, 50.0, 0.0, 75.0, 200.0, 125.0];
 

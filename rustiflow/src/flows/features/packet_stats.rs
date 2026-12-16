@@ -5,15 +5,15 @@ use super::util::{FeatureStats, FlowFeature};
 
 #[derive(Clone)]
 pub struct PacketLengthStats {
-    pub fwd_packet_len: FeatureStats,
-    pub bwd_packet_len: FeatureStats,
+    pub fwd_packet_len: FeatureStats<u16>,
+    pub bwd_packet_len: FeatureStats<u16>,
 }
 
 impl PacketLengthStats {
     pub fn new() -> Self {
         PacketLengthStats {
-            fwd_packet_len: FeatureStats::new(),
-            bwd_packet_len: FeatureStats::new(),
+            fwd_packet_len: FeatureStats::for_u16(),
+            bwd_packet_len: FeatureStats::for_u16(),
         }
     }
 
@@ -99,9 +99,9 @@ impl PacketLengthStats {
 impl FlowFeature for PacketLengthStats {
     fn update(&mut self, packet: &PacketFeatures, is_forward: bool, _last_timestamp_us: i64) {
         if is_forward {
-            self.fwd_packet_len.add_value(packet.length as f64);
+            self.fwd_packet_len.add_value(packet.length);
         } else {
-            self.bwd_packet_len.add_value(packet.length as f64);
+            self.bwd_packet_len.add_value(packet.length);
         }
     }
 
