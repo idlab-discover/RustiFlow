@@ -80,6 +80,10 @@ def fixture():
                 next_header, extension = proto, b""
                 if packet_index in (0, 6):
                     next_header, extension = 60, bytes([proto]) + bytes(7)
+                if packet_index == 7:
+                    # Put the UDP header beyond the 255-byte direct-read limit
+                    # to exercise the copy helper in both TC and XDP.
+                    next_header, extension = 60, bytes([proto, 31]) + bytes(254)
                 if skip:
                     next_header, extension = 44, struct.pack("!BBHI", proto, 0, 8, 1)
                 payload_len = len(extension) + transport_len
