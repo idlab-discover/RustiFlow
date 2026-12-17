@@ -46,8 +46,8 @@ Each pass sends one packet in each direction of 10,000 synthetic flows, half
 IPv4 and half IPv6. Both directions enter through TC ingress by default.
 Add `--both-hooks` to send reverse packets through the capture interface's
 egress hook. Use `--flows 100000` for a larger table or `--flows 300000`
-for the maximum. The sender stores the first
-74 bytes of each frame (or the whole frame if shorter) and gathers the rest
+for the maximum. The sender stores the first 74 bytes of each frame
+(or the whole frame if shorter) and gathers the rest
 from a shared zero-filled buffer. Every frame crosses the veth at its requested
 length. Try 1514 for a standard MTU. Traffic defaults to UDP. Add
 `--mixed` to use equal amounts of TCP and UDP within each family (minimum
@@ -72,6 +72,34 @@ For example, prefix the command with `RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE=2048`
 to try larger batches. At 88 bytes per packet and the default 512 queue
 slots, a full shard queue can then hold 88 MiB of packet data. Allow
 additional memory for source queues, spare buffers and active flows.
+
+### Generating more distinct flows per send
+
+When the sender limits the veth rate, try `--fanout 32`. This requires
+Clang with a BPF backend, Linux headers and libbpf development files on the
+host, plus libbpf in the container. For example, on a 16-core host with
+SMT siblings 16 CPUs apart, the following sends 860,160,000 veth frames.
+
+```bash
+uv run --no-project --with duckdb python -B docs/profiling/veth_throughput.py \
+  --senders 14 --capture-cpus 14-15,30-31 --flows 14336 --fanout 32 \
+  --frame-bytes 9014 --mixed --passes 30000 target/fanout.parquet
+```
+
+`--flows` still counts the final bidirectional flows. Divide it by
+`--fanout` (1–128) to get the number of seed flows, which must be a
+multiple of four and at least twice the sender count. The sender emits
+one frame per seed and direction per pass. A generator on a separate
+dummy interface changes the port pair for each copy before it enters the
+veth. Moving the two ports by opposite amounts keeps the TCP or UDP
+checksum valid. Every resulting flow sees the original sequence of
+segments once, including with `--both-hooks`. No capture code changes.
+
+Count the RX/TX frames at the capture interface. Clones can share the
+same payload storage and arrive in groups. They reduce sender copy cost
+and do not exercise NIC DMA, RSS, or the memory bandwidth of receiving
+independently allocated packets. Report fanout, packet rate, frame size
+and flow count with the result. Use the default fanout of one as a control.
 
 ## Baseline workflow
 

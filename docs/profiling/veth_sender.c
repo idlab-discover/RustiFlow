@@ -17,12 +17,12 @@
 #include <unistd.h>
 
 enum { batch = 128, max_workers = 16, max_header = 14 + 40 + 20, max_frame = 9014 };
-enum hook { ingress, egress };
+enum hook { ingress, egress, generator };
 static pthread_barrier_t ready;
 static unsigned char *frames;
 static unsigned char zeros[max_frame];
 static int workers, passes, frame_bytes, flows, prefix_bytes;
-static bool both_hooks;
+static bool both_hooks, fanout;
 
 struct tcp_segment {
     unsigned char *header;
@@ -65,7 +65,7 @@ static int open_sender(enum hook hook) {
     // of packets sent by the other workers in the reverse direction.
     int fd = socket(AF_PACKET, SOCK_RAW, 0);
     check(fd >= 0, "socket");
-    const char *device = hook == ingress ? "send0" : "cap0";
+    const char *device = hook == generator ? "gen0" : (hook == ingress ? "send0" : "cap0");
     struct sockaddr_ll addr = {.sll_family = AF_PACKET, .sll_ifindex = (int)if_nametoindex(device)};
     check(addr.sll_ifindex && bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0, device);
     if (hook == ingress) {
@@ -82,8 +82,8 @@ static void *send_frames(void *arg) {
     CPU_ZERO(&mask);
     CPU_SET(cpu, &mask);
     check(sched_setaffinity(0, sizeof(mask), &mask) == 0, "affinity");
-    int forward_fd = open_sender(ingress);
-    int reverse_fd = both_hooks ? open_sender(egress) : forward_fd;
+    int forward_fd = open_sender(fanout ? generator : ingress);
+    int reverse_fd = both_hooks && !fanout ? open_sender(egress) : forward_fd;
 
     // Keep both directions on one CPU and assign adjacent IPv4/IPv6 pairs together.
     int capacity = 4 * ((flows / 2 + workers - 1) / workers);
@@ -130,7 +130,7 @@ static void *send_frames(void *arg) {
     }
     free(tcp);
     free(iov);
-    if (both_hooks)
+    if (reverse_fd != forward_fd)
         close(reverse_fd);
     close(forward_fd);
     return NULL;
@@ -141,12 +141,13 @@ int main(int argc, char **argv) {
         printf("%lld\n", now_ns());
         return 0;
     }
-    check(argc == 6, "arguments");
+    check(argc == 7, "arguments");
     workers = atoi(argv[1]);
     passes = atoi(argv[2]);
     frame_bytes = atoi(argv[3]);
     flows = atoi(argv[4]);
     both_hooks = strcmp(argv[5], "both") == 0;
+    fanout = atoi(argv[6]) > 1;
     check(both_hooks || strcmp(argv[5], "ingress") == 0, "hook selection");
     check(workers >= 1 && workers <= max_workers && passes >= 1 && passes <= 30000 &&
           frame_bytes >= 62 && frame_bytes <= max_frame &&

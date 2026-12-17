@@ -18,6 +18,11 @@ set -eu
 ip link add cap0 numrxqueues 8 numtxqueues 8 type veth peer name send0 numrxqueues 8 numtxqueues 8
 ip link set cap0 mtu 65535 address 02:00:00:00:01:02 promisc on up
 ip link set send0 mtu 65535 address 02:00:00:00:00:01 promisc on up
+if [[ "$7" -gt 1 ]]; then
+    ip link add gen0 numtxqueues 32 type dummy
+    ip link set gen0 mtu 65535 up
+    /bench/attach "$6"
+fi
 capture=(realtime cap0)
 if [[ "$6" == ingress ]]; then capture+=(--ingress-only); fi
 taskset -c "$1" /rustiflow -f rustiflow --threads 8 --export-path /tmp/result.parquet \
@@ -30,7 +35,7 @@ for i in {1..300}; do
     sleep 0.02
 done
 grep -q 'Waiting for Ctrl-C' /tmp/capture.log
-/bench/sender "$2" "$3" "$4" "$5" "$6" >&2
+/bench/sender "$2" "$3" "$4" "$5" "$6" "$7" >&2
 kill -INT "$pid"
 wait "$pid"
 echo "close_ns=$(/bench/sender)" >&2
@@ -75,6 +80,7 @@ def main():
     parser.add_argument("--mixed", action="store_true", help="use 50%% TCP data and 50%% UDP")
     parser.add_argument("--both-hooks", action="store_true", help="send reverse traffic through TC egress")
     parser.add_argument("--flows", type=int, default=10_000, help="bidirectional flow count")
+    parser.add_argument("--fanout", type=int, default=1, help="distinct port pairs per seed frame")
     parser.add_argument("--passes", type=int, default=500, help="two packets per flow per pass")
     parser.add_argument("--senders", type=int, default=8, help="pin senders starting at CPU 0")
     parser.add_argument("--capture-cpus", default="8-15,24-31")
@@ -83,8 +89,12 @@ def main():
         parser.error("requires 62–9014 bytes, 1–30000 passes and 1–16 senders")
     if args.mixed and args.frame_bytes < 75:
         parser.error("mixed traffic needs at least 75 bytes for IPv6 with TCP data")
-    if args.flows % 4 or not 2 * args.senders <= args.flows <= 300_000:
-        parser.error("flows must be a multiple of four with at least two per sender and at most 300000")
+    if not 1 <= args.fanout <= 128:
+        parser.error("fanout must be between 1 and 128")
+    seeds, remainder = divmod(args.flows, args.fanout)
+    if remainder or seeds % 4 or seeds < 2 * args.senders or args.flows > 300_000:
+        parser.error("flows must be at most 300000 and a multiple of 4 × fanout, "
+                     "with at least two seed flows per sender")
     if args.output.exists():
         parser.error(f"output already exists: {args.output}")
     binary = args.binary.resolve(strict=True)
@@ -93,9 +103,14 @@ def main():
         work = Path(tmp).resolve()
         source = Path(__file__).with_name("veth_sender.c")
         subprocess.run(["cc", "-O3", "-Wall", "-pthread", source, "-o", work / "sender"], check=True)
+        if args.fanout > 1:
+            generator = source.with_name("veth_fanout.c")
+            subprocess.run(["clang", "-O2", "-g", "-target", "bpf", f"-DFANOUT={args.fanout}",
+                            "-c", generator, "-o", work / "fanout.o"], check=True)
+            subprocess.run(["cc", "-O2", "-Wall", generator, "-lbpf", "-o", work / "attach"], check=True)
         with (work / "frames").open("wb") as out:
             for reverse in (False, True):
-                for flow in range(args.flows):
+                for flow in range(seeds):
                     # Alternate which family carries TCP in adjacent flow pairs.
                     tcp = args.mixed and flow % 4 in (1, 2)
                     # The sender supplies the remaining zero bytes. Keep
@@ -110,8 +125,8 @@ def main():
             "-e", "RUSTIFLOW_EBPF_DIR=/objects", "-e", "RUST_LOG=info",
             "-e", "RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE",
             "archlinux:base", "bash", "-c", TRIAL, "trial", args.capture_cpus,
-            str(args.senders), str(args.passes), str(args.frame_bytes), str(args.flows),
-            "both" if args.both_hooks else "ingress",
+            str(args.senders), str(args.passes), str(args.frame_bytes), str(seeds),
+            "both" if args.both_hooks else "ingress", str(args.fanout),
         ]
         result = work / "result.parquet"
         with result.open("wb") as out:
@@ -120,7 +135,7 @@ def main():
         trial.check_returncode()
         counters = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", trial.stderr)}
         packets = args.passes * args.flows * 2
-        if counters["sent"] != packets:
+        if counters["sent"] * args.fanout != packets:
             raise ValueError("sender count disagrees with requested total")
         tx = packets // 2 if args.both_hooks else 0
         for side, hook, count in (("rx", "ingress", packets - tx), ("tx", "egress", tx)):
@@ -136,6 +151,7 @@ def main():
         with result.open("rb") as src, args.output.open("xb") as dst:
             shutil.copyfileobj(src, dst)
     byte_count = counters["rx_bytes"] + counters["tx_bytes"]
+    print(f"{args.flows} flows, {packets} frames, {args.fanout} port pairs per seed")
     directions = "RX + TX" if args.both_hooks else "RX"
     for label, key in [("delivery", "end_ns"), ("through writer close", "close_ns")]:
         ns = counters[key] - counters["start_ns"]
