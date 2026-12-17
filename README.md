@@ -468,7 +468,9 @@ include `--rx-cpus`, `--separate-aux`, `--runtime-workers`, `--poll-nice` and
 
 The [optional verbs sender](docs/ethernet-gauntlet.md#optional-randomized-fixed-frame-sender)
 uses `--verbs-flows N` to randomize fixed-size traffic and check finalized
-packet totals for each tuple. Use `--verbs-profile tcp-pairs` or
+packet totals for each tuple. On an mlx5 device with enhanced multi-packet
+send support, [`--verbs-empw`](docs/ethernet-gauntlet.md#multi-packet-transmit)
+groups 16 independent frames per descriptor. Use `--verbs-profile tcp-pairs` or
 `mixed-pairs` to check two-way IP conversations on one ingress port.
 For variable sizes and advancing TCP sequences, use `--verbs-profile
 mixed-streams --size caida-b`. It checks per-direction packet and payload

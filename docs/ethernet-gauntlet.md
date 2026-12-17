@@ -226,6 +226,27 @@ detect an omission and a duplicate within the same tuple. Sender duration
 starts at a common monotonic deadline and includes draining all outstanding
 send completions. A completion error aborts the trial.
 
+### Multi-packet transmit
+
+On mlx5 devices with enhanced multi-packet send, try `--verbs-empw` with
+`--verbs-flows N` when sender CPUs are scarce. Copy `scripts/ethernet/empw.h`
+alongside the two sender files. Build a second binary in the same directory
+on each transmitting host.
+
+```bash
+cc -O3 -march=native -Wall -Wextra -Werror -pthread -DRUSTIFLOW_EMPW \
+  verbs_tx.c -libverbs -lmlx5 -o verbs_tx_empw
+```
+
+Both binaries select and pace 32 frames at a time. The default posts one
+work request per frame. The enhanced sender posts two requests carrying
+16 independent addresses and lengths each. It checks the device capability
+before use and requires the provider's [raw work request interface](https://man7.org/linux/man-pages/man3/mlx5dv_wr_raw_wqe.3.html).
+No TCP segmentation or payload merging is involved. Check `frames_per_wqe`
+in `tx.json`. A sender mode mismatch fails load qualification. Compare both
+modes using the same frame mix, flow count, CPU IDs and duration before
+increasing the target rate.
+
 ### Two-way IP traffic on one ingress
 
 The default `--verbs-profile udp` sends one-way datagrams. Use

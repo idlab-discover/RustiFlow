@@ -23,6 +23,18 @@ class StreamsTest(unittest.TestCase):
         self.directory = Path(tmp.name)
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "Linux C headers required")
+    def test_multi_packet_requests(self):
+        headers = subprocess.run(["cc", "-E", "-x", "c", "-"], text=True, capture_output=True,
+                                 input="#include <infiniband/mlx5dv.h>\n")
+        if headers.returncode:
+            self.skipTest("mlx5 development headers unavailable")
+        exe = self.directory / "test_empw"
+        subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",
+                        Path(__file__).with_name("test_empw.c"), "-libverbs", "-lmlx5", "-o", exe],
+                       check=True)
+        subprocess.run([exe], check=True)
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "Linux C headers required")
     def test_wire_headers_reusing_a_slot(self):
         source = """
 #include "stream_packet.h"

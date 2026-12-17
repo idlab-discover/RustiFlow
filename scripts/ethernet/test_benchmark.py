@@ -61,6 +61,17 @@ class BenchmarkTest(unittest.TestCase):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             parse_args(args)
 
+    def test_multi_packet_transmit_requires_verbs_sender_only(self):
+        from contextlib import redirect_stderr
+        import io
+        args = ["--sender", "sender", "--receiver", "receiver", "--tx", "eth1", "--rx", "eth2",
+                "--workdir", "lab", "--out", str(self.args.out), "--rate", "200", "--verbs-empw"]
+        self.assertFalse(self.args.verbs_empw)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parse_args(args)
+        tx = parse_args([*args, "--verbs-flows", "10000", "--size", "364"])
+        self.assertEqual((tx.verbs_empw, tx.verbs_queues), (True, None))
+
     def test_bounds_cover_every_update_exactly_once(self):
         def log(queue, packets, groups, maximum, counts):
             return (f"Verbs age queue={queue} packets={packets} groups={groups} "

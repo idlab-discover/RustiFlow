@@ -555,6 +555,8 @@ def parse_args(argv):
     parser.add_argument("--binary", default="rustiflow", help="executable in the receiver workdir")
     parser.add_argument("--duplex", action="store_true", help="send concurrently in both directions")
     parser.add_argument("--verbs-flows", type=int, help="use verbs TX with N randomized tuples")
+    parser.add_argument("--verbs-empw", action="store_true",
+                        help="use the mlx5 multi-packet verbs_tx_empw sender")
     parser.add_argument("--verbs-profile", choices=("udp", "tcp-pairs", "mixed-pairs", *STREAM_PROFILES),
                         default="udp", help="generate one-way UDP or both IP directions of each tuple")
     parser.add_argument("--verbs-queues", type=int, choices=range(1, 33), metavar="N",
@@ -591,6 +593,8 @@ def parse_args(argv):
         parser.error("--active-timeout must be positive")
     if args.duplex and (not args.verbs_flows or args.cpus is None):
         parser.error("--duplex requires --verbs-flows and explicit --cpus on both machines")
+    if args.verbs_empw and not args.verbs_flows:
+        parser.error("--verbs-empw requires --verbs-flows")
     if args.verbs_profile != "udp" and not args.verbs_flows:
         parser.error("paired profiles require --verbs-flows")
     if args.verbs_flows is not None:

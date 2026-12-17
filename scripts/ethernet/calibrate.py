@@ -107,6 +107,10 @@ def assess(case, tx, rx):
     if not check_histogram(case["size"], rx, control4, control6):
         issues.append("frame histogram")
     source = "verbs" if case.get("verbs_flows") else "pktgen"
+    if source == "verbs":
+        expected = 16 if case.get("verbs_empw") else 1
+        if tx.get("frames_per_wqe", 1) != expected:
+            issues.append("unexpected verbs sender mode")
     if tx["errors"]:
         issues.append(f"{source} errors")
     if abs(transmitted - sent) > .001 * sent:
@@ -150,7 +154,8 @@ def verbs_device(interface):
 
 def send_verbs(case):
     device = verbs_device(case["tx"])
-    exe = Path(__file__).resolve().with_name("verbs_tx")
+    empw = case.get("verbs_empw", False)
+    exe = Path(__file__).resolve().with_name("verbs_tx_empw" if empw else "verbs_tx")
     sizes = frame_mix(case["size"])
     profile = case.get("verbs_profile", "udp")
     frame = (",".join(f"{size}x{percent}" for size, percent in sizes)

@@ -14,6 +14,12 @@
 #include <time.h>
 
 enum { BATCH = 32, DEPTH = 1024, MAX_WORKERS = 32 };
+#ifdef RUSTIFLOW_EMPW
+#include "empw.h"
+#else
+enum { FRAMES_PER_WQE = 1 };
+#endif
+
 struct worker {
     struct ibv_cq *cq;
     struct ibv_qp *qp;
@@ -22,6 +28,9 @@ struct worker {
     uint64_t sent, finish;
     unsigned cpu, rng;
     pthread_t thread;
+#ifdef RUSTIFLOW_EMPW
+    struct empw_queue empw;
+#endif
 };
 
 static struct worker workers[MAX_WORKERS];
@@ -99,11 +108,15 @@ static void setup(struct worker *w, struct ibv_pd *pd) {
     }
     w->cq = ibv_create_cq(pd->context, DEPTH, NULL, NULL, 0);
     if (!w->cq) die("cq");
+#ifdef RUSTIFLOW_EMPW
+    w->qp = empw_open(&w->empw, pd, w->cq);
+#else
     struct ibv_qp_init_attr qa = {.send_cq = w->cq,
                                   .recv_cq = w->cq,
                                   .qp_type = IBV_QPT_RAW_PACKET,
                                   .cap = {.max_send_wr = DEPTH, .max_send_sge = 1}};
     w->qp = ibv_create_qp(pd, &qa);
+#endif
     if (!w->qp) die("qp");
     struct ibv_qp_attr a = {.port_num = 1};
     const enum ibv_qp_state states[] = {IBV_QPS_INIT, IBV_QPS_RTR, IBV_QPS_RTS};
@@ -125,6 +138,13 @@ static void reap(struct worker *w, unsigned *outstanding, uint64_t deadline) {
             fprintf(stderr, "TX error: %s\n", ibv_wc_status_str(wc[i].status));
             exit(1);
         }
+#ifdef RUSTIFLOW_EMPW
+        w->empw.completed += BATCH;
+        if (wc[i].wr_id != w->empw.completed || *outstanding < BATCH) {
+            fprintf(stderr, "mismatched eMPW completion\n");
+            exit(1);
+        }
+#endif
         *outstanding -= BATCH;
     }
 }
@@ -136,15 +156,18 @@ static void *send_loop(void *arg) {
     CPU_SET(w->cpu, &set);
     if (sched_setaffinity(0, sizeof(set), &set)) die("CPU pin");
     struct ibv_sge scatter[BATCH];
+    for (unsigned i = 0; i < BATCH; i++)
+        scatter[i] = (struct ibv_sge){.length = size, .lkey = mr->lkey};
+#ifndef RUSTIFLOW_EMPW
     struct ibv_send_wr wr[BATCH], *bad;
     for (unsigned i = 0; i < BATCH; i++) {
-        scatter[i] = (struct ibv_sge){.length = size, .lkey = mr->lkey};
         wr[i] = (struct ibv_send_wr){.sg_list = &scatter[i],
                                      .num_sge = 1,
                                      .opcode = IBV_WR_SEND,
                                      .send_flags = i == BATCH - 1 ? IBV_SEND_SIGNALED : 0,
                                      .next = i == BATCH - 1 ? NULL : &wr[i + 1]};
     }
+#endif
     // The main thread sets the common start after every worker has pinned.
     pthread_barrier_wait(&ready);
     pthread_barrier_wait(&ready);
@@ -207,7 +230,15 @@ static void *send_loop(void *arg) {
                 scatter[i].addr = (uintptr_t)mr->addr + (size_t)stride * id;
             }
         }
+#ifdef RUSTIFLOW_EMPW
+        int rc = empw_send(&w->empw, scatter, w->sent);
+        if (rc) {
+            errno = rc;
+            die("post eMPW");
+        }
+#else
         if (ibv_post_send(w->qp, wr, &bad)) die("post send");
+#endif
         w->sent += BATCH;
         outstanding += BATCH;
     }
@@ -319,8 +350,9 @@ int main(int argc, char **argv) {
         ibv_destroy_qp(w->qp);
         ibv_destroy_cq(w->cq);
     }
-    printf("{\"sent\":%" PRIu64 ",\"seconds\":%.9f,\"errors\":0,\"post_batch\":%d,\"counts\":[",
-           sent, (finish - start) * 1e-9, BATCH);
+    printf("{\"sent\":%" PRIu64 ",\"seconds\":%.9f,\"errors\":0,\"post_batch\":%d,"
+           "\"frames_per_wqe\":%d,\"counts\":[",
+           sent, (finish - start) * 1e-9, BATCH, FRAMES_PER_WQE);
     for (unsigned j = 0; j < templates; j++)
         printf("%s%" PRIu64, j ? "," : "", workers[0].counts[j]);
     if (payloads) {

@@ -16,6 +16,16 @@ class CalibrationTest(unittest.TestCase):
         self.rx = dict(rx_packets_phy=self.sent, rx_bytes_phy=512*self.sent,
                        rx_packets=self.sent, rx_out_of_buffer=0, rx_512_to_1023_bytes_phy=self.sent)
 
+    def test_multi_packet_mode_must_match_the_actual_sender(self):
+        case = dict(self.case, verbs_flows=1000)
+        for requested, frames, expected in [(False, None, True), (False, 1, True),
+                                            (True, None, False), (True, 1, False),
+                                            (True, 16, True), (False, 16, False)]:
+            with self.subTest(requested=requested, frames=frames):
+                tx = self.tx if frames is None else dict(self.tx, frames_per_wqe=frames)
+                result = assess(dict(case, verbs_empw=requested), tx, self.rx)
+                self.assertEqual(result["qualified"], expected)
+
     def test_wire_overhead_and_host_loss_are_separate(self):
         self.rx.update(rx_packets=900000, rx_out_of_buffer=100000)
         result = assess(self.case, self.tx, self.rx)
