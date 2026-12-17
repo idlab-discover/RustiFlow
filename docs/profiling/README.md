@@ -163,6 +163,36 @@ active timeout and avoid pauses over one second, which would split the
 bulk. All packets go to one ring and one shard, so this measures counter
 integrity under sustained load, independently of multi-flow scaling.
 
+## Optional profile-guided release build
+
+On Linux, use the matching `llvm-tools-preview` component of the project
+Rust toolchain. The script runs both Cargo builds under `target/pgo/`,
+leaving `target/release/` alone. Compare the finished `target/pgo/rustiflow`
+against a normal release on the same cores and with the same Cargo features.
+
+```bash
+bash docs/profiling/pgo.sh
+target/pgo/rustiflow -f rustiflow --threads 12 --export-path target/pgo-run.parquet \
+  replay-bench --flows 30000 --packets 20000000
+```
+
+This instruments the CLI with the workspace's normal fat LTO build, runs
+five full-feature replay workloads across IPv4, IPv6 and three flow counts,
+then trains on the generated two-million-packet UDP capture. To replace the
+generated capture, supply one or more local training pcaps as arguments.
+For example, to train with the staged lookup experiment enabled, run
+
+```bash
+RUSTIFLOW_PGO_FEATURES=staged-flow-lookup RUSTIFLOW_EXPERIMENT_STAGED_FLOW_LOOKUP=1 \
+  bash docs/profiling/pgo.sh path/to/train.pcap
+```
+
+Set the same runtime switch when using that binary. The script runs
+without root and does not train the kernel classifiers. Gains depend on
+traffic mix and working set size. Reserve different captures for testing
+and check live performance separately with `--binary target/pgo/rustiflow`
+in the veth runner.
+
 ## Baseline workflow
 
 Run from the repository root. Pin timings to one set of physical cores (on nuccore, CPUs 0–5 are its six P-cores). Use the same Rust toolchains, packet counts, flow counts, worker counts, and output destination for before/after comparisons. The scripts are Bash and take an output directory and a pcap path.
