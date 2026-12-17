@@ -130,6 +130,14 @@ if the receiver executable is named `rf-multi`. The sender still uses pktgen.
 Use `--reserve-per-queue N` to change initial table capacity without changing
 the number of hardware queues.
 
+For multi-packet reception add `--verbs-striding 1048576x64`. This sets the
+receiver's `RUSTIFLOW_VERBS_STRIDING` and checks the requested queue count,
+strides per queue and bytes per stride against the receiver log. A missing
+or inconsistent layout invalidates the run. Review the
+[memory requirements](profiling/verbs.md#multi-packet-receive-queues)
+before increasing depth. Each frame still has its own completion. This
+option works independently of the sender and `--verbs-empw`.
+
 To compare completion order with bounded hardware timestamp ordering, repeat
 the trial with `--reorder-ns 1024`. This sets `RUSTIFLOW_VERBS_REORDER_NS` on
 the direct receiver. The default is zero. With ordering enabled the controller

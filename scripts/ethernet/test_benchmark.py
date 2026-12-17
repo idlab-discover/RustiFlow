@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import MagicMock, call, patch
 
 from benchmark import (age_summary, campaign, latency_summary, ordering_summary, parse_args, place_receiver, prepare,
-                       synchronized_senders, trial)
+                       striding_summary, synchronized_senders, trial)
 
 
 class BenchmarkTest(unittest.TestCase):
@@ -60,6 +60,28 @@ class BenchmarkTest(unittest.TestCase):
         self.assertTrue(parse_args([*args, "--verbs-queues", "2"]).latency)
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             parse_args(args)
+
+    def test_striding_requires_supported_layout_and_direct_ingress(self):
+        from contextlib import redirect_stderr
+        import io
+        args = ["--sender", "sender", "--receiver", "receiver", "--tx", "eth1", "--rx", "eth2",
+                "--workdir", "lab", "--out", str(self.args.out), "--rate", "200", "--verbs-striding"]
+        queues = ["--verbs-queues", "2"]
+        self.assertIsNone(self.args.verbs_striding)
+        for value in ["32768x64", "131072x256", "1048576x64"]:
+            self.assertEqual(parse_args([*args, value, *queues]).verbs_striding, value)
+        for invalid in [["32768x64"], ["65536x128", *queues], ["65537x64", *queues],
+                        ["2097152x256", *queues], ["16384x64", *queues], ["", *queues]]:
+            with self.subTest(invalid=invalid), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse_args([*args, *invalid])
+
+    def test_striding_layout_must_match_the_actual_receiver(self):
+        line = "INFO Verbs striding queues=2 strides=131072 bytes=64\n"
+        self.assertEqual(striding_summary(line, 2, "131072x64"), dict(strides=131072, stride_bytes=64))
+        for log in ["", line * 2, line.replace("2 strides", "3 strides"),
+                    line.replace("131072", "32768"), line.replace("64", "640")]:
+            with self.subTest(log=log), self.assertRaises(RuntimeError):
+                striding_summary(log, 2, "131072x64")
 
     def test_multi_packet_transmit_requires_verbs_sender_only(self):
         from contextlib import redirect_stderr

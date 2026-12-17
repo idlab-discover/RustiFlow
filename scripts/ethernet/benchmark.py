@@ -114,6 +114,14 @@ def ordering_summary(log, queues, window_ns):
                 forced=sum(row[3] for row in rows))
 
 
+def striding_summary(log, queues, layout):
+    observed = re.findall(r"Verbs striding queues=(\d+) strides=(\d+) bytes=(\d+)\b", log)
+    strides, width = layout.split("x")
+    if observed != [(str(queues), strides, width)]:
+        raise RuntimeError("unverified striding queue configuration")
+    return dict(strides=int(strides), stride_bytes=int(width))
+
+
 def place_receiver(pid, queues, rx_cpus, separate_aux, poll_nice=None):
     """At readiness each verbs poller owns one of the first N allowed CPUs."""
     allowed = os.sched_getaffinity(pid)
@@ -167,6 +175,10 @@ def receive(case):
     if case.get("verbs_queues"):
         os.environ["RUSTIFLOW_EXPERIMENT_INGRESS"] = "verbs"
         os.environ["RUSTIFLOW_VERBS_REORDER_NS"] = str(case.get("reorder_ns", 0))
+    if case.get("verbs_striding"):
+        os.environ["RUSTIFLOW_VERBS_STRIDING"] = case["verbs_striding"]
+    else:
+        os.environ.pop("RUSTIFLOW_VERBS_STRIDING", None)
     if case.get("reserve_per_queue") is not None:
         os.environ["RUSTIFLOW_VERBS_RESERVE_PER_QUEUE"] = str(case["reserve_per_queue"])
     if case.get("csv_queue_capacity") is not None:
@@ -217,8 +229,10 @@ def receive(case):
         summary["csv_size_samples"] = samples
     if bool(case.get("verbs_queues")) != ("received_frames" in summary):
         raise RuntimeError("unexpected capture backend")
-    if case.get("latency") or case.get("reorder_ns"):
+    if case.get("latency") or case.get("reorder_ns") or case.get("verbs_striding"):
         log = (args.out / "capture.log").read_text(errors="replace")
+    if case.get("verbs_striding"):
+        summary.update(striding_summary(log, args.verbs_queues, case["verbs_striding"]))
     if case.get("reorder_ns"):
         summary["ordering"] = ordering_summary(log, args.verbs_queues, case["reorder_ns"])
     if case.get("latency"):
@@ -569,6 +583,8 @@ def parse_args(argv):
                         default="udp", help="generate one-way UDP or both IP directions of each tuple")
     parser.add_argument("--verbs-queues", type=int, choices=range(1, 33), metavar="N",
                         help="divert unicast IP traffic to hardware queues on an isolated receiver")
+    parser.add_argument("--verbs-striding", metavar="COUNTxBYTES",
+                        help="use a striding hardware receive queue, e.g. 131072x256")
     parser.add_argument("--reserve-per-queue", type=int, help="initial flow capacity per verbs queue")
     parser.add_argument("--reorder-ns", type=int, default=0,
                         help="sort raw completions by hardware time within this window (default off)")
@@ -616,6 +632,11 @@ def parse_args(argv):
                 parser.error("stream data needs frames of at least 79 bytes and one or more flows per CPU")
         elif len(sizes) != 1:
             parser.error("variable frame sizes with verbs TX require mixed-streams or mixed-sessions")
+    if args.verbs_striding is not None:
+        valid = {f"{1 << k}x{width}" for k in range(15, 21) for width in (64, 256)}
+        if not args.verbs_queues or args.verbs_striding not in valid:
+            parser.error("--verbs-striding requires --verbs-queues and 32768 to 1048576 "
+                         "power-of-two strides of 64 or 256 bytes")
     if args.reserve_per_queue is not None and (args.reserve_per_queue < 0 or not args.verbs_queues):
         parser.error("--reserve-per-queue requires --verbs-queues and nonnegative capacity")
     if args.reorder_ns and (not args.verbs_queues or not 1 <= args.reorder_ns <= 1_000_000):
