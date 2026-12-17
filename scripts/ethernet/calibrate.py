@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-from gauntlet import NET, PG, SIZES, configure_pktgen, target_pps, wire_bytes, worker_totals
+from gauntlet import NET, PG, configure_pktgen, frame_mix, target_pps, wire_bytes, worker_totals
 
 STREAM_PROFILES = ("mixed-streams", "mixed-sessions")
 SESSION_PACKETS = 1024
@@ -78,7 +78,7 @@ def check_histogram(size, rx, control4=0, control6=0):
             4095: "2048_to_4095", 8191: "4096_to_8191", 10239: "8192_to_10239"}
     expected = {}
     data_share = 1 - control4 - control6
-    shares = [(frame, share * data_share) for frame, share in SIZES[size]]
+    shares = [(frame, share * data_share) for frame, share in frame_mix(size)]
     if control4:
         shares.append((64, 100 * control4))
     if control6:
@@ -151,7 +151,7 @@ def verbs_device(interface):
 def send_verbs(case):
     device = verbs_device(case["tx"])
     exe = Path(__file__).resolve().with_name("verbs_tx")
-    sizes = SIZES[case["size"]]
+    sizes = frame_mix(case["size"])
     profile = case.get("verbs_profile", "udp")
     frame = (",".join(f"{size}x{percent}" for size, percent in sizes)
              if profile in STREAM_PROFILES else str(sizes[0][0]))

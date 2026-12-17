@@ -54,6 +54,14 @@ The sender selects up to 32 CPUs from its affinity set, one per available TX que
 | 256 | 256 × 100% |
 | min | 64 × 100% |
 
+Tier 2 also accepts an integer from 64 to 9018 for `--size`. For example,
+`--size 230 --rate 200` targets 100 Mpps including preamble and gap.
+For lengths above 1518, both ports need MTU at least the requested frame
+length minus 18 bytes. Stream profiles require at least 79 bytes to fit
+Ethernet, IPv6, TCP, one data byte and FCS. Their TCP control frames can be
+shorter. Deploy the same versions of `gauntlet.py`, `calibrate.py` and
+`benchmark.py` on both hosts before using custom sizes.
+
 At 200 Gb/s, `--size 364` targets 65.104 Mpps. This slightly exceeds the 65.020 Mpps needed at 800 Gb/s with 1518-byte frames. It exercises the packet rate only. The physical, PCIe and memory byte rates still reflect a 200 Gb/s link. Record burst size alongside packet rate.
 
 [CAIDA-derived mixes](backbone-packet-size-research.md) approximate frame sizes only. Tier 2 generates IPv4 UDP from 198.18.0.1 port 9 to 198.19.0.1 with randomized destination ports in the 10000–65535 range. Each frame occupies 20 additional byte-times for preamble and gap. Keep the same traffic settings, direction, offloads and capture configuration across builds.

@@ -181,6 +181,25 @@ class BenchmarkTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "eth2 requires MTU 9000"):
             prepare(self.args)
 
+    @patch("benchmark.query")
+    def test_numeric_frame_size_checks_actual_jumbo_mtu(self, query):
+        self.args.size = "4018"
+        query.side_effect = ["1 800000 02:00:00:00:00:01", "4000",
+                             "1 800000 02:00:00:00:00:02", "3999"]
+        with self.assertRaisesRegex(ValueError, "eth2 requires MTU 4000"):
+            prepare(self.args)
+
+    def test_stream_minimum_applies_to_numeric_frame_sizes(self):
+        from contextlib import redirect_stderr
+        import io
+        args = ["--sender", "sender", "--receiver", "receiver", "--tx", "eth1", "--rx", "eth2",
+                "--workdir", "lab", "--out", str(self.args.out), "--rate", "200", "--verbs-flows",
+                "10000", "--verbs-profile", "mixed-sessions", "--size"]
+        self.assertEqual(parse_args([*args, "79"]).size, "79")
+        for size in ["78", "9019"]:
+            with self.subTest(size=size), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse_args([*args, size])
+
     @patch("benchmark.assess")
     @patch("benchmark.query")
     @patch("benchmark.capture")

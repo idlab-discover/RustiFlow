@@ -452,8 +452,9 @@ capture-off Linux pktgen calibration with a full-feature RustiFlow capture.
 Report the measured wire rate, packet rate and loss at each stage. The
 negotiated link determines the available range up to 800 Gb/s. Add
 `--latency` to the Tier 2 runner to measure sampled feature-update age
-and count updates during shutdown. The runner includes 256- and 364-byte
-high packet rate profiles and a jumbo profile for links with MTU 9000. Use
+and count updates during shutdown. Tier 2 accepts named size profiles and
+exact Ethernet lengths from 64 to 9018 bytes including FCS. For example,
+`--size 230 --rate 200` targets 100 Mpps. Use
 `--verbs-queues 16` only with the dedicated direct receiver described above.
 Try `--seconds 30 --active-timeout 4` to exercise live CSV turnover and
 measure how many packets are exported in expired flows. Add `--wire-samples`

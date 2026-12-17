@@ -4,7 +4,7 @@ from unittest.mock import patch
 from contextlib import ExitStack
 
 from calibrate import assess, check_histogram, default_cpus, delta
-from gauntlet import configure_pktgen
+from gauntlet import configure_pktgen, frame_mix, target_pps
 
 
 class CalibrationTest(unittest.TestCase):
@@ -22,6 +22,25 @@ class CalibrationTest(unittest.TestCase):
         self.assertAlmostEqual(result["gbps"], 100)
         self.assertEqual((result["qualified"], result["host_gap"], result["buffer_misses"]),
                          (True, 100000, 100000))
+
+    def test_exact_lengths_include_fcs_and_wire_overhead(self):
+        self.assertEqual(frame_mix("64"), frame_mix("min"))
+        self.assertEqual(frame_mix("9018"), frame_mix("jumbo"))
+        self.assertEqual(target_pps(200, "230"), 100_000_000)
+        self.assertTrue(check_histogram("230", {"rx_packets_phy": 17, "rx_128_to_255_bytes_phy": 17}))
+        for size in ["63", "9019", "-1", "230.0", "230x100", "123456789"]:
+            with self.subTest(size=size), self.assertRaises(ValueError):
+                frame_mix(size)
+
+    @patch("gauntlet.pg_set")
+    def test_pktgen_excludes_fcs_for_exact_lengths(self, write):
+        case = dict(self.case, rate=200, size="230", burst=1, tx="test",
+                    rx_mac="02:00:00:00:00:01", cpus=[1], seconds=5)
+        with ExitStack() as stack:
+            configure_pktgen(case, 1, 0, stack, port_min=10000)
+        commands = [c.args[1] for c in write.call_args_list]
+        self.assertIn("pkt_size 226", commands)
+        self.assertIn("ratep 100000000", commands)
 
     def test_priority_drops_are_separate_from_host_queue_misses(self):
         from calibrate import counters

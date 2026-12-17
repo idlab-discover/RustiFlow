@@ -19,7 +19,7 @@ import time
 
 from calibrate import (SESSION_PACKETS, STREAM_PROFILES, assess, counters, delta, port_sample,
                        tuple_digest, verbs_device, wire_intervals)
-from gauntlet import NET, SIZES, capture_summary, export_path, start_capture, write_json
+from gauntlet import NET, SIZES, capture_summary, export_path, frame_mix, start_capture, write_json
 
 
 def ssh(host, *cmd):
@@ -36,6 +36,7 @@ def prepare(args):
     case.pop("out")
     if args.sender == args.receiver:
         raise ValueError("Tier 2 requires separate sender and receiver hosts")
+    required_mtu = max(frame for frame, _ in frame_mix(args.size)) - 18
     for role, host, dev in (("tx", args.sender, args.tx), ("rx", args.receiver, args.rx)):
         if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", dev):
             raise ValueError("invalid interface")
@@ -44,10 +45,10 @@ def prepare(args):
                                     ("carrier", "speed", "address"))).split()
         if carrier != "1" or int(speed) < args.rate * 1000:
             raise ValueError(f"{dev} link unavailable or too slow")
-        if args.size == "jumbo":
+        if required_mtu > 1500:
             mtu = int(query(host, "cat", str(nic / "mtu")))
-            if mtu < 9000:
-                raise ValueError(f"{dev} requires MTU 9000 or higher")
+            if mtu < required_mtu:
+                raise ValueError(f"{dev} requires MTU {required_mtu} or higher")
         case[role + "_mac"] = mac
         case[role + "_mbps"] = int(speed)
     if case["rx_mac"] == case["tx_mac"]:
@@ -510,7 +511,8 @@ def parse_args(argv):
         parser.add_argument("--" + option, required=True)
     parser.add_argument("--cpus", type=lambda s: list(map(int, s.split(","))),
                         help="sender CPU IDs (default: up to 32 CPUs with TX queues)")
-    parser.add_argument("--size", choices=SIZES, default="caida-b")
+    parser.add_argument("--size", default="caida-b", metavar="PROFILE|BYTES",
+                        help=f"{', '.join(SIZES)} or 64–9018 frame bytes including FCS")
     parser.add_argument("--burst", type=int, choices=[1, 2, 4, 8, 16], default=1)
     parser.add_argument("--rate", type=float, required=True, help="offered Gb/s")
     parser.add_argument("--seconds", type=int, default=5)
@@ -544,6 +546,10 @@ def parse_args(argv):
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
+    try:
+        sizes = frame_mix(args.size)
+    except ValueError as error:
+        parser.error(str(error))
     if not 1 <= args.seconds <= 300 or not 1 <= args.rate <= 800:
         parser.error("use 1–300 seconds and 1–800 Gb/s")
     if args.active_timeout is not None and args.active_timeout < 1:
@@ -559,9 +565,9 @@ def parse_args(argv):
         if args.verbs_profile == "mixed-sessions" and args.active_timeout is not None:
             parser.error("mixed-sessions checks intact TCP sessions and requires the default active timeout")
         if args.verbs_profile in STREAM_PROFILES:
-            if min(n for n, _ in SIZES[args.size]) < 79 or (args.cpus and len(args.cpus) > args.verbs_flows):
+            if min(n for n, _ in sizes) < 79 or (args.cpus and len(args.cpus) > args.verbs_flows):
                 parser.error("stream data needs frames of at least 79 bytes and one or more flows per CPU")
-        elif len(SIZES[args.size]) != 1:
+        elif len(sizes) != 1:
             parser.error("variable frame sizes with verbs TX require mixed-streams or mixed-sessions")
     if args.reserve_per_queue is not None and (args.reserve_per_queue < 0 or not args.verbs_queues):
         parser.error("--reserve-per-queue requires --verbs-queues and nonnegative capacity")

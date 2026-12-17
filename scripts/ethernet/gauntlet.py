@@ -37,8 +37,17 @@ NET = Path("/sys/class/net")
 PG = Path("/proc/net/pktgen")
 
 
+def frame_mix(size):
+    """Resolve a profile or an exact untagged frame size, including FCS."""
+    if size in SIZES:
+        return SIZES[size]
+    if re.fullmatch(r"[1-9][0-9]{1,3}", size) and 64 <= int(size) <= 9018:
+        return [(int(size), 100)]
+    raise ValueError(f"--size requires a profile or 64–9018 frame bytes, got {size!r}")
+
+
 def wire_bytes(size):
-    return sum((frame + 20) * weight / 100 for frame, weight in SIZES[size])
+    return sum((frame + 20) * weight / 100 for frame, weight in frame_mix(size))
 
 
 def target_pps(rate, size):
@@ -71,7 +80,7 @@ def configure_pktgen(case, cpu, queue, stack, *, port_min):
     dev = PG / f"{case['tx']}@{cpu}"
     pg_set(thread, f"add_device {dev.name}")
     stack.callback(pg_set, thread, "rem_device_all")
-    mix = SIZES[case["size"]]
+    mix = frame_mix(case["size"])
     size = ("pkt_size " + str(mix[0][0] - 4) if len(mix) == 1 else
             "imix_weights " + " ".join(f"{n-4},{weight}" for n, weight in mix))
     burst = case["burst"]
