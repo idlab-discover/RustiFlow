@@ -21,6 +21,21 @@ after creating `target/`. Record actual offered and delivered rates, sequence
 gaps, drops and packet totals in the closed file. Each full-duplex pair of
 rows represents a single simultaneous trial. Repetition zero is the warmup.
 
+For a higher-rate lab comparison, choose the offered rates and build
+labels explicitly. This only writes a worksheet. Run trials up to the
+negotiated speed of the isolated link.
+
+```bash
+python3 docs/profiling/physical_matrix.py --rates 100 200 400 800 \
+  --arms base candidate > target/physical-800gbe.csv
+```
+
+The sheet includes FCS, preamble and interframe gap in the offered wire
+rate. At 800 Gbit/s, 1,518-byte frames including FCS require 65.02 million
+packets per second per direction. For 9,018-byte frames the target is
+11.06 million. Keep physical wire rates separate from the veth byte counts
+and userspace event rates below.
+
 ## Isolated veth throughput
 
 On Linux with Docker, a C compiler, Python and DuckDB, run from the repo root.
