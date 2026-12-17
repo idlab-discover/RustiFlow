@@ -86,6 +86,25 @@ updates, which cannot exceed completed receives. Background traffic and
 unsupported protocols can make the physical, completed and parsed counts
 differ. A complete run also requires zero port misses and exact test totals.
 
+### Cross-check packet semantics
+
+After deploying the optional receiver with both eBPF objects, use the
+workstation's standard release build as a pcap reference. This check needs
+the same isolated ports and a fresh output directory.
+
+```bash
+python3 -B scripts/ethernet/verify_ingress.py \
+  --sender "$SENDER" --receiver "$RECEIVER" --tx "$TX" --rx "$RX" \
+  --workdir "$WORKDIR" --binary rf-multi --out "$root/semantics"
+```
+
+The check generates a 20-frame trace with IPv4 and IPv6 TCP, UDP and ICMP.
+Each TCP exchange includes a handshake, repeated data and a reset. Both
+directions of each IP conversation arrive on the same physical receiver.
+It compares the schema, all six flow keys and stable values in TC and verbs
+CSV exports against offline decoding. Absolute times, intervals and rates
+depend on actual transmission timing and are excluded from this comparison.
+
 ## Optional randomized fixed-frame sender
 
 If single-packet pktgen cannot sustain the target, run the supplied
