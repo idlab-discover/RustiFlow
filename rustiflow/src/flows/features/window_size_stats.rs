@@ -14,6 +14,15 @@ pub struct WindowSizeStats {
 }
 
 impl WindowSizeStats {
+    #[cfg(feature = "compact-biflow")]
+    pub(in crate::flows) fn constant(value: u16, fwd: i64, bwd: i64) -> Self {
+        Self {
+            fwd_init_window_size: (fwd > 0).then_some(value),
+            bwd_init_window_size: (bwd > 0).then_some(value),
+            windows: DirectionalStats::Constant { value, fwd, bwd },
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             fwd_init_window_size: None,

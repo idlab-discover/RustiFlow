@@ -56,25 +56,29 @@ for better locality on streams. Test the actual protocol and direction mix.
 ### Two-way streams
 
 Build with `--features compact-biflow` to try an alternative for busy
-bidirectional UDP flows. This enables `compact-flow` and selects
+bidirectional TCP and UDP flows. This enables `compact-flow` and selects
 the two-way layout in its place. Only the RustiFlow exporter uses that
 layout. Compare each build with the same input and thread placement.
 
 The flow keeps relative timestamps in microseconds, directional counts
 and both packet and payload distributions inline. It updates the same
 floating-point moments in the same order as the regular implementation.
+For in-order TCP with a constant nonzero window, the next sequence
+numbers, payload byte totals, SYN counts and FIN counts describe the two
+continuous ranges. The flow stores additional flag and duplicate ACK
+history when needed. `BasicFlow` still decides when a connection ends.
 
 A timestamp regression, a gap beyond the subflow limit, a change in
-header layout or a change in the frame-to-payload length difference
-switches to the general record. So does exceeding 4,294,967,295 packets
-or 4,294,967,295 µs of elapsed time. The switch restores prior
-measurements before applying
+header layout or frame-to-payload length difference, a zero or changed
+TCP window, or a discontinuous TCP sequence switches to the general
+record. So does exceeding 4,294,967,295 packets or 4,294,967,295 µs of
+elapsed time. The switch restores prior measurements before applying
 the triggering packet once. Snapshots and closed flows use the ordinary
 full or contamination-free schema.
 
 The two-way entry takes more space than the one-way UDP entry. Measure
-both layouts for predominantly one-way traffic. Other protocols still
-use the general record.
+both layouts for predominantly one-way traffic. Frequent changes in TCP
+windows or header lengths can erase the benefit early in a connection.
 
 ## Results
 

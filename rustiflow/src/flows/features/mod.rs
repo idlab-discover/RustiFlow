@@ -15,6 +15,8 @@ pub mod payload_stats;
 pub mod retransmission_stats;
 pub mod subflow_stats;
 pub mod tcp_flag_stats;
+#[cfg(feature = "compact-biflow")]
+pub(in crate::flows) mod tcp_prefix;
 pub mod tcp_quality_stats;
 pub(crate) mod tcp_setup;
 pub mod timing_stats;

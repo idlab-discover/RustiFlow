@@ -1,4 +1,4 @@
-//! Keep the live measurements of a two-way ordered UDP stream
+//! Keep the live measurements of a two-way ordered TCP or UDP stream
 //! inline with its flow key. Restore the general form before the first
 //! unsupported packet. Serialization uses the ordinary RustiFlow schema.
 use super::{
@@ -10,6 +10,7 @@ use crate::flows::features::{
     biflow::{Lengths, RelativeTimes},
     bulk_stats::{BulkState, BULK_IDLE_US},
     subflow_stats::SUBFLOW_TIMEOUT,
+    tcp_prefix::TcpPrefix,
 };
 
 // The table hit reads the leading fields of BasicFlow, including its
@@ -21,6 +22,7 @@ pub(crate) struct Live {
     iat: RelativeTimes,
     current: Option<BulkState>,
     lengths: Lengths,
+    tcp: TcpPrefix,
     basic: BasicFlow,
 }
 
@@ -49,6 +51,10 @@ impl Live {
             || total == u32::MAX
             || !self.lengths.accepts(packet)
         {
+            return None;
+        }
+        // This is the last check. On success it records the TCP segment.
+        if packet.protocol == ip_protocol::TCP && !self.tcp.observe(packet, fwd, last) {
             return None;
         }
         let done = self.basic.update_flow(packet, fwd);
@@ -85,7 +91,16 @@ impl Live {
             self.basic.last_timestamp_us,
         );
         out.subflow_stats.subflow_count = 1;
-
+        if self.basic.protocol == ip_protocol::TCP {
+            self.tcp.restore(
+                counts,
+                &out.payload_len_stats,
+                &mut out.tcp_flags_stats,
+                &mut out.tcp_quality_stats,
+                &mut out.window_size_stats,
+                &mut out.retransmission_stats,
+            );
+        }
         out
     }
 }
@@ -128,12 +143,13 @@ impl Flow for CompactFlow {
         timestamp_us: i64,
     ) -> Self {
         let basic = BasicFlow::new(flow_id, src, sport, dst, dport, protocol, timestamp_us);
-        if protocol == ip_protocol::UDP {
+        if matches!(protocol, ip_protocol::TCP | ip_protocol::UDP) {
             Self::Active(Live {
                 iat: RelativeTimes::default(),
                 lengths: Lengths::default(),
                 current: None,
                 summaries: None,
+                tcp: TcpPrefix::default(),
                 basic,
             })
         } else {

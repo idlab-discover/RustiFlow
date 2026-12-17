@@ -209,7 +209,7 @@ with one hardware timestamp per frame.
 The independent [compact flow experiment](docs/profiling/experiments.md#compact-flow-state)
 uses `--features compact-flow` to share identical live statistics in
 one-way UDP streams and compact constant lengths in both directions.
-For ordered UDP in both directions, try
+For ordered TCP and UDP in both directions, try
 [`--features compact-biflow`](docs/profiling/experiments.md#two-way-streams).
 Both layouts keep the full RustiFlow schema.
 

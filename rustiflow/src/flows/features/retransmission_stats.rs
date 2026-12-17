@@ -131,6 +131,14 @@ impl SequenceHistory {
 /// Each direction retains at most 1024 merged ranges, evicting the lowest
 /// sequence ranges first. Retransmissions into evicted history may be missed.
 impl RetransmissionStats {
+    #[cfg(feature = "compact-biflow")]
+    pub(in crate::flows) fn continuous([fwd, bwd]: [Range<i64>; 2]) -> Self {
+        let mut stats = Self::new();
+        stats.fwd_history.latest = fwd;
+        stats.bwd_history.latest = bwd;
+        stats
+    }
+
     pub fn new() -> Self {
         Self {
             fwd_retransmission_count: 0,
@@ -140,10 +148,14 @@ impl RetransmissionStats {
         }
     }
 
+    pub(in crate::flows) fn sequence_len(packet: &PacketFeatures) -> u32 {
+        u32::from(packet.data_length)
+            + u32::from(packet.has_flag(SYN_FLAG))
+            + u32::from(packet.has_flag(FIN_FLAG))
+    }
+
     fn update_direction(history: &mut SequenceHistory, count: &mut i64, packet: &PacketFeatures) {
-        let length = u32::from(packet.data_length)
-            + u32::from(packet.flags & SYN_FLAG != 0)
-            + u32::from(packet.flags & FIN_FLAG != 0);
+        let length = Self::sequence_len(packet);
         if history.observe(packet.sequence_number, length) {
             *count += 1;
         }
