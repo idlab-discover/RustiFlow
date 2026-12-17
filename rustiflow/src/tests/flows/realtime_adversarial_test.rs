@@ -204,8 +204,8 @@ mod tests {
         use crate::{flow_table::BatchCanonicalizer, packet_features::RST_FLAG, Flow};
         use std::num::NonZeroU64;
 
-        async fn rows(packets: &[PacketFeatures], batch: Option<usize>) -> Vec<String> {
-            let (tx, mut rx) = mpsc::channel::<RustiFlow>(packets.len() * 2);
+        async fn rows<T: Flow>(packets: &[PacketFeatures], batch: Option<usize>) -> Vec<String> {
+            let (tx, mut rx) = mpsc::channel::<T>(packets.len() * 2);
             let mut table = FlowTable::new(12, 2, NonZeroU64::new(1), tx, 5);
             if let Some(size) = batch {
                 let mut keys = BatchCanonicalizer::new(true);
@@ -246,12 +246,18 @@ mod tests {
                 packets.push(decode(family, &arrival));
             }
         }
-        let expected = rows(&packets, None).await;
+        let expected = rows::<RustiFlow>(&packets, None).await;
         for size in 1..=packets.len() {
             assert_eq!(
-                rows(&packets, Some(size)).await,
+                rows::<RustiFlow>(&packets, Some(size)).await,
                 expected,
                 "batch size {size}"
+            );
+            #[cfg(feature = "compact-flow")]
+            assert_eq!(
+                rows::<crate::flows::rusti_flow::compact::CompactFlow>(&packets, Some(size)).await,
+                expected,
+                "compact batch size {size}"
             );
         }
     }
