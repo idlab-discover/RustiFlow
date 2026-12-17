@@ -1,4 +1,4 @@
-use aya_ebpf::{programs::TcContext, EbpfContext};
+use aya_ebpf::{maps::RingBuf, programs::TcContext, EbpfContext};
 use zerocopy::{FromBytes, IntoBytes};
 
 /// Loads fixed-size wire headers from the packet. `FromBytes` limits loads to
@@ -24,4 +24,20 @@ impl PacketContext for TcContext {
         }
         self.load(offset).map_err(|_| ())
     }
+}
+
+/// Reservations are aligned to eight bytes, even though ring records are
+/// packed. Preserve the byte layout and let LLVM store whole words.
+#[inline(always)]
+pub(crate) fn submit_event<T: IntoBytes + 'static>(queue: &RingBuf, event: T) -> bool {
+    #[repr(C, align(8))]
+    struct Aligned<T>(T);
+    const { assert!(size_of::<Aligned<T>>() == size_of::<T>()) };
+
+    let Some(mut entry) = queue.reserve::<Aligned<T>>(0) else {
+        return false;
+    };
+    entry.write(Aligned(event));
+    entry.submit(0);
+    true
 }

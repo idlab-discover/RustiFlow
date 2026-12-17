@@ -9,7 +9,10 @@ use core::mem::size_of;
 use zerocopy::{FromBytes, IntoBytes};
 
 use crate::counters::{increment_counter, DROPPED_PACKETS, SUBMITTED_EVENTS};
-use crate::{packet::PacketContext, IPV4_COUNTER_INDEX};
+use crate::{
+    packet::{submit_event, PacketContext},
+    IPV4_COUNTER_INDEX,
+};
 
 #[map]
 static EVENTS_IPV4_0: RingBuf = RingBuf::with_byte_size(REALTIME_EVENT_RINGBUF_BYTES, 0);
@@ -56,34 +59,23 @@ pub(crate) fn process_packet(ctx: &impl PacketContext) -> Result<(), ()> {
 
 #[inline(always)]
 fn submit_ipv4_event(event: EbpfEventIpv4, queue_index: u32) {
-    let reserved = match queue_index {
-        0 => reserve_ipv4_event(&EVENTS_IPV4_0, event),
-        1 => reserve_ipv4_event(&EVENTS_IPV4_1, event),
-        2 => reserve_ipv4_event(&EVENTS_IPV4_2, event),
-        3 => reserve_ipv4_event(&EVENTS_IPV4_3, event),
-        4 => reserve_ipv4_event(&EVENTS_IPV4_4, event),
-        5 => reserve_ipv4_event(&EVENTS_IPV4_5, event),
-        6 => reserve_ipv4_event(&EVENTS_IPV4_6, event),
-        _ => reserve_ipv4_event(&EVENTS_IPV4_7, event),
+    let queue = match queue_index {
+        0 => &EVENTS_IPV4_0,
+        1 => &EVENTS_IPV4_1,
+        2 => &EVENTS_IPV4_2,
+        3 => &EVENTS_IPV4_3,
+        4 => &EVENTS_IPV4_4,
+        5 => &EVENTS_IPV4_5,
+        6 => &EVENTS_IPV4_6,
+        _ => &EVENTS_IPV4_7,
     };
 
-    let counter = if reserved {
+    let counter = if submit_event(queue, event) {
         &SUBMITTED_EVENTS
     } else {
         &DROPPED_PACKETS
     };
     increment_counter(counter, IPV4_COUNTER_INDEX);
-}
-
-#[inline(always)]
-fn reserve_ipv4_event(queue: &RingBuf, event: EbpfEventIpv4) -> bool {
-    if let Some(mut entry) = queue.reserve::<EbpfEventIpv4>(0) {
-        *entry = core::mem::MaybeUninit::new(event);
-        entry.submit(0);
-        true
-    } else {
-        false
-    }
 }
 
 #[inline(always)]
