@@ -190,6 +190,15 @@ on a crash, and a `promisc on` set by an operator stays in place. This needs
 `CAP_NET_RAW` and the `AF_PACKET` socket family. Config files do not store the
 flag, so pass it on the command line or in `RUSTIFLOW_REALTIME_ARGS`.
 
+### Direct hardware receive experiment
+
+On an isolated Linux mlx5 test port, the optional [verbs receiver](docs/profiling/verbs.md)
+can steer unicast IP traffic directly to pinned host workers. **It diverts
+traffic away from the kernel. Keep it off management and service interfaces.**
+Build with `--features verbs-ingress`, set `RUSTIFLOW_EXPERIMENT_INGRESS=verbs`
+and select a power-of-two worker count with `--threads` and `--ingress-only`.
+The linked guide covers memory, timing and packet accounting.
+
 ### Tuning and experiments
 
 | Variable | Effect |

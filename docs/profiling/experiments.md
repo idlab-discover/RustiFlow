@@ -18,6 +18,10 @@ history: `git show 2cd5df81:docs/profiling/overnight-<name>.md`.
 | 9 | Dedicated ring source reactors | Opt-in, `--ingress-only` | `RUSTIFLOW_EXPERIMENT_SOURCE_REACTORS=N` |
 | 10 | Passive XDP ingress | Opt-in, `--ingress-only` | `RUSTIFLOW_EXPERIMENT_INGRESS=xdp-driver` or `xdp-skb` |
 
+The later [mlx5 raw Ethernet experiment](verbs.md) uses the opt-in
+`verbs-ingress` feature and `RUSTIFLOW_EXPERIMENT_INGRESS=verbs`.
+It diverts traffic on a dedicated test interface.
+
 ## Results
 
 1. **AVX2 flow keys.** Basic replay gains depended on long bursts. Full-feature

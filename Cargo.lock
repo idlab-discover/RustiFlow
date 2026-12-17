@@ -1637,6 +1637,7 @@ dependencies = [
  "aya",
  "aya-log",
  "bytes",
+ "cc",
  "chrono",
  "clap",
  "common",

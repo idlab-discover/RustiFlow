@@ -33,6 +33,18 @@ impl CaptureLatency {
     }
 
     pub(super) fn record(&self, shard: usize, previous: u64, batch: &[PacketFeatures]) {
+        self.record_with_clock(shard, previous, batch, || {
+            read_clock_us(libc::CLOCK_MONOTONIC)
+        });
+    }
+
+    pub(super) fn record_with_clock(
+        &self,
+        shard: usize,
+        previous: u64,
+        batch: &[PacketFeatures],
+        now_us: impl FnOnce() -> anyhow::Result<i64>,
+    ) {
         self.completed[shard]
             .0
             .store(previous + batch.len() as u64, Relaxed);
@@ -42,7 +54,7 @@ impl CaptureLatency {
         if skip >= batch.len() {
             return;
         }
-        if let Ok(now) = read_clock_us(libc::CLOCK_MONOTONIC) {
+        if let Ok(now) = now_us() {
             self.sample(&batch[skip..], now);
         }
     }

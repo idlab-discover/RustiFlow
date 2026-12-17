@@ -141,6 +141,18 @@ where
         }
     }
 
+    /// Avoid moving large flow entries while a hardware receive queue fills.
+    #[cfg(all(feature = "verbs-ingress", target_os = "linux"))]
+    pub(crate) fn reserve_flows(&mut self, additional: usize) -> anyhow::Result<()> {
+        #[cfg(not(feature = "staged-flow-lookup"))]
+        self.flow_map.try_reserve(additional)?;
+        #[cfg(feature = "staged-flow-lookup")]
+        self.flow_map
+            .try_reserve(additional, |entry| self.hash_builder.hash_one(entry.key))
+            .map_err(|error| anyhow::anyhow!("reserving flow entries: {error:?}"))?;
+        Ok(())
+    }
+
     /// Processes a packet (either IPv4 or IPv6) and updates the flow map.
     ///
     /// Both directions of a biflow share one canonical map entry.

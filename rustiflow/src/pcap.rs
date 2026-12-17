@@ -666,7 +666,7 @@ impl ShardDispatcher {
 
 /// Locate the network header once, then decode Ethernet and Linux cooked
 /// frames through the same IP parser, including single-tag VLAN captures.
-fn decode_frame(
+pub(crate) fn decode_frame(
     data: &[u8],
     timestamp_us: i64,
     capture_tcp_payload: bool,

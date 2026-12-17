@@ -7,6 +7,8 @@ mod replay;
 mod ring_drain;
 mod ring_sizes;
 mod source_reactors;
+#[cfg(feature = "verbs-ingress")]
+mod verbs;
 
 pub use replay::replay_bench;
 
@@ -419,6 +421,32 @@ pub async fn handle_realtime<T>(
 where
     T: Flow,
 {
+    let table_settings = FlowTableSettings {
+        active_timeout,
+        idle_timeout,
+        early_export,
+        expiration_check_interval,
+    };
+    if std::env::var("RUSTIFLOW_EXPERIMENT_INGRESS").as_deref() == Ok("verbs") {
+        #[cfg(not(feature = "verbs-ingress"))]
+        anyhow::bail!("verbs requires a build with --features verbs-ingress");
+        #[cfg(feature = "verbs-ingress")]
+        {
+            anyhow::ensure!(
+                ingress_only
+                    && promiscuous_mode == PromiscuousMode::Disabled
+                    && packet_graph_mode == PacketGraphMode::Disabled,
+                "verbs requires --ingress-only without promiscuous mode or packet graph"
+            );
+            return verbs::run(
+                interface,
+                usize::from(num_threads),
+                table_settings,
+                exporter,
+            )
+            .await;
+        }
+    }
     let reactor_count = ReactorCount::from_env(ingress_only)?;
     let settings = PipelineSettings::from_env(PipelineMode::Capture);
     let shard_count =
@@ -466,12 +494,7 @@ where
     let (shard_senders, workers) = spawn_shard_workers(
         shard_count,
         &settings,
-        &FlowTableSettings {
-            active_timeout,
-            idle_timeout,
-            early_export,
-            expiration_check_interval,
-        },
+        &table_settings,
         &exporter,
         latency.as_ref(),
     );
