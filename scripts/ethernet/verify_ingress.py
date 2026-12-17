@@ -13,15 +13,18 @@ from benchmark import capture, parse_args, prepare, query, write_json
 
 # Time fields depend on the clock and the actual spacing on the cable.
 TIMED = ("timestamp", "duration", "iat_", "active_", "idle_", "rate_s", "bytes_s", "packets_s")
+# TC can observe opposite directions on different NAPI queues. Leave
+# enough time for each low-rate packet to reach the hook before its reply.
+SPACING_US = 20_000
 SEND = """
 import socket, sys, time
 with socket.socket(socket.AF_PACKET, socket.SOCK_RAW) as sock:
     sock.bind((sys.argv[1], 0))
-    for raw in sys.argv[2:]:
+    for raw in sys.argv[3:]:
         data = bytes.fromhex(raw)
         if sock.send(data) != len(data):
             raise RuntimeError("incomplete frame")
-        time.sleep(.002)
+        time.sleep(int(sys.argv[2]) / 1e6)
 """
 
 
@@ -79,7 +82,7 @@ def write_trace(path, packets):
     with path.open("xb") as stream:
         stream.write(pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
         for index, packet in enumerate(packets):
-            stream.write(pack("<IIII", 1797510000, index * 2000, len(packet), len(packet)))
+            stream.write(pack("<IIII", 1797510000, index * SPACING_US, len(packet), len(packet)))
             stream.write(packet)
 
 
@@ -110,15 +113,17 @@ def verify(case, out, offline):
     for mode, queues in [("tc", None), ("verbs", case["verbs_queues"])]:
         with capture(dict(case, verbs_queues=queues)) as metrics:
             query(case["sender"], "sudo", "-n", "python3", "-c", SEND, case["tx"],
-                  *[p.hex() for p in packets])
+                  str(SPACING_US), *[p.hex() for p in packets])
             time.sleep(.5)
         write_json(out / f"{mode}.json", metrics)
         path = out / f"{mode}.csv"
         path.write_text(query(case["receiver"], "sudo", "-n", "cat",
                               metrics["remote_dir"] + "/flows.csv"))
         columns, actual = stable(path)
-        if columns != header or actual.keys() != expected.keys():
-            raise ValueError(f"{mode} has different columns or flow keys")
+        if columns != header:
+            raise ValueError(f"{mode} has different columns")
+        if actual.keys() != expected.keys():
+            raise ValueError(f"{mode} differs on {actual.keys() ^ expected.keys()}")
         for key, fields in expected.items():
             differing = [k for k, v in fields.items() if actual[key][k] != v]
             if differing:
