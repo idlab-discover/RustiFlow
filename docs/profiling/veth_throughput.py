@@ -40,10 +40,22 @@ for i in {1..300}; do
     sleep 0.02
 done
 grep -q 'Waiting for Ctrl-C' /tmp/capture.log
+if [[ -n ${BENCH_PACE_GBPS:-} ]]; then
+    (
+        while true; do
+            read -r rx </sys/class/net/cap0/statistics/rx_bytes
+            read -r tx </sys/class/net/cap0/statistics/tx_bytes
+            echo "veth-sample $(/bench/sender) $((rx + tx))"
+            sleep 1
+        done
+    ) >&2 &
+    sampler=$!
+fi
 read -ra before </proc/"$pid"/stat
 taskset -c "$SENDER_CPUS" /bench/sender "${@:2}" >&2
 read -ra after </proc/"$pid"/stat
 kill -INT "$pid"
+if [[ -n ${sampler:-} ]]; then kill "$sampler" || true; fi
 echo "app_ticks=$((after[13]+after[14]-before[13]-before[14]))" >&2
 wait "$pid"
 echo "close_ns=$(/bench/sender)" >&2
@@ -142,7 +154,11 @@ def main():
     parser.add_argument("--sender-cpus", help="taskset CPU list for senders (default: start at CPU 0)")
     parser.add_argument("--capture-cpus", default="8-15,24-31")
     parser.add_argument("--workers", type=int, default=8, help="requested RustiFlow shard count")
+    parser.add_argument("--pace-gbps", type=int,
+                        help="pace batches to this aggregate veth bit rate in Gbit/s")
     args = parser.parse_args()
+    if args.pace_gbps is not None and not 0 < args.pace_gbps < 2**31:
+        parser.error("pacing rate must fit a positive 32-bit signed integer")
     args.mixed = args.mixed or args.ack_replies
     reply_bytes = HEADER_BYTES if args.ack_replies else args.frame_bytes
     if not (62 <= args.frame_bytes <= 9014 and 1 <= args.passes <= 30_000 and 1 <= args.senders <= 64):
@@ -186,6 +202,7 @@ def main():
             "-e", "RUSTIFLOW_EBPF_DIR=/objects", "-e", "RUST_LOG=info",
             "-e", f"SENDER_CPUS={sender_cpus}",
             "-e", f"CAPTURE_WORKERS={args.workers}",
+            *(["-e", f"BENCH_PACE_GBPS={args.pace_gbps}"] if args.pace_gbps else []),
             "-e", "RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE",
             "-e", "RUSTIFLOW_REALTIME_STATS",
             "-e", "RUSTIFLOW_EXPERIMENT_SHARD_BY_RING",
@@ -228,6 +245,14 @@ def main():
     else:
         print(f"{args.flows} flows, {packets} frames, {args.fanout} port pairs per seed")
     directions = "RX + TX" if args.both_hooks else "RX"
+    if args.pace_gbps:
+        print(f"Requested pacing {args.pace_gbps} Gbit/s")
+        samples = [(int(t), int(n)) for t, n in re.findall(r"veth-sample (\d+) (\d+)", trial.stderr)]
+        rates = [8 * (b1 - b0) / (t1 - t0)
+                 for (t0, b0), (t1, b1) in zip(samples, samples[1:])
+                 if t0 >= counters["start_ns"] and t1 <= counters["end_ns"]]
+        if rates:
+            print(f"{len(rates)} full veth intervals, {min(rates):.3f}–{max(rates):.3f} Gbit/s")
     cpu_ns = counters["app_ticks"] * 1e9 / counters["ticks_per_second"]
     print(f"Capture process CPU during send {cpu_ns / packets:.2f} ns/frame")
     for label, key in [("delivery", "end_ns"), ("through writer close", "close_ns")]:

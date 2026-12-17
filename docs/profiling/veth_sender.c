@@ -1,6 +1,7 @@
 // Fixed dual-stack fixture for veth_throughput.py's isolated network namespace.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <linux/if_packet.h>
 #include <net/if.h>
@@ -22,7 +23,9 @@ static pthread_barrier_t ready;
 static unsigned char *frames;
 static unsigned char zeros[max_frame];
 static int workers, passes, frame_bytes, flows, prefix_bytes;
-static bool both_hooks, fanout, short_replies;
+static bool both_hooks, short_replies;
+static int fanout, pace_gbps;
+static long long send_start_ns;
 
 struct tcp_segment {
     unsigned char *header;
@@ -87,8 +90,8 @@ static void *send_frames(void *arg) {
     CPU_ZERO(&mask);
     CPU_SET(worker.cpu, &mask);
     check(sched_setaffinity(0, sizeof(mask), &mask) == 0, "affinity");
-    int forward_fd = open_sender(fanout ? generator : ingress);
-    int reverse_fd = both_hooks && !fanout ? open_sender(egress) : forward_fd;
+    int forward_fd = open_sender(fanout > 1 ? generator : ingress);
+    int reverse_fd = both_hooks && fanout == 1 ? open_sender(egress) : forward_fd;
 
     // Keep both directions on one CPU and assign adjacent IPv4/IPv6 pairs together.
     int capacity = 4 * ((flows / 2 + workers - 1) / workers);
@@ -117,6 +120,10 @@ static void *send_frames(void *arg) {
             };
         }
     }
+    // Divide the aggregate rate in proportion to each worker's flow count.
+    // The generator sends both directions of every flow assigned to it.
+    double ns_per_byte = pace_gbps ? 8.0 * fanout * (2 * flows) / count / pace_gbps : 0;
+    unsigned long long bytes = 0;
     struct mmsghdr messages[batch] = {0};
     pthread_barrier_wait(&ready);
     pthread_barrier_wait(&ready);
@@ -136,6 +143,20 @@ static void *send_frames(void *arg) {
             int fd = pos < count / 2 ? forward_fd : reverse_fd;
             int sent = sendmmsg(fd, messages, n, 0);
             check(sent > 0, "sendmmsg");
+            if (pace_gbps) {
+                for (int j = 0; j < sent; ++j)
+                    bytes += messages[j].msg_len;
+                // Absolute deadlines avoid adding wakeup delays to every batch.
+                long long deadline = send_start_ns + (long long)(bytes * ns_per_byte);
+                if (deadline > now_ns()) {
+                    struct timespec until = {deadline / 1000000000, deadline % 1000000000};
+                    int rc;
+                    do {
+                        rc = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL);
+                    } while (rc == EINTR);
+                    check(rc == 0, "pacing");
+                }
+            }
             pos += sent;
         }
     }
@@ -158,7 +179,13 @@ int main(int argc, char **argv) {
     frame_bytes = atoi(argv[3]);
     flows = atoi(argv[4]);
     both_hooks = strcmp(argv[5], "both") == 0;
-    fanout = atoi(argv[6]) > 1;
+    fanout = atoi(argv[6]);
+    check(fanout >= 1 && fanout <= 128, "fanout");
+    const char *rate = getenv("BENCH_PACE_GBPS");
+    if (rate) {
+        pace_gbps = atoi(rate);
+        check(pace_gbps > 0, "pacing rate");
+    }
     short_replies = argc == 8;
     check(!short_replies || (strcmp(argv[7], "ack") == 0 && frame_bytes > max_header), "reply mode");
     check(both_hooks || strcmp(argv[5], "ingress") == 0, "hook selection");
@@ -190,9 +217,9 @@ int main(int argc, char **argv) {
     // Exclude per-worker socket setup and construction of the frame vectors.
     // The second barrier releases every sender after we start the clock.
     pthread_barrier_wait(&ready);
-    long long start = now_ns();
+    send_start_ns = now_ns();
     pthread_barrier_wait(&ready);
     for (int i = 0; i < workers; ++i)
         check(pthread_join(threads[i], NULL) == 0, "join");
-    printf("start_ns=%lld end_ns=%lld sent=%lld\n", start, now_ns(), 2LL * flows * passes);
+    printf("start_ns=%lld end_ns=%lld sent=%lld\n", send_start_ns, now_ns(), 2LL * flows * passes);
 }

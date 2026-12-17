@@ -128,6 +128,22 @@ three workers. This can reduce the cost of sending small batches, at the
 expense of fewer workers sharing the load of a busy ring. The default
 distributes flows across all workers. Offline files and replay are unchanged.
 
+### Paced veth traffic
+
+Use `--pace-gbps 100` for a 100 Gbit/s target summed across the veth RX
+and TX counters. Each worker paces batches against a monotonic clock using
+the frame bytes it sent, including fanout. The sender can fall short of
+the target. Check the actual delivery rate and the range of rates over
+complete sampling intervals, about one second each. Individual batches
+can burst. With no pacing option the sender runs flat out.
+
+```bash
+RUSTIFLOW_REALTIME_STATS=latency \
+  uv run --no-project --with duckdb python -B docs/profiling/veth_throughput.py \
+    --senders 28 --sender-cpus 0-13,16-29 --capture-cpus 14-15,30-31 \
+    --frame-bytes 1514 --mixed --passes 15000 --pace-gbps 100 target/paced.parquet
+```
+
 ### Live feature update latency
 
 Set `RUSTIFLOW_REALTIME_STATS=latency` for the veth runner or a live capture
