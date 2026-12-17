@@ -69,6 +69,31 @@ traffic distribution can still be uneven.
   count excludes diverted packets. Check physical counters, completed frames,
   parsed packets, and the final export independently.
 
+## Feature age bounds
+
+Set `RUSTIFLOW_REALTIME_STATS=bounded` with info logging to keep the usual
+latency samples and also cover every processed packet. Each worker tracks
+the earliest and latest arrival in a group. After the flow updates finish,
+it reads the port clock and subtracts the earliest arrival. It adds 1 µs
+to allow for truncation to whole microseconds. The result bounds every
+packet in the group, even when completions arrive out of timestamp order.
+It includes queueing and can include time spent waiting for later batches.
+Check CSV completion separately.
+
+The worker measures at a batch boundary once the group reaches 1,024
+packets or spans 250 µs of arrival time. It also measures after 512 polls
+without a parsed packet and at shutdown. These triggers do not cap delay.
+The `Verbs age` log line reports the largest bound in `upper_us` and
+counts **packets** in `packets_by_bound`. Bucket *n* starts at 2ⁿ µs,
+and bucket 31 includes larger values. The bucket counts must sum to the
+worker's processed packet count.
+
+The bound assumes a stable port clock throughout the capture. A failed
+group clock read, a reading earlier than an arrival in the group or a
+decrease between group readings invalidates the run. Steps between
+readings may go undetected. The extra clock reads and bookkeeping have
+a cost, so use the same setting for comparisons.
+
 ## Closely spaced packets
 
 The NIC may complete a packet before one with an earlier hardware timestamp

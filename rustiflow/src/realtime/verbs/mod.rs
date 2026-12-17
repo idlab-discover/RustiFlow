@@ -1,6 +1,7 @@
 //! Experimental receive path for isolated Tier 2 links. Each hardware
 //! queue has one owner and one flow table, with no cross-thread handoff.
 mod affinity;
+mod age;
 mod clock;
 mod device;
 
@@ -27,6 +28,9 @@ async fn process<T: Flow>(
     control: watch::Receiver<Shutdown>,
     latency: Option<Arc<CaptureLatency>>,
 ) -> anyhow::Result<Totals> {
+    let mut age_bounds = std::env::var_os("RUSTIFLOW_REALTIME_STATS")
+        .filter(|value| value == "bounded")
+        .map(|_| age::AgeBounds::default());
     let mut poller = queue.into_poller();
     let mut packets = Vec::<PacketFeatures>::with_capacity(device::BATCH);
     let mut canonicalizer = BatchCanonicalizer::new(false);
@@ -39,14 +43,10 @@ async fn process<T: Flow>(
             _ => anyhow::bail!("receive queue {index} aborted"),
         };
         let n = poller.poll(&mut packets)?;
-        if n == 0 {
-            if draining {
-                break;
-            }
-            std::hint::spin_loop();
-            continue;
-        }
         totals.frames += n as u64;
+        if n == 0 && draining {
+            break;
+        }
         if let Some(packet) = packets.last() {
             last = Some(packet.timestamp_us);
             table.process_batch(&packets, &mut canonicalizer).await;
@@ -54,8 +54,17 @@ async fn process<T: Flow>(
                 stats.record_with_clock(index, totals.updates, &packets, || poller.now_us());
             }
             totals.updates += packets.len() as u64;
-            packets.clear();
+        } else if n == 0 {
+            std::hint::spin_loop();
         }
+        if let Some(ages) = &mut age_bounds {
+            ages.observe(&packets, || poller.event_clock_us())?;
+        }
+        packets.clear();
+    }
+    if let Some(ages) = &mut age_bounds {
+        ages.measure(|| poller.event_clock_us())?;
+        ages.log(index, totals.updates)?;
     }
     if let Some(timestamp) = last {
         table.export_all_flows(timestamp).await;

@@ -177,6 +177,10 @@ pub(super) struct Poller {
 }
 
 impl Poller {
+    pub(super) fn event_clock_us(&self) -> anyhow::Result<i64> {
+        Ok(self.now_us()? + self.queue.clock.offset_us)
+    }
+
     pub(super) fn now_us(&self) -> anyhow::Result<i64> {
         self.queue.clock.now_us()
     }

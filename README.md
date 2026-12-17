@@ -219,6 +219,7 @@ It keeps the full RustiFlow schema.
 | `RUSTIFLOW_REALTIME_SHARD_QUEUE_CAPACITY`, `RUSTIFLOW_REALTIME_SOURCE_DISPATCH_QUEUE_CAPACITY` | Pipeline queue capacities |
 | `RUSTIFLOW_REALTIME_STATS=1` | Per-source drain and dispatch timing, plus sampled feature update latency in live capture |
 | `RUSTIFLOW_REALTIME_STATS=latency` | In live capture, sample [feature update latency](docs/profiling/README.md#live-feature-update-latency) and count work completed during shutdown without timing every event |
+| `RUSTIFLOW_REALTIME_STATS=bounded` | On verbs ingress, also measure [feature age bounds](docs/profiling/verbs.md#feature-age-bounds) covering every parsed packet |
 | `RUSTIFLOW_EXPERIMENT_SHARD_BY_RING=1` | Limit each live ring to a group of workers. Requires matching symmetric classifier queue assignments on both hooks. |
 | `RUSTIFLOW_EXPERIMENT_RECYCLE_SHARD_BATCHES` | Reuse empty packet buffers. Enabled for live capture and for Basic and RustiFlow replay. Set to `0` to disable or `1` to enable. |
 | `RUSTIFLOW_EXPERIMENT_RING_BYTES` | Realtime event-map data bytes, in decimal as `IPv4_per_map,IPv6_per_map,total_cap`. Unset uses the sizes in the selected eBPF object. |
