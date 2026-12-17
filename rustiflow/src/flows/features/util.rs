@@ -27,6 +27,32 @@ pub trait FlowFeature: Send + Sync + Clone {
         Self: Sized;
 }
 
+/// Welford state shared by summaries with private or shared sample counts.
+/// Preserve the update order even when totals and extrema can be derived.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Moments {
+    mean: f64,
+    m2: f64,
+}
+
+impl Moments {
+    pub(super) fn constant(mean: f64) -> Self {
+        Self { mean, m2: 0.0 }
+    }
+
+    pub(super) fn add(&mut self, value: f64, count: i64) {
+        let delta = value - self.mean;
+        // A sample at the mean changes neither the mean nor the second
+        // moment. Count it even when the entire prefix was constant.
+        if delta == 0.0 {
+            return;
+        }
+        self.mean += delta / count as f64;
+        let delta2 = value - self.mean;
+        self.m2 += delta * delta2;
+    }
+}
+
 /// Store extrema at the precision of the input. Accumulation and export always
 /// use f64, including Welford's per-sample mean and second moment.
 #[derive(Clone)]
@@ -34,8 +60,7 @@ pub struct FeatureStats<T = f64> {
     total: f64,
     min: T,
     max: T,
-    mean: f64,
-    m2: f64,
+    moments: Moments,
     // Match the integer export type. A single busy flow can pass 2^32
     // packets before the default one-hour active timeout.
     count: i64,
@@ -65,8 +90,7 @@ impl FeatureStats<u16> {
         Self {
             count,
             total: f64::from(value) * count as f64,
-            mean: f64::from(value),
-            m2: 0.0,
+            moments: Moments::constant(f64::from(value)),
             min: value,
             max: value,
         }
@@ -79,8 +103,7 @@ impl<T: Copy + PartialOrd + Into<f64>> FeatureStats<T> {
             total: 0.0,
             min,
             max,
-            mean: 0.0,
-            m2: 0.0,
+            moments: Moments::default(),
             count: 0,
         }
     }
@@ -106,14 +129,14 @@ impl<T: Copy + PartialOrd + Into<f64>> FeatureStats<T> {
     }
 
     pub fn get_mean(&self) -> f64 {
-        self.mean
+        self.moments.mean
     }
 
     pub fn get_std(&self) -> f64 {
         if self.count == 0 {
             0.0
         } else {
-            (self.m2 / self.count as f64).sqrt()
+            (self.moments.m2 / self.count as f64).sqrt()
         }
     }
 
@@ -139,16 +162,7 @@ impl<T: Copy + PartialOrd + Into<f64>> FeatureStats<T> {
         let value = value.into();
         self.total += value;
         self.count += 1;
-
-        let delta = value - self.mean;
-        // A sample at the mean changes neither the mean nor the second
-        // moment. Count it even when the entire prefix was constant.
-        if delta == 0.0 {
-            return;
-        }
-        self.mean += delta / self.count as f64;
-        let delta2 = value - self.mean;
-        self.m2 += delta * delta2;
+        self.moments.add(value, self.count);
     }
 
     pub fn write_fields(&self, output: &mut impl Record) {
@@ -200,8 +214,8 @@ mod tests {
                 stats.total,
                 stats.min,
                 stats.max,
-                stats.mean,
-                stats.m2
+                stats.moments.mean,
+                stats.moments.m2
             ),
             (5, 20.0, 0, 12, 4.0, 88.0)
         );
