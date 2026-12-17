@@ -17,9 +17,15 @@ This repository is a Rust workspace for a network flow extractor. The main crate
   currently more reliable than `aya`'s automatic TCX attach path for realtime
   validation.
 
-## Local Test Network
+## Benchmark tiers
 
-- The primary dedicated software-path test setup is local to `rgbcore`.
+- Tier 1 is for development and hypothesis testing. Replay and veth share local CPU capacity. Home NIC-to-NIC checks are limited to 1 Gb/s.
+- Tier 2 is the reference for realtime performance. When dedicated Linux servers are available, use `scripts/ethernet/benchmark.py` and [the benchmark guide](docs/ethernet-gauntlet.md). Send Linux pktgen traffic from one machine across the physical cable to RustiFlow on the other. Start with one packet per pacing interval and up to 32 CPUs with independent TX queues.
+- Qualify the wire load with capture off and again during capture. Report measured Gb/s, Mpps, RX misses, ring drops and finalized packet counts. Label bursts and Tier 1 results explicitly. Check negotiated speed on both ports, even on 800 Gb/s-capable equipment.
+
+### Tier 1 local test network
+
+- The persistent local software-path setup is on `rgbcore`.
 - A persistent veth pair is available for RustiFlow testing:
   - host namespace capture side: `rustiflow-t0`
   - peer namespace side: `rustiflow-p0`

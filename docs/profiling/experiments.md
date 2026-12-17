@@ -149,4 +149,3 @@ cargo build --locked --release --features xdp-experiment --bin rustiflow-ebpf-in
 | `ring_drain.sh`, `check_ring_parquet.rs` | Experiments 8 and 9 live runs and Parquet continuity checks |
 | `single_tc_fixture.py`, `validate_single_tc.sh`, `compare_live_parquet.rs` | Experiment 7 correctness fixture and split/dual comparison |
 | `xdp_capture.sh`, `summarize_xdp.py` | Experiment 10 live runs and summaries |
-| `flow_table_hit_bench` (ignored Rust test) | Experiment 5 isolated occupied-update loop. Run with `cargo test --release -p rustiflow --features staged-flow-lookup -- --ignored flow_table_hit_bench --nocapture`; `RUSTIFLOW_HIT_BENCH_FEATURE`, `_FLOWS`, `_BATCHES` and `_PAUSE` select the workload |

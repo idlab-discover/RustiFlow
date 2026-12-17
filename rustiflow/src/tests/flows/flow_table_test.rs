@@ -250,6 +250,38 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn realtime_batch_hits_keep_one_export_per_seeded_biflow() {
+        let (tx, mut rx) = mpsc::channel::<RustiFlow>(256);
+        let mut table = FlowTable::new(3600, 120, None, tx, 60);
+        let mut replies = Vec::new();
+        for port in 10000..10128 {
+            let mut packet = PacketFeatures {
+                protocol: 17,
+                source_port: port,
+                ..build_packet(1_000_000)
+            };
+            table.process_packet(&packet).await;
+            std::mem::swap(&mut packet.source_ip, &mut packet.destination_ip);
+            std::mem::swap(&mut packet.source_port, &mut packet.destination_port);
+            packet.timestamp_us += 1;
+            replies.push(packet);
+        }
+        let mut keys = crate::flow_table::BatchCanonicalizer::new(false);
+        table.process_batch(&replies, &mut keys).await;
+        assert!(rx.try_recv().is_err());
+        table.export_all_flows(2_000_000).await;
+        let mut counts = Vec::new();
+        while let Ok(flow) = rx.try_recv() {
+            counts.push((
+                flow.packet_len_stats.fwd_packet_len.get_count(),
+                flow.packet_len_stats.bwd_packet_len.get_count(),
+            ));
+        }
+        assert_eq!(counts, vec![(1, 1); replies.len()]);
+    }
+
     #[tokio::test]
     async fn equal_endpoint_packets_are_all_forward() {
         let (tx, mut rx) = mpsc::channel::<CiddsFlow>(4);

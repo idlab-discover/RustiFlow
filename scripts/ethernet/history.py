@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run selected Ethernet matrix cells and keep the measurements in local DuckDB."""
+"""Tier 1 local campaigns and historical DuckDB measurements."""
 import argparse
 import csv
 from datetime import datetime, timezone
@@ -252,7 +252,7 @@ def main():
     run.add_argument("--streams", type=int, default=1)
     run.add_argument("--port", type=int, default=0)
     run.add_argument("--binary", type=Path, default=ROOT / "target/release/rustiflow")
-    run.add_argument("--rates", nargs="+", type=float, choices=RATES, required=True)
+    run.add_argument("--rates", nargs="+", type=float, choices=RATES, default=[1], help="Tier 1 rates in Gb/s (default: 1)")
     run.add_argument("--sizes", nargs="+", choices=SIZES, required=True)
     run.add_argument("--exports", nargs="+", choices=EXPORTS, required=True)
     run.add_argument("--repeat", type=int, default=1)

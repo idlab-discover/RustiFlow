@@ -1,4 +1,6 @@
-# Durable Ethernet benchmark history
+# Tier 1 local campaigns and benchmark history
+
+Use this runner for development and historical comparisons. The [Tier 2 runner](ethernet-gauntlet.md) is the default for reference measurements when dedicated hosts are available. It stores per-trial JSON separately from this database.
 
 The campaign runner keeps a local DuckDB at `~/.local/share/rustiflow/benchmarks/history.duckdb` (or under `$XDG_DATA_HOME`). Each campaign records its UUID, UTC timestamps, idea, hypothesis, optional reference campaign, host, backend, Git revision, dirty paths, binary and harness hashes, environment overrides, NIC driver, and requested matrix. Each planned trial gets a database row before traffic starts. Metrics and failures commit after each cell. Raw reports and finalized exports live beside the database in `runs/<uuid>/`. Back up the entire directory between runs. Cargo cleanup leaves these records intact.
 
@@ -12,7 +14,7 @@ uv pip install --python target/ethernet-venv/bin/python duckdb==2.0.1
 bench=(target/ethernet-venv/bin/python -B scripts/ethernet/history.py)
 ```
 
-Invoke the campaign runner as the local user who owns the database and SSH configuration. The runner uses noninteractive sudo for local workers. For directly cabled ports or a dedicated local veth pair, load pktgen and use the existing host harness. The interface names identify the topology in the run record. Reserve pktgen for the campaign. [Physical setup and frame definitions](ethernet-gauntlet.md).
+Invoke the campaign runner as the local user who owns the database and SSH configuration. The runner uses noninteractive sudo for local workers. For a dedicated local veth pair, load pktgen and use the existing host harness. The interface names identify the topology in the run record. Reserve pktgen for the campaign. [Physical setup and frame definitions](ethernet-gauntlet.md).
 
 ```bash
 "${bench[@]}" run --idea 'CAIDA profile reference' \
@@ -21,7 +23,7 @@ Invoke the campaign runner as the local user who owns the database and SSH confi
   --exports baseline full-parquet --seconds 15 --repeat 3
 ```
 
-For split hosts, the local server runs the iperf3 receiver and RustiFlow on ingress. An unprivileged SSH command starts a bounded IPv4 UDP client on the peer, bound to its Ethernet address. SSH may use a separate management network. The test port must be available and allow TCP control and UDP data on the receiver. This backend supports fixed sizes. It uses one stable UDP tuple by default, whereas pktgen exercises many tuples. A fixed 512-byte Ethernet frame corresponds to 466 bytes of UDP payload. The sender's requested payload bitrate accounts for Ethernet overhead.
+For physical tests on the home 1 Gb/s link, the local server runs the iperf3 receiver and RustiFlow on ingress. An unprivileged SSH command starts a bounded IPv4 UDP client on the peer, bound to its Ethernet address. SSH may use a separate management network. The test port must be available and allow TCP control and UDP data on the receiver. This backend supports fixed sizes. It uses one stable UDP tuple by default, whereas pktgen exercises many tuples. A fixed 512-byte Ethernet frame corresponds to 466 bytes of UDP payload. The sender's requested payload bitrate accounts for Ethernet overhead.
 
 ```bash
 "${bench[@]}" run --idea 'Physical ingress reference' \
@@ -81,11 +83,3 @@ WHERE id = ? AND repetition = ? AND size = ? AND export_mode = ? AND gbps = ?;
 The per-trial diagnosis flags observed shortfalls and suggests a test to localize them. A generator that misses target in capture-off runs limits what the run can establish about RustiFlow. Ring drops locate loss at event submission. A UDP sequence gap with zero ring drops can arise downstream of capture or upstream of the host. Use the filtered export packet count, NIC counters and sink report together before assigning a cause.
 
 The `metrics.rx_driver_delta` object holds changed receiver ethtool counters, including driver-specific queue and pause counters. Use `index UUID` to refresh those deltas from archived snapshots. For peer trials, `--streams N` splits the same aggregate bitrate over N UDP flows.
-
-### First local references
-
-| Campaign UUID | Measurement |
-| --- | --- |
-| `7f0d408e-a152-439e-8dd3-5d67f122d572` | Nuccore to local physical ingress, 1 Gbit/s requested, three fixed sizes, five export modes, two five-second repeats |
-| `47588ecc-0ae9-4abf-bc69-29d8817b1786` | Linked minimum-frame four-stream experiment, capture off and full Parquet |
-| `f74f4ae8-e332-4952-b3e5-703c47f1959f` | Local veth, Linux pktgen CAIDA A and B, capture off and full Parquet |

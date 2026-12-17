@@ -1,0 +1,69 @@
+"""Offline checks for the split-host pktgen calibration gate."""
+import unittest
+from unittest.mock import patch
+from contextlib import ExitStack
+
+from calibrate import assess, check_histogram, default_cpus, delta
+from gauntlet import configure_pktgen
+
+
+class CalibrationTest(unittest.TestCase):
+    def setUp(self):
+        self.case = dict(rate=100, size="512")
+        self.sent = 1000000
+        self.tx = dict(seconds=.04256, sent=self.sent, errors=0,
+                       counters={"tx_packets_phy": self.sent})
+        self.rx = dict(rx_packets_phy=self.sent, rx_bytes_phy=512*self.sent,
+                       rx_packets=self.sent, rx_out_of_buffer=0, rx_512_to_1023_bytes_phy=self.sent)
+
+    def test_wire_overhead_and_host_loss_are_separate(self):
+        self.rx.update(rx_packets=900000, rx_out_of_buffer=100000)
+        result = assess(self.case, self.tx, self.rx)
+        self.assertAlmostEqual(result["gbps"], 100)
+        self.assertEqual((result["qualified"], result["host_gap"], result["buffer_misses"]),
+                         (True, 100000, 100000))
+
+    def test_pktgen_success_does_not_establish_delivery(self):
+        self.tx["counters"]["tx_packets_phy"] = 500000
+        self.rx.update(rx_packets_phy=500000, rx_512_to_1023_bytes_phy=500000, rx_bytes_phy=256000000, rx_packets=500000)
+        self.assertEqual(assess(self.case, self.tx, self.rx)["issues"],
+                         ["pktgen to TX gap", "wire rate", "packet rate"])
+
+    def test_wrong_profile_at_correct_wire_rate(self):
+        self.rx.update(rx_packets_phy=500000, rx_bytes_phy=522000000)
+        self.assertEqual(assess(self.case, self.tx, self.rx)["issues"],
+                         ["frame histogram", "TX to RX gap", "packet rate", "mean frame size"])
+
+    def test_default_workers_respect_cpu_affinity_queues_and_calibrated_limit(self):
+        self.assertEqual(default_cpus({2, 4, 7}, 8), [2, 4, 7])
+        self.assertEqual(default_cpus({2, 4, 7}, 2), [2, 4])
+        self.assertEqual(default_cpus(range(64), 64), list(range(32)))
+        with self.assertRaises(ValueError):
+            default_cpus(range(8), 0)
+
+    def test_reset(self):
+        with self.assertRaises(ValueError):
+            delta({"rx_packets": 123}, {"rx_packets": 0})
+
+    @patch("gauntlet.pg_set")
+    def test_pacing_and_bounded_cleanup(self, write):
+        case = dict(self.case, burst=4, tx="test", rx_mac="02:00:00:00:00:01",
+                    cpus=[1, 3], seconds=5)
+        with ExitStack() as stack:
+            for index, cpu in enumerate(case["cpus"]):
+                configure_pktgen(case, cpu, index, stack, port_min=10000)
+        commands = [c.args[1] for c in write.call_args_list]
+        groups = sum(int(c.split()[1]) for c in commands if c.startswith("ratep "))
+        self.assertAlmostEqual(groups * 4, 1e11 / (532 * 8), delta=2)
+        self.assertNotIn("count 0", commands)
+        self.assertEqual(commands[-2:], ["rem_device_all"] * 2)
+
+    def test_histogram_rejects_mismatched_bins_even_when_mean_is_correct(self):
+        self.rx["rx_512_to_1023_bytes_phy"] = self.sent // 2
+        self.assertEqual(assess(self.case, self.tx, self.rx)["issues"], ["frame histogram"])
+
+    def test_mixed_profile_merges_large_frame_bins(self):
+        histogram = dict(rx_packets_phy=100, rx_65_to_127_bytes_phy=43,
+                         rx_128_to_255_bytes_phy=13, rx_512_to_1023_bytes_phy=4,
+                         rx_1024_to_1518_bytes_phy=40)
+        self.assertTrue(check_histogram("caida-b", histogram))

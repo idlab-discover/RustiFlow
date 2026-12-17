@@ -4,14 +4,28 @@ This file keeps short-lived design choices and execution notes that would make
 `AGENTS.md` too long. Newest entries come first. Older entries are condensed to
 the decisions and results that still describe the current code.
 
-## 2026-12-17. Full-feature capture, replay and file throughput
+## 2026-12-17. Tier 2 physical reference
+
+On the isolated 200 Gb/s SLICES link, two Threadripper PRO 9955WX hosts
+separated generation from capture. With 32 sender workers, single-packet
+pacing and capture off, CAIDA B reached a median 199.94 Gb/s (35.81 Mpps)
+over three five-second trials. At 512 B, four-packet bursts reached
+46.99 Mpps. Bursts change tuple locality. These are generator measurements.
+
+Earlier five-second full-feature CSV runs at 100 Gb/s with 16 sender workers
+exported every test packet for 1518 B and CAIDA A. CAIDA B lost events at
+the ring. Use [the Tier 2 procedure](ethernet-gauntlet.md) to remeasure
+each build with the same sender settings. The 800 Gb/s ceiling is a future
+test target.
+
+## 2026-12-17. Tier 1 capture, replay and file throughput
 
 The [Linux throughput report](profiling/throughput.md) separates live veth
 trials from userspace replay and offline files. With 100,000 active keys
 and 1,514-byte frames, the Ryzen processed 800 million frames through
 Parquet close at 149.4 Gbit/s. A variable-size mix with the same key
 count reached 78.7 Gbit/s with staged lookup. These are software-path
-measurements. Physical NIC throughput remains unverified.
+measurements on the local host.
 
 The changes retain sharded flow tables and full exports. They reduce
 packet decoding, lookup and export work, compact common feature state,

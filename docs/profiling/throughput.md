@@ -1,4 +1,4 @@
-# Full-feature throughput on Linux
+# Tier 1 historical Linux throughput
 
 17 December 2026. All rates here use `-f rustiflow` and the complete 203-column Parquet export. The baseline is `1483cfd9`. The initial replay and storage comparison used `4df64853`. Later builds are identified below. Both use Rust 1.99.0, locked dependencies and the ordinary release profile. The local Ryzen 9 5950X has 16 cores with SMT. The second host, nuccore, has an Intel Core Ultra 7 255H.
 
@@ -8,7 +8,7 @@ The three measurements answer different questions.
 - Replay starts with synthetic records in memory. Its packet rate measures the userspace pipeline through writer close. It excludes event generation, NIC reception, the kernel and ring reads.
 - Offline rates count input frames over the lifetime of the CLI process. They include file I/O, parsing, flow processing and export.
 
-No physical port speed follows from these measurements. Use the [hardware worksheet](README.md#hardware-inventory-and-capture-accounting) and an independent sender for a wire test.
+No physical port speed follows from these measurements. Use the [Tier 2 runner](../ethernet-gauntlet.md) for a wire test.
 
 ## Live capture
 

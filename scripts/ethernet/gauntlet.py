@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Plan Ethernet trials offline or run one trial on a dedicated Linux host."""
+"""Tier 1 local pktgen worker and shared Ethernet trial helpers."""
 import argparse
 from contextlib import ExitStack
-import csv
-import itertools
 import json
 import os
 from pathlib import Path
@@ -63,6 +61,47 @@ def pg_set(node, command):
     node.write_text(command + "\n")
     if "Result: ERROR" in node.read_text():
         raise RuntimeError(f"{node} rejected {command}")
+
+
+def configure_pktgen(case, cpu, queue, stack, *, port_min):
+    thread = PG / f"kpktgend_{cpu}"
+    dev = PG / f"{case['tx']}@{cpu}"
+    pg_set(thread, f"add_device {dev.name}")
+    stack.callback(pg_set, thread, "rem_device_all")
+    mix = SIZES[case["size"]]
+    size = ("pkt_size " + str(mix[0][0] - 4) if len(mix) == 1 else
+            "imix_weights " + " ".join(f"{n-4},{weight}" for n, weight in mix))
+    burst = case["burst"]
+    # Pktgen paces groups. Keep the aggregate packet budget constant.
+    groups = round(target_pps(case["rate"], case["size"]) / burst)
+    pps = (groups + queue) // len(case["cpus"])
+    # Backstop if the controlling process disappears before timed stop.
+    count = pps * burst * (case["seconds"] + 2)
+    for cmd in ("clone_skb 0", f"burst {burst}", size, f"count {count}", f"ratep {pps}",
+                f"queue_map_min {queue}", f"queue_map_max {queue}", f"dst_mac {case['rx_mac']}",
+                "src_min 198.18.0.1", "src_max 198.18.0.1", "dst_min 198.19.0.1",
+                "dst_max 198.19.0.1", f"udp_dst_min {port_min}", "udp_dst_max 65535",
+                "flag UDPDST_RND"):
+        pg_set(dev, cmd)
+    return dev
+
+
+def worker_totals(reports):
+    sent = errors = 0
+    starts, stops = [], []
+    for report in reports.values():
+        packets = re.search(r"pkts-sofar: (\d+)\s+errors: (\d+)", report)
+        window = re.search(r"started: (\d+)us\s+stopped: (\d+)us", report)
+        if not packets or not window or not int(packets[1]):
+            raise RuntimeError("missing worker traffic")
+        sent += int(packets[1])
+        errors += int(packets[2])
+        starts.append(int(window[1]))
+        stops.append(int(window[2]))
+    elapsed = (max(stops) - min(starts)) / 1e6
+    if elapsed <= 0:
+        raise RuntimeError("invalid pktgen window")
+    return sent, errors, elapsed
 
 
 def snapshot(out, phase, names):
@@ -165,25 +204,11 @@ def run(args):
             for opt in ([], ["-i"], ["-k"], ["-l"]):
                 subprocess.run(["ethtool", *opt, name], stdout=f, stderr=subprocess.STDOUT)
 
-    devices = []
+    case = dict(tx=tx, size=args.size, rate=args.rate, cpus=cpus, rx_mac=mac,
+                seconds=args.seconds, burst=1)
     with ExitStack() as cleanup:
-        for index, cpu in enumerate(cpus):
-            thread = PG / f"kpktgend_{cpu}"
-            dev = PG / f"{tx}@{cpu}"
-            pg_set(thread, f"add_device {dev.name}")
-            cleanup.callback(pg_set, thread, "rem_device_all")
-            devices.append(dev)
-            mix = SIZES[args.size]
-            size_cmd = ("pkt_size " + str(mix[0][0] - 4) if len(mix) == 1 else
-                        "imix_weights " + " ".join(f"{s-4},{w}" for s, w in mix))
-            worker_pps = (pps + index) // len(cpus)
-            for cmd in ("clone_skb 0", size_cmd, "count 0", f"ratep {worker_pps}",
-                        f"queue_map_min {index}", f"queue_map_max {index}", f"dst_mac {mac}",
-                        "src_min 198.18.0.1", "src_max 198.18.0.1", "dst_min 198.19.0.1",
-                        "dst_max 198.19.0.1", "udp_dst_min 1024", "udp_dst_max 65535",
-                        "flag UDPDST_RND"):
-                pg_set(dev, cmd)
-
+        devices = [configure_pktgen(case, cpu, i, cleanup, port_min=1024)
+                   for i, cpu in enumerate(cpus)]
         proc = start_capture(args, cleanup)
         snapshot(out, "before", (tx, rx))
         ctrl = PG / "pgctrl"
@@ -202,21 +227,10 @@ def run(args):
         load_metrics = window.finish()
         time.sleep(1)
         snapshot(out, "after", (tx, rx))
-        sent = 0
-        errors = 0
-        starts, stops = [], []
-        for dev in devices:
-            report = dev.read_text()
-            (out / f"{dev.name}.txt").write_text(report)
-            packets = re.search(r"pkts-sofar: (\d+)\s+errors: (\d+)", report)
-            window = re.search(r"started: (\d+)us\s+stopped: (\d+)us", report)
-            if not packets or not window or int(packets[1]) == 0:
-                raise RuntimeError(f"missing pktgen traffic on {dev.name}")
-            sent += int(packets[1])
-            errors += int(packets[2])
-            starts.append(int(window[1]))
-            stops.append(int(window[2]))
-    elapsed = (max(stops) - min(starts)) / 1e6
+        reports = {dev.name: dev.read_text() for dev in devices}
+        for name, report in reports.items():
+            (out / f"{name}.txt").write_text(report)
+    sent, errors, elapsed = worker_totals(reports)
 
     def delta(name, direction):
         def counter(phase):
@@ -242,7 +256,6 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
-    sub.add_parser("plan", help="print all cases as TSV without accessing hardware")
     trial = sub.add_parser("run", help="exercise one dedicated directly cabled pair")
     for name in ("tx", "rx", "cpus"):
         trial.add_argument("--" + name, required=True)
@@ -253,19 +266,13 @@ def main():
     trial.add_argument("--binary", default="target/release/rustiflow")
     trial.add_argument("--seconds", type=int, default=15)
     args = parser.parse_args()
-    if args.mode == "plan":
-        writer = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
-        writer.writerow(("wire_gbps", "size", "export", "target_pps"))
-        for rate, size, export in itertools.product(RATES, SIZES, EXPORTS):
-            writer.writerow((rate, size, export, target_pps(rate, size)))
-    else:
-        if args.seconds < 1:
-            parser.error("--seconds must be positive")
-        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-        import fcntl
-        with open("/run/rustiflow-pktgen.lock", "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            run(args)
+    if args.seconds < 1:
+        parser.error("--seconds must be positive")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    import fcntl
+    with open("/run/rustiflow-pktgen.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        run(args)
 
 
 if __name__ == "__main__":

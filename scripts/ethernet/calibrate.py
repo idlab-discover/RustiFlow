@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Measure split-host pktgen delivery on an isolated, directly cabled link."""
+from contextlib import ExitStack
+import fcntl
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+from gauntlet import NET, PG, SIZES, configure_pktgen, target_pps, wire_bytes, worker_totals
+
+
+def counters(raw):
+    return {name: int(value) for name, value in
+            re.findall(r"^\s*(\w+): (\d+)$", raw, re.M)
+            if name.endswith("_phy") or name in ("rx_packets", "tx_packets", "rx_out_of_buffer")}
+
+
+def delta(before, after):
+    result = {k: after[k] - v for k, v in before.items()}
+    if any(v < 0 for v in result.values()):
+        raise ValueError("counter reset during trial")
+    return result
+
+
+def check_histogram(size, rx):
+    """Match mlx5 physical size buckets, coalescing bins shared by two IMIX sizes."""
+    bins = {64: "64", 127: "65_to_127", 255: "128_to_255", 511: "256_to_511",
+            1023: "512_to_1023", 1518: "1024_to_1518"}
+    expected = {}
+    for frame, share in SIZES[size]:
+        bucket = next(label for upper, label in bins.items() if frame <= upper)
+        key = f"rx_{bucket}_bytes_phy"
+        expected[key] = expected.get(key, 0) + share
+    count = rx["rx_packets_phy"]
+    return count > 0 and all(abs(rx[key] * 100 / count - share) <= .5
+                             for key, share in expected.items())
+
+
+def assess(case, tx, rx):
+    elapsed = tx["seconds"]
+    sent = tx["sent"]
+    port = tx["counters"]
+    received = rx["rx_packets_phy"]
+    transmitted = port["tx_packets_phy"]
+    gbps = (rx["rx_bytes_phy"] + 20 * received) * 8e-9 / elapsed
+    mpps = received / elapsed / 1e6
+    issues = []
+    if not check_histogram(case["size"], rx):
+        issues.append("frame histogram")
+    if tx["errors"]:
+        issues.append("pktgen errors")
+    if abs(transmitted - sent) > .001 * sent:
+        issues.append("pktgen to TX gap")
+    if abs(received - transmitted) > .001 * transmitted:
+        issues.append("TX to RX gap")
+    if abs(gbps / case["rate"] - 1) > .01:
+        issues.append("wire rate")
+    if abs(mpps * 1e6 / target_pps(case["rate"], case["size"]) - 1) > .01:
+        issues.append("packet rate")
+    if received and abs((rx["rx_bytes_phy"] / received + 20) / wire_bytes(case["size"]) - 1) > .01:
+        issues.append("mean frame size")
+    return dict(gbps=gbps, mpps=mpps, issues=issues, host_gap=received - rx["rx_packets"],
+                buffer_misses=rx["rx_out_of_buffer"], qualified=not issues)
+
+
+def default_cpus(allowed, queues):
+    """Use one worker per available CPU and queue, up to the calibrated 32."""
+    selected = sorted(allowed)[:min(32, queues)]
+    if not selected:
+        raise ValueError("no eligible CPU/TX queue pairs")
+    return selected
+
+
+def send(case):
+    tx = case["tx"]
+    nic = NET / tx
+    cpus = case["cpus"]
+    if not PG.is_dir() or not all((PG / f"kpktgend_{cpu}").exists() for cpu in cpus):
+        raise ValueError("load pktgen and select online CPUs")
+    if len(cpus) > len(list((nic / "queues").glob("tx-*"))):
+        raise ValueError("one TX queue required per worker")
+    if any(re.search(r"^(Running|Stopped):[ \t]*\S+", p.read_text(), re.M)
+           for p in PG.glob("kpktgend_*")):
+        raise RuntimeError("pktgen is already in use")
+    with ExitStack() as stack:
+        devices = [configure_pktgen(case, cpu, i, stack, port_min=10000) for i, cpu in enumerate(cpus)]
+        before = counters(subprocess.check_output(["ethtool", "-S", tx], text=True))
+        ctrl = PG / "pgctrl"
+        starter = subprocess.Popen(["sh", "-c", 'echo start > "$1"', "pktgen", str(ctrl)],
+                                   start_new_session=True)
+        try:
+            starter.wait(timeout=case["seconds"])
+            raise RuntimeError("pktgen stopped early")
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            ctrl.write_text("stop\n")
+            starter.wait(timeout=15)
+        reports = {d.name: d.read_text() for d in devices}
+        time.sleep(.5)
+        after = counters(subprocess.check_output(["ethtool", "-S", tx], text=True))
+    sent, errors, elapsed = worker_totals(reports)
+    return dict(sent=sent, errors=errors, seconds=elapsed,
+                counters=delta(before, after), reports=reports)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--cpus"]:
+        queues = len(list((NET / sys.argv[2] / "queues").glob("tx-*")))
+        print(json.dumps(default_cpus(os.sched_getaffinity(0), queues)))
+    elif sys.argv[1:2] == ["--send"]:
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+        signal.signal(signal.SIGHUP, lambda *_: sys.exit(129))
+        with open("/run/rustiflow-pktgen.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            print(json.dumps(send(json.loads(sys.argv[2]))))
+    else:
+        sys.exit("Use benchmark.py to run Tier 2 trials")

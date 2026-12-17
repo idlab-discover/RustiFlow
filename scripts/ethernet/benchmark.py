@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Tier 2 physical benchmark. Qualify split-host pktgen before each RustiFlow run."""
+import argparse
+from contextlib import ExitStack, contextmanager, nullcontext
+import csv
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import select
+import shlex
+import subprocess
+import sys
+import tempfile
+
+from calibrate import assess, counters, delta
+from gauntlet import NET, SIZES, capture_summary, export_path, start_capture, write_json
+
+
+def ssh(host, *cmd):
+    return ["ssh", "-oBatchMode=yes", "-oConnectTimeout=5", "--", host, shlex.join(cmd)]
+
+
+def query(host, *cmd, timeout=15):
+    return subprocess.check_output(ssh(host, *cmd), text=True, stdin=subprocess.DEVNULL,
+                                   timeout=timeout)
+
+
+def prepare(args):
+    case = vars(args).copy()
+    case.pop("out")
+    if args.sender == args.receiver:
+        raise ValueError("Tier 2 requires separate sender and receiver hosts")
+    for role, host, dev in (("tx", args.sender, args.tx), ("rx", args.receiver, args.rx)):
+        if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", dev):
+            raise ValueError("invalid interface")
+        nic = NET / dev
+        carrier, speed, mac = query(host, "cat", *(str(nic / field) for field in
+                                    ("carrier", "speed", "address"))).split()
+        if carrier != "1" or int(speed) < args.rate * 1000:
+            raise ValueError(f"{dev} link unavailable or too slow")
+        case[role + "_mac"] = mac
+        case[role + "_mbps"] = int(speed)
+    if case["rx_mac"] == case["tx_mac"]:
+        raise ValueError("use distinct Ethernet endpoints")
+    case["worker"] = str(Path(args.workdir) / "calibrate.py")
+    if args.cpus is None:
+        case["cpus"] = json.loads(query(args.sender, "python3", "-B", case["worker"],
+                                        "--cpus", args.tx))
+    return case
+
+
+def receive(case):
+    work = Path(__file__).resolve().parent
+    os.environ["RUSTIFLOW_EBPF_DIR"] = str(work)
+    args = argparse.Namespace(binary=str(work / case["binary"]), rx=case["rx"],
+                              export="full-csv", out=Path(tempfile.mkdtemp(dir=work, prefix="trial-")))
+    print(f"Receiver artifacts: {args.out}", file=sys.stderr)
+    with ExitStack() as cleanup:
+        start_capture(args, cleanup)
+        print("ready", flush=True)
+        if not select.select([sys.stdin], [], [], case["seconds"] + 75)[0]:
+            raise TimeoutError("controller stopped responding")
+        sys.stdin.readline()
+    summary = capture_summary(args)
+    total = test = 0
+    with export_path(args).open() as stream:
+        rows = csv.reader(stream)
+        header = next(rows)
+        src, dst, proto, sport, count = [header.index(k) for k in
+            ("source_ip", "destination_ip", "protocol", "source_port", "packet_count")]
+        for row in rows:
+            packets = int(row[count])
+            total += packets
+            if (row[src], row[dst], row[proto], row[sport]) == ("198.18.0.1", "198.19.0.1", "17", "9"):
+                test += packets
+    summary.update(csv_packets=total, exported=test, remote_dir=str(args.out),
+                   binary_sha256=hashlib.sha256(Path(args.binary).read_bytes()).hexdigest())
+    print(json.dumps(summary))
+
+
+@contextmanager
+def capture(case):
+    worker = str(Path(case["workdir"]) / "benchmark.py")
+    cmd = ssh(case["receiver"], "sudo", "-n", "python3", "-B", worker, "--receive", json.dumps(case))
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+        try:
+            if not select.select([proc.stdout], [], [], 40)[0] or proc.stdout.readline() != "ready\n":
+                raise RuntimeError("receiver failed to start")
+            metrics = {}
+            yield metrics
+        finally:
+            try:
+                result, _ = proc.communicate(timeout=150)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                raise
+        if proc.returncode:
+            raise RuntimeError("receiver failed to finalize export")
+        metrics.update(json.loads(result))
+
+
+def trial(case, out, *, live):
+    out.mkdir()
+    write_json(out / "case.json", dict(case, capture=live))
+    if case["prime"]:
+        query(case["receiver"], "ping", "-6", "-I", case["rx"], "-c1", "-W2", case["prime"])
+    stats = ("sudo", "-n", "ethtool", "-S", case["rx"])
+    with capture(case) if live else nullcontext() as metrics:
+        before = counters(query(case["receiver"], *stats))
+        tx = json.loads(query(case["sender"], "sudo", "-n", "python3", "-B", case["worker"],
+                              "--send", json.dumps(case), timeout=case["seconds"] + 40))
+        write_json(out / "tx.json", tx)
+        rx = delta(before, counters(query(case["receiver"], *stats)))
+        write_json(out / "rx.json", rx)
+    summary = assess(case, tx, rx)
+    if live:
+        summary.update(metrics, sent=tx["sent"], coverage=metrics["exported"] / tx["sent"])
+        summary["reconciled"] = (metrics["csv_packets"] == metrics["submitted"] and
+                                 metrics["matched"] == metrics["submitted"] + metrics["ring_dropped"])
+    write_json(out / "summary.json", summary)
+    print(out, json.dumps(summary), flush=True)
+    return summary
+
+
+def campaign(args):
+    args.out.mkdir(parents=True, exist_ok=False)
+    status = 0
+    for index in range(1, args.repeat + 1):
+        case = prepare(args)
+        baseline = trial(case, args.out / f"{index}-baseline", live=False)
+        if not baseline["qualified"]:
+            status = max(status, 2)
+            continue
+        if not args.calibrate_only:
+            result = trial(case, args.out / f"{index}-capture", live=True)
+            if not result["qualified"]:
+                status = max(status, 2)
+            if not result["reconciled"]:
+                status = 3
+    return status
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description=__doc__)
+    for option in ("sender", "receiver", "tx", "rx", "workdir"):
+        parser.add_argument("--" + option, required=True)
+    parser.add_argument("--cpus", type=lambda s: list(map(int, s.split(","))),
+                        help="sender CPU IDs (default: up to 32 CPUs with TX queues)")
+    parser.add_argument("--size", choices=SIZES, default="caida-b")
+    parser.add_argument("--burst", type=int, choices=[1, 2, 4, 8, 16], default=1)
+    parser.add_argument("--rate", type=float, required=True, help="offered Gb/s")
+    parser.add_argument("--seconds", type=int, default=5)
+    parser.add_argument("--prime", help="sender link-local IPv6 to ping from RX before sampling")
+    parser.add_argument("--binary", default="rustiflow", help="executable in the receiver workdir")
+    parser.add_argument("--calibrate-only", action="store_true")
+    parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args(argv)
+    if not 1 <= args.seconds <= 300 or not 1 <= args.rate <= 800:
+        parser.error("use 1–300 seconds and 1–800 Gb/s")
+    if args.cpus is not None and (len(set(args.cpus)) != len(args.cpus) or min(args.cpus) < 0):
+        parser.error("select distinct nonnegative CPUs")
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", args.binary):
+        parser.error("--binary must be a filename inside the receiver workdir")
+    if args.prime and not ipaddress.IPv6Address(args.prime).is_link_local:
+        parser.error("--prime requires the sender's link-local IPv6 address")
+    if args.repeat < 1:
+        parser.error("--repeat must be positive")
+    return args
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--receive"]:
+        receive(json.loads(sys.argv[2]))
+    else:
+        sys.exit(campaign(parse_args(sys.argv[1:])))

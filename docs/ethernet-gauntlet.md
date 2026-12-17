@@ -1,65 +1,63 @@
-# Host Ethernet realtime gauntlet
+# Realtime benchmark procedure
 
-Use two dedicated host-visible Ethernet ports on one Linux server. Cable card A directly to card B. Linux pktgen transmits via A to B's MAC. RustiFlow runs on the server and captures ingress on B. The same procedure works with other Ethernet NICs. Swap TX and RX to test the reverse path. Each rate is one-way offered Ethernet load on the negotiated link.
+Use Tier 2 whenever two dedicated Linux machines are available. Keep development measurements and reference results separate.
 
-## Before hardware arrives
+| Tier | Setup | What it measures |
+| --- | --- | --- |
+| 1 · Local virtual | [Replay and veth](profiling/README.md) | Development, profiling and regression checks within the local CPU budget |
+| 1 · Local physical | [Home NICs and iperf3](benchmark-history.md) | End-to-end smoke tests up to 1 Gb/s |
+| 2 · Reference | Independent pktgen sender and RustiFlow receiver connected NIC to NIC | Delivered wire load, capture losses and finalized packet counts |
 
-From the repo root, generate the complete matrix with Python 3. The planner has no package dependencies or device access.
+## Tier 2 setup
 
-```sh
-python3 scripts/ethernet/gauntlet.py plan > /tmp/ethernet-cases.tsv
-```
+Use an idle, isolated test cable and keep SSH on management interfaces. Identify the two test ports, confirm the negotiated speed and duplex on each with `ethtool`, and record driver, firmware, MTU, queue counts, RSS, offloads and CPU topology. The runner supports targets through 800 Gb/s and checks both link speeds. The SLICES pair used for the December 2026 trials negotiated 200 Gb/s.
 
-The 225 cases cross 1, 2.5, 5, 10, 20, 40, 100, 200 and 400 Gbit/s with five packet-size profiles and five capture/export modes. The first mode measures generator and NIC capacity with capture off. The others write actual files using basic CSV, full RustiFlow CSV, full RustiFlow Parquet and full Parquet with cumulative two-second early exports and a one-second expiration sweep.
+Both hosts need Python 3, ethtool and noninteractive sudo. The runner expects mlx5-style physical counters, RX frame-size buckets and byte counts including FCS. Reserve pktgen exclusively on TX because its start and stop controls affect the network namespace. The receiver needs a release executable and matching eBPF objects. Use an existing benchmark directory at the same path on both hosts. Workstation commands below assume Bash and the repository root.
 
-| Profile | Ethernet bytes including FCS × packet share |
-| --- | --- |
-| min | 64 × 100% |
-| 512 | 512 × 100% |
-| mtu | 1518 × 100% |
-| caida-a | 85 × 28%, 255 × 8%, 741 × 4%, 1286 × 14%, 1490 × 46% |
-| caida-b | 81 × 43%, 248 × 13%, 753 × 4%, 1247 × 8%, 1503 × 32% |
+Set `SENDER` and `RECEIVER` to SSH destinations, `TX` and `RX` to test interfaces, and `WORKDIR` to the remote directory (absolute or relative to the login directory). Set `SENDER_LINK_LOCAL` to TX's link-local IPv6 address without a zone suffix. Omit `--prime` if IPv6 is unavailable.
 
-CAIDA's April 16, 2026 100G backbone capture reports zero capture loss in both directions. We summed the IPv4 and native IPv6 total columns by size, then grouped sizes into ≤128, 129–511, 512–1023, 1024–1399 and ≥1400 bytes. Each representative size is the rounded packet-weighted bin mean. Percentages use largest-remainder rounding to 100 to match pktgen's integer mix precision. We map each representative size to a synthetic untagged frame including FCS. CAIDA's exact link overhead convention is uncertain. The sizes model the contrast between the measured directions. Traffic is synthetic IPv4 UDP, with random destination ports across roughly 64k tuples. Protocol mix, locality, TCP teardown, bursts and bidirectional timing would require separate workloads. [CAIDA statistics](https://www.caida.org/catalog/datasets/100g_trace_stats/), [histograms and source calculations](backbone-packet-size-research.md).
-
-Target pps = target bit/s ÷ (8 × mean wire bytes). Each frame consumes an additional 8 bytes of preamble/SFD and 12 byte-times of inter-frame gap. Pktgen accepts the frame length excluding the 4-byte FCS. At 400 Gbit/s, minimum frames require 595.24 Mpps, compared with 32.51 Mpps at 1518 bytes. The runner divides pps across workers, uses one TX queue per worker, and sets pktgen's per-worker `ratep`. Integer nanosecond pacing, CPU, PCIe and queue limits can materially change the achieved rate.
-
-## Bring up the pair
-
-1. Identify the exact cards, ports, cable and host PCI functions. Verify Ethernet mode, carrier, negotiated speed and full duplex on both PFs with `ethtool DEV`. Confirm host PF traffic reaches the physical ports. In BlueField DPU mode an embedded switch connects the host PF to the uplink. This harness assumes that forwarding is provisioned. Record the SKU and active port configuration before treating 400 GbE as available. [NVIDIA representor model](https://docs.nvidia.com/doca/archive/doca-v1.5.5/vswitch-and-representors-model/index.html).
-2. Use an otherwise idle direct cable, with neither PF bridged or forwarding the benchmark subnet. The generator supplies the peer MAC and benchmark IPs directly. Check port-level counters on both cards during the first baseline to verify cable traversal. Record PCIe width/speed, NUMA placement, CPU/IRQ affinity, RSS and storage destination. Choose generator CPUs local to TX and reserve separate CPU capacity for RX and RustiFlow.
-3. Build matching eBPF objects and a release binary using the repository build commands below. Ensure `ip`, `ethtool`, Python 3 and a kernel with `CONFIG_NET_PKTGEN` are available. Load pktgen on the host. Reserve pktgen exclusively during runs because its start/stop controls apply to the entire network namespace. The runner rejects already configured pktgen devices.
-4. Upstream netdev maintainers use the kernel networking kselftests, including the real-device `drivers/net/hw` suite. Its two-interface ethtool test exercises speed negotiation on a connected pair. Run applicable link/driver selftests separately during commissioning since they can change link state. The timed workload uses the kernel's pktgen interface and collects ethtool driver counters and iproute2 link statistics. [Netdev maintainer testing guidance](https://docs.kernel.org/process/maintainer-netdev.html), [upstream paired-port ethtool test](https://github.com/torvalds/linux/blob/v6.12/tools/testing/selftests/drivers/net/hw/ethtool.sh), [kernel pktgen HOWTO](https://docs.kernel.org/networking/pktgen.html).
-
-```sh
-cargo xtask ebpf-ipv4 --release && cargo xtask ebpf-ipv6 --release
+```bash
+cargo xtask ebpf-ipv4 --release
+cargo xtask ebpf-ipv6 --release
 cargo build --release --locked -p rustiflow
-sudo modprobe pktgen
+for host in "$SENDER" "$RECEIVER"; do
+  scp scripts/ethernet/{benchmark,calibrate,gauntlet,metrics}.py "$host:$WORKDIR/"
+done
+scp target/release/rustiflow target/bpfel-unknown-none/release/rustiflow-ebpf-ipv{4,6} \
+  "$RECEIVER:$WORKDIR/"
+ssh "$SENDER" sudo -n modprobe pktgen
+
+bench=(python3 -B scripts/ethernet/benchmark.py
+  --sender "$SENDER" --receiver "$RECEIVER" --tx "$TX" --rx "$RX"
+  --workdir "$WORKDIR" --prime "$SENDER_LINK_LOCAL")
+root="target/tier2-$(date -u +%Y%m%dT%H%M%SZ)"
+"${bench[@]}" --rate 1 --repeat 1 --out "$root/smoke"
+"${bench[@]}" --rate 100 --out "$root/reference"
 ```
 
-## Run and interpret
+The smoke run and reference run use the same path. Choose a rate within both ports' limits. Use `--binary NAME` for another build already in the receiver directory. For isolated generator checks, add `--calibrate-only`. After the campaign, unload pktgen with `ssh "$SENDER" sudo -n modprobe -r pktgen` if you loaded it.
 
-Set TX, RX and CPUS to the chosen dedicated PF names and comma-separated CPU IDs. Start with a low-rate baseline, then repeat the identical case with capture enabled. Use a fresh output directory per trial.
+## Defaults and workload
 
-```bash
-trial=(python3 scripts/ethernet/gauntlet.py run --tx "$TX" --rx "$RX" --cpus "$CPUS")
-sudo "${trial[@]}" --rate 1 --size caida-b --export baseline --out target/ethernet/smoke-baseline
-sudo "${trial[@]}" --rate 1 --size caida-b --export full-csv --out target/ethernet/smoke-csv
-```
+Each of three repetitions starts with a five-second capture-off calibration. A passing calibration triggers another five-second trial with the same sender settings and full-feature ingress capture to CSV. `--prime` sends one reverse ping before each window. Both windows have independent load checks. Use `--seconds` for longer runs and `--repeat` for additional pairs.
 
-After commissioning, this Bash loop executes the planned matrix once. Use a fresh root for each repeat. Allow storage for the actual exports. The default traffic window is 15 seconds per case, with additional time for startup and final flush.
+The sender selects up to 32 CPUs from its affinity set, one per available TX queue. Override with `--cpus 0,1,2,3`. Keep `--burst 1` for independently randomized packets. Larger bursts share a packet within a group, changing tuple locality and arrival spacing. Label them separately. At 512 B and 200 Gb/s, try `--size 512 --burst 4` if single-packet pacing cannot deliver the target.
 
-```bash
-set -e
-root=target/ethernet/repeat-1
-while read -r rate size export_mode pps; do
-    sudo "${trial[@]}" --rate "$rate" --size "$size" --export "$export_mode" \
-        --out "$root/$rate-$size-$export_mode"
-done < <(tail -n +2 /tmp/ethernet-cases.tsv)
-```
+| `--size` | Ethernet frame bytes including FCS × packet share |
+| --- | --- |
+| caida-b (default) | 81 × 43%, 248 × 13%, 753 × 4%, 1247 × 8%, 1503 × 32% |
+| caida-a | 85 × 28%, 255 × 8%, 741 × 4%, 1286 × 14%, 1490 × 46% |
+| mtu | 1518 × 100% |
+| 512 | 512 × 100% |
+| min | 64 × 100% |
 
-Inspect `summary.json` for target and achieved pps, estimated offered wire Gbit/s, pktgen errors, sender/receiver netdev packet deltas, and RustiFlow matched, submitted and ring-dropped counts. The wire estimate uses pktgen's successful transmissions, worker timestamps and the nominal profile mean. Per-worker reports preserve actual mix counts. Confirm offered load independently with physical port TX/RX counters in the before/after ethtool reports. Driver counter names and byte accounting vary. Snapshots include drain time and any background traffic.
+[CAIDA-derived mixes](backbone-packet-size-research.md) approximate frame sizes only. Tier 2 generates IPv4 UDP from 198.18.0.1 port 9 to 198.19.0.1 with randomized destination ports in the 10000–65535 range. Each frame occupies 20 additional byte-times for preamble and gap. Keep the same traffic settings, direction, offloads and capture configuration across builds.
 
-For each rate/size, compare the baseline to the capture trials and report the achieved fraction and any losses at each stage. If the baseline peaks below target, report the measured ceiling and leave RustiFlow capacity at the requested load undetermined. A successful process exit records trial completion. Review counters and exported rows for acceptance. Check the finalized file with a CSV or Parquet reader and compare final per-flow packet counts where the schema provides them. Early snapshots are cumulative, so summing all snapshot rows overcounts. Keep the case manifest, driver settings, capture log and output with the summary. Repeat borderline cases and reverse the physical direction before drawing a capacity conclusion.
+## Interpreting a trial
 
-For timestamped subsets, repeats, CPU and peak memory measurements, and queryable experiment assessments, use the [DuckDB campaign runner](benchmark-history.md).
+The workstation saves a manifest, TX reports, RX deltas and summary JSON in each baseline and capture directory. The receiver keeps the CSV and logs under the recorded `remote_dir`. Copy these off temporary hosts before expiration.
+
+- `qualified` measures offered load. Require zero generator errors, packet rate, wire rate and mean size within 1% of target, packet count differences within 0.1% per hop from pktgen to physical TX to physical RX, and expected frame buckets within 0.5 percentage points. Several sizes can share a bucket.
+- `host_gap` and `buffer_misses` describe receiver delivery. Compare with classifier matches, ring drops and submissions. Physical counters can include background traffic.
+- `coverage` divides test packets in the final CSV by successful pktgen sends. `reconciled` checks matches against submissions plus drops and all CSV packets against submissions. A reconciled trial can still lose packets. Totals alone cannot detect offsetting duplicates and omissions.
+- Exit 2 flags an unqualified load. Exit 3 flags failed reconciliation. A failed baseline skips that repetition's capture. Keep all trials and report measured Gb/s, Mpps, loss and duration. Short trials establish neither sustained performance nor per-second pacing stability.

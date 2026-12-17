@@ -17,6 +17,10 @@ jobs:
     steps:
     - uses: actions/checkout@v7
 
+    - name: Check Tier 2 benchmark logic offline
+      working-directory: scripts/ethernet
+      run: python3 -B -m unittest test_calibrate test_benchmark
+
     # rust-toolchain.toml files pin the userspace stable and eBPF nightly
     # toolchains; install exactly those instead of a floating channel.
     - name: Install pinned Rust toolchains

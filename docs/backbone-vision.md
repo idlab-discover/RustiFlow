@@ -1,7 +1,7 @@
 # Backbone vision
 
 The long-term goal is realtime flow reconstruction and feature extraction at
-backbone rates of 100, 200, and 400 Gbit/s. Raw throughput is not enough on its
+backbone rates of 100 to 800 Gbit/s. Raw throughput is not enough on its
 own. RustiFlow should also keep CPU cost low relative to captured traffic, keep
 memory predictable under bursts, report overload and drops clearly, and keep
 flow semantics trustworthy under load. With those properties, deployment on
@@ -9,17 +9,11 @@ production networks for dataset collection becomes a realistic proposal.
 
 ## Deployment path
 
-1. Validate locally at 10 Gbit/s, then 25 and if possible 40 Gbit/s.
-   RustiFlow reached 10 Gbit/s in earlier work by the master's student who
-   wrote the original implementation. The current work rebuilds that
-   confidence on today's code.
-2. Use that evidence to deploy on the team's slice of the datacenter network.
-3. Use datacenter results to discuss deployment on university infrastructure.
-4. If RustiFlow proves efficient and trustworthy there, approach national ISPs.
-
-Local validation exposes ingestion bottlenecks early, allows repeatable
-adversarial tests, and establishes CPU, memory, and drop baselines before
-asking operators for access.
+Use [Tier 1](profiling/README.md) to explore changes locally, run adversarial
+fixtures and profile software costs. Home network checks top out at 1 Gb/s.
+Use [Tier 2](ethernet-gauntlet.md) for reference measurements on two dedicated
+hosts connected NIC to NIC. Validate sustained throughput, overload and
+export correctness before moving to datacenter or campus trials.
 
 ## Technical implication
 

@@ -2,7 +2,7 @@
 
 Research date: 11 November 2026.
 
-Public measurements support a more demanding workload than the local NIC sample. RustiFlow's measured 12.343 Mpps median synthetic userspace replay corresponds arithmetically to about 68–93 Gbit/s for the two backbone profiles below. These are byte-rate equivalents, not measured capture capacities.
+These measurements inform the synthetic [Tier 2 packet-size mixes](ethernet-gauntlet.md#defaults-and-workload). The public histograms and the rounded pktgen profiles have slightly different means.
 
 ## Recent backbone measurements
 
@@ -44,19 +44,8 @@ Duration and exact byte accounting are unspecified. Large delivery packets coexi
 
 Cloudflare's [2025 TCP connection measurements](https://blog.cloudflare.com/measuring-network-connections-at-scale) report connection-level packet counts, byte counts and PMTU. Those separate distributions do not establish an all-packet size histogram and were not converted into one.
 
-## Capacity arithmetic and its limits
+## From packet sizes to wire load
 
-Use pps = bit/s / (8 × mean packet bytes). The following table retains CAIDA's reported byte convention and adds no wire overhead. Exact L2/FCS accounting was not established. Physical line-rate conversion additionally requires preamble, interpacket gap, and any omitted link-layer bytes.
+The original CAIDA averages were 940.66 B and 685.21 B. Their exact link-layer accounting is uncertain. For repeatable trials we interpret the rounded profile sizes as complete Ethernet frames including FCS and add 20 byte-times per frame for preamble and gap. At 100 Gb/s, the resulting target is 13.04 Mpps for CAIDA A and 17.92 Mpps for CAIDA B. Use measured receiver counters to check delivery.
 
-| Profile | Mpps at 40 Gbit/s | Mpps at 100 Gbit/s | Byte-rate equivalent of 12.343 Mpps |
-|---|---:|---:|---:|
-| CAIDA A, 940.66 B | 5.32 | 13.29 | 92.88 Gbit/s |
-| CAIDA B, 685.21 B | 7.30 | 18.24 | 67.66 Gbit/s |
-
-If the sizes include complete Ethernet frames including FCS, adding 20 bytes for preamble/SFD and gap changes the 100 Gbit/s estimates to about 13.01 and 17.73 Mpps. This accounting uncertainty does not remove the packet-budget shortfall.
-
-The local replay used 20 million synthetic events, 100,000 stable flows, eight sources and twelve workers, full RustiFlow features and CSV export. Five runs ranged from 11.828 to 12.430 Mpps. It excludes NIC reception, kernel/eBPF work and ring reads; it does not model realistic flow churn or demonstrate a recent speedup against an older build. Local evidence: `target/nic-observation/20261111-223117/`.
-
-A sensible next validation target is 40 Gbit/s aggregate traffic with both CAIDA size profiles, followed by increasing rates while reconciling offered, captured, processed and exported packets. Test stable flows and churn separately, and include bidirectional traffic and bursts. Forty Gbit/s in each direction is a different target: these profiles together require about 12.61 Mpps before wire-overhead adjustment, leaving essentially no margin against the current userspace replay.
-
-Downloaded public metadata, histogram parsers and the Seattle graph snapshot are in `target/packet-size-research/`; these build-directory artifacts are not committed. No restricted CAIDA packet traces were downloaded.
+Only public metadata was used. No restricted CAIDA traces were downloaded.

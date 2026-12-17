@@ -420,8 +420,14 @@ With the sibling `concap` repository and a Kubernetes cluster,
 `./scripts/concap_smoke.sh ../concap nmap-tcp-syn-version.yaml` runs a small
 end-to-end capture and reprocesses it with the local checkout.
 
-For physical realtime benchmarks, the [host Ethernet gauntlet](docs/ethernet-gauntlet.md)
-stages Linux pktgen trials on a directly cabled pair of NICs with CAIDA-derived
-packet sizes and rates from 1 to 400 Gbit/s.
-The [DuckDB benchmark history](docs/benchmark-history.md) records matrix subsets,
-resource measurements and experiment outcomes across builds.
+### Benchmarking
+
+| Tier | Environment | Use |
+| --- | --- | --- |
+| 1 · Local | CPU-limited replay and veth, or home NICs up to 1 Gb/s | [Development and profiling](docs/profiling/README.md), [local campaigns](docs/benchmark-history.md) |
+| 2 · Reference | Separate Linux sender and receiver on an isolated physical link | [Realtime throughput and packet accounting](docs/ethernet-gauntlet.md) |
+
+Use Tier 2 whenever the hardware is available. The default runner pairs a
+capture-off Linux pktgen calibration with a full-feature RustiFlow capture.
+Report the measured wire rate, packet rate and loss at each stage. The
+negotiated link determines the available range up to 800 Gb/s.

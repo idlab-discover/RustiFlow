@@ -1,4 +1,4 @@
-# RustiFlow profiling
+# Tier 1 development and profiling
 
 Scripts and workloads for measuring RustiFlow's CPU, allocation, and live
 capture costs. [Experiments](experiments.md) summarizes the ten 2026-11
@@ -17,26 +17,10 @@ over one interval. Use an independent sequence-checked frame source when
 testing packet completeness. GRO can combine multiple wire packets into a
 single event before TC sees them.
 
-For a 200 GbE physical trial, generate the per-direction worksheet with
-`python3 docs/profiling/physical_matrix.py > target/physical-200gbe.csv`
-after creating `target/`. Record actual offered and delivered rates, sequence
-gaps, drops and packet totals in the closed file. Each full-duplex pair of
-rows represents a single simultaneous trial. Repetition zero is the warmup.
-
-For a higher-rate lab comparison, choose the offered rates and build
-labels explicitly. This only writes a worksheet. Run trials up to the
-negotiated speed of the isolated link.
-
-```bash
-python3 docs/profiling/physical_matrix.py --rates 100 200 400 800 \
-  --arms base candidate > target/physical-800gbe.csv
-```
-
-The sheet includes FCS, preamble and interframe gap in the offered wire
-rate. At 800 Gbit/s, 1,518-byte frames including FCS require 65.02 million
-packets per second per direction. For 9,018-byte frames the target is
-11.06 million. Keep physical wire rates separate from the veth byte counts
-and userspace event rates below.
+Use the [Tier 2 benchmark runner](../ethernet-gauntlet.md) for reference
+measurements on dedicated machines. Local veth and replay tests share CPU
+resources with the generator. The [home physical test](../benchmark-history.md)
+uses a separate peer and is limited to 1 Gb/s.
 
 ## Isolated veth throughput
 
