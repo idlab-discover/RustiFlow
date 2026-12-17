@@ -456,7 +456,8 @@ Try `--seconds 30 --active-timeout 4` to exercise live CSV turnover and
 measure how many packets are exported in expired flows. Add `--wire-samples`
 to save physical RX rates for approximately one-second intervals.
 The [receiver placement options](docs/ethernet-gauntlet.md#optional-direct-receiver)
-include `--rx-cpus`, `--separate-aux`, `--runtime-workers` and `--staged-lookup`.
+include `--rx-cpus`, `--separate-aux`, `--runtime-workers`, `--poll-nice` and
+`--staged-lookup`.
 
 The [optional verbs sender](docs/ethernet-gauntlet.md#optional-randomized-fixed-frame-sender)
 uses `--verbs-flows N` to randomize fixed-size traffic and check finalized

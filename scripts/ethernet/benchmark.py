@@ -84,7 +84,7 @@ def ordering_summary(log, queues, window_ns):
                 forced=sum(row[3] for row in rows))
 
 
-def place_receiver(pid, queues, rx_cpus, separate_aux):
+def place_receiver(pid, queues, rx_cpus, separate_aux, poll_nice=None):
     """At readiness each verbs poller owns one of the first N allowed CPUs."""
     allowed = os.sched_getaffinity(pid)
     original = sorted(allowed)[:queues]
@@ -108,11 +108,21 @@ def place_receiver(pid, queues, rx_cpus, separate_aux):
     for old, new in zip(original, target, strict=True):
         if old != new:
             os.sched_setaffinity(pollers[old], {new})
+    if poll_nice is not None:
+        # On Linux nice values are per thread. Keep the controller, export
+        # workers and all unrelated tasks at their original priority.
+        for tid in pollers.values():
+            os.setpriority(os.PRIO_PROCESS, tid, poll_nice)
+            if os.getpriority(os.PRIO_PROCESS, tid) != poll_nice:
+                raise RuntimeError(f"receiver thread {tid} did not take nice {poll_nice}")
     if separate_aux:
         for tid in others:
             os.sched_setaffinity(tid, spare)
-    return dict(polling_cpus=target, auxiliary_cpus=sorted(spare if separate_aux else allowed),
-                auxiliary_threads=len(others))
+    placement = dict(polling_cpus=target, auxiliary_cpus=sorted(spare if separate_aux else allowed),
+                     auxiliary_threads=len(others))
+    if poll_nice is not None:
+        placement["poll_nice"] = poll_nice
+    return placement
 
 
 def receive(case):
@@ -142,9 +152,9 @@ def receive(case):
     track_live_csv = args.active_timeout is not None or case.get("verbs_profile") == "mixed-sessions"
     with ExitStack() as cleanup:
         child = start_capture(args, cleanup)
-        if case.get("rx_cpus") or case.get("separate_aux"):
+        if case.get("rx_cpus") or case.get("separate_aux") or case.get("poll_nice") is not None:
             placement = place_receiver(child.pid, args.verbs_queues, case.get("rx_cpus"),
-                                       case.get("separate_aux"))
+                                       case.get("separate_aux"), case.get("poll_nice"))
         start = time.monotonic()
         if case.get("wire_samples"):
             port.append(port_sample(args.rx, start))
@@ -504,6 +514,8 @@ def parse_args(argv):
                         help="sort raw completions by hardware time within this window (default off)")
     parser.add_argument("--rx-cpus", type=lambda s: list(map(int, s.split(","))),
                         help="receiver CPU IDs in verbs queue order")
+    parser.add_argument("--poll-nice", type=int,
+                        help="set Linux nice value on the verbs polling threads only")
     parser.add_argument("--separate-aux", action="store_true",
                         help="move other receiver threads to CPUs outside the polling set")
     parser.add_argument("--runtime-workers", type=int, help="receiver Tokio worker thread count")
@@ -542,6 +554,8 @@ def parse_args(argv):
         parser.error("--reorder-ns requires --verbs-queues and a window from 0 to 1000000 ns")
     if (args.rx_cpus or args.separate_aux) and not args.verbs_queues:
         parser.error("receiver CPU selection requires --verbs-queues")
+    if args.poll_nice is not None and (not args.verbs_queues or not -20 <= args.poll_nice <= 19):
+        parser.error("--poll-nice requires --verbs-queues and a Linux nice value from -20 to 19")
     if args.rx_cpus and (len(args.rx_cpus) != args.verbs_queues or
                          len(set(args.rx_cpus)) != args.verbs_queues or min(args.rx_cpus) < 0):
         parser.error("select one distinct nonnegative receiver CPU per queue")

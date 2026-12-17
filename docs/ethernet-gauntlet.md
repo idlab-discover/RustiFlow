@@ -121,6 +121,14 @@ traffic begins. `--separate-aux` confines the other receiver threads to
 the remaining CPUs. Record the SMT topology too. Logical CPUs on the same
 core still share execution resources.
 
+On a fully occupied receiver, compare the default scheduler settings with
+`--poll-nice -5`. The privileged controller applies and verifies the Linux
+nice value on the polling threads before traffic starts. The setting lasts
+only for those threads. The default leaves priorities unchanged. Increasing
+poller priority can reduce preemption while a queue fills, but can also delay
+the encoders and control process. Check live CSV growth, final counts and
+the tail of the feature age distribution across repeats.
+
 Use `--runtime-workers 2` to set the receiver's `TOKIO_WORKER_THREADS`.
 This controls runtime scheduling independently of the polling queue count.
 `--staged-lookup` sets `RUSTIFLOW_EXPERIMENT_STAGED_FLOW_LOOKUP=1` and

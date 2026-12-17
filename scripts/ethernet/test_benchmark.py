@@ -73,6 +73,24 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(set_mask.call_args_list, [call(312, {8}), call(111, {2}),
                                                    call(77, {4, 6}), call(105, {4, 6})])
 
+    @patch("benchmark.os.getpriority")
+    @patch("benchmark.os.setpriority")
+    @patch("benchmark.os.sched_getaffinity")
+    @patch("benchmark.Path.iterdir")
+    def test_only_poller_threads_change_nice_and_verify_it(self, tasks, get, set_nice, get_nice):
+        import os
+        tasks.return_value = [Path("77"), Path("110"), Path("101"), Path("112")]
+        masks = [{0, 1}, {0, 1}, {0}, {0, 1}, {1}]
+        get.side_effect = masks * 2
+        get_nice.side_effect = [-5, -5, 0]
+        self.assertEqual(place_receiver(77, 2, None, False, -5),
+                         dict(polling_cpus=[0, 1], auxiliary_cpus=[0, 1],
+                              auxiliary_threads=2, poll_nice=-5))
+        self.assertEqual(set_nice.call_args_list,
+                         [call(os.PRIO_PROCESS, 110, -5), call(os.PRIO_PROCESS, 112, -5)])
+        with self.assertRaisesRegex(RuntimeError, "thread 110"):
+            place_receiver(77, 2, None, False, -5)
+
     @patch("benchmark.os.sched_setaffinity")
     @patch("benchmark.os.sched_getaffinity")
     @patch("benchmark.Path.iterdir")
