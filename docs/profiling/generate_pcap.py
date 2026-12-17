@@ -16,14 +16,17 @@ def checksum(data):
 
 
 def packet(flow, reverse, frame_bytes=None, *, tcp=False):
+    # Keep both ports in range. Large veth trials use another address pair
+    # for each group beyond the original 90,000-flow pcap fixture.
+    group, flow = divmod(flow, 90_000)
     ipv6 = flow % 2
     macs = (bytes.fromhex("020000000001"), bytes.fromhex("020000000002"))
     source_mac, destination_mac = macs[::-1] if reverse else macs
     if ipv6:
-        addresses = ("fd42:641::1", "fd42:641::2")
+        addresses = (f"fd42:{0x641 + group:x}::1", f"fd42:{0x641 + group:x}::2")
         family, ethertype = socket.AF_INET6, 0x86DD
     else:
-        addresses = ("198.18.241.1", "198.18.241.2")
+        addresses = (f"198.18.{241 + group}.1", f"198.18.{241 + group}.2")
         family, ethertype = socket.AF_INET, 0x0800
     source, destination = (
         socket.inet_pton(family, address)
@@ -47,15 +50,17 @@ def packet(flow, reverse, frame_bytes=None, *, tcp=False):
         ip += source + destination
         ip = ip[:10] + struct.pack("!H", checksum(ip)) + ip[12:]
         pseudo = source + destination + struct.pack("!BBH", 0, protocol, length)
+    # The pseudo-header already includes the full segment length. The
+    # zero-filled payload contributes nothing to the checksum sum.
     if tcp:
         # The reverse data segment acknowledges the forward segment in this pass.
         ack = 1 + len(payload) if reverse else 1
         segment = struct.pack("!HHIIHHHH", *ports, 1, ack, 0x5018, 65535, 0, 0)
-        check = checksum(pseudo + segment + payload)
+        check = checksum(pseudo + segment)
         segment = segment[:16] + struct.pack("!H", check) + segment[18:]
     else:
         segment = struct.pack("!4H", *ports, length, 0)
-        segment = segment[:6] + struct.pack("!H", checksum(pseudo + segment + payload) or 65535)
+        segment = segment[:6] + struct.pack("!H", checksum(pseudo + segment) or 65535)
     return destination_mac + source_mac + struct.pack("!H", ethertype) + ip + segment + payload
 
 

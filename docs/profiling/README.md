@@ -43,8 +43,11 @@ binaries and objects. Override the defaults with `--binary` and `--objects`
 for paired trials. Choose a new output path per run.
 
 Each pass sends one packet in each direction of 10,000 synthetic flows, half
-IPv4 and half IPv6, all entering at the same hook. The fixture stays in memory
-across passes. Try 1514 for a standard MTU. Traffic defaults to UDP. Add
+IPv4 and half IPv6, all entering at the same hook. Use `--flows 100000` for a
+larger table or `--flows 300000` for the maximum. The sender stores the first
+74 bytes of each frame (or the whole frame if shorter) and gathers the rest
+from a shared zero-filled buffer. Every frame crosses the veth at its requested
+length. Try 1514 for a standard MTU. Traffic defaults to UDP. Add
 `--mixed` to use equal amounts of TCP and UDP within each family (minimum
 75 bytes). TCP begins midstream with PSH and ACK set, initial sequence 1
 and no handshake or teardown. The sender advances sequence and acknowledgment

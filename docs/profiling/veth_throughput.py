@@ -28,7 +28,7 @@ for i in {1..300}; do
     sleep 0.02
 done
 grep -q 'Waiting for Ctrl-C' /tmp/capture.log
-/bench/sender "$2" "$3" "$4" >&2
+/bench/sender "$2" "$3" "$4" "$5" >&2
 kill -INT "$pid"
 wait "$pid"
 echo "close_ns=$(/bench/sender)" >&2
@@ -37,15 +37,15 @@ cat /tmp/result.parquet
 """
 
 
-def check_export(path, passes, frame_bytes, mixed):
+def check_export(path, flows, passes, frame_bytes, mixed):
     rows = duckdb.read_parquet(str(path))
     totals = rows.aggregate(
         "count(*), count(distinct flow_id), sum(packet_count), "
         "min(fwd_packet_count), max(fwd_packet_count), "
         "min(bwd_packet_count), max(bwd_packet_count), sum(packet_len_total)"
     ).fetchall()[0]
-    packets = 20_000 * passes
-    expected = (10_000, 10_000, packets, passes, passes, passes, passes,
+    packets = 2 * flows * passes
+    expected = (flows, flows, packets, passes, passes, passes, passes,
                 packets * (frame_bytes - 14))
     if len(rows.columns) != 203 or totals != expected:
         raise ValueError(f"unexpected Parquet export: {len(rows.columns)} columns, {totals}")
@@ -69,7 +69,8 @@ def main():
     parser.add_argument("--objects", type=Path, default=Path("target/bpfel-unknown-none/debug"))
     parser.add_argument("--frame-bytes", type=int, default=1514, help="Ethernet bytes excluding FCS")
     parser.add_argument("--mixed", action="store_true", help="use 50%% TCP data and 50%% UDP")
-    parser.add_argument("--passes", type=int, default=500, help="20,000 packets per pass")
+    parser.add_argument("--flows", type=int, default=10_000, help="bidirectional flow count")
+    parser.add_argument("--passes", type=int, default=500, help="two packets per flow per pass")
     parser.add_argument("--senders", type=int, default=8, help="pin senders starting at CPU 0")
     parser.add_argument("--capture-cpus", default="8-15,24-31")
     args = parser.parse_args()
@@ -77,6 +78,8 @@ def main():
         parser.error("requires 62–9014 bytes, 1–30000 passes and 1–16 senders")
     if args.mixed and args.frame_bytes < 75:
         parser.error("mixed traffic needs at least 75 bytes for IPv6 with TCP data")
+    if args.flows % 4 or not 2 * args.senders <= args.flows <= 300_000:
+        parser.error("flows must be a multiple of four with at least two per sender and at most 300000")
     if args.output.exists():
         parser.error(f"output already exists: {args.output}")
     binary = args.binary.resolve(strict=True)
@@ -87,10 +90,13 @@ def main():
         subprocess.run(["cc", "-O3", "-Wall", "-pthread", source, "-o", work / "sender"], check=True)
         with (work / "frames").open("wb") as out:
             for reverse in (False, True):
-                for flow in range(10_000):
+                for flow in range(args.flows):
                     # Alternate which family carries TCP in adjacent flow pairs.
                     tcp = args.mixed and flow % 4 in (1, 2)
-                    out.write(packet(flow, reverse, args.frame_bytes, tcp=tcp))
+                    # The sender supplies the remaining zero bytes. Keep
+                    # Ethernet, IPv6 and TCP headers even in the longest case.
+                    frame = packet(flow, reverse, args.frame_bytes, tcp=tcp)
+                    out.write(frame[:14 + 40 + 20])
         command = [
             "docker", "run", "--rm", "--network", "none", "--ulimit", "memlock=-1",
             "--cap-add", "NET_ADMIN", "--cap-add", "BPF", "--cap-add", "PERFMON",
@@ -98,7 +104,7 @@ def main():
             "-v", f"{work}:/bench:ro", "-v", f"{binary}:/rustiflow:ro", "-v", f"{objects}:/objects:ro",
             "-e", "RUSTIFLOW_EBPF_DIR=/objects", "-e", "RUST_LOG=info",
             "archlinux:base", "bash", "-c", TRIAL, "trial", args.capture_cpus,
-            str(args.senders), str(args.passes), str(args.frame_bytes),
+            str(args.senders), str(args.passes), str(args.frame_bytes), str(args.flows),
         ]
         result = work / "result.parquet"
         with result.open("wb") as out:
@@ -106,7 +112,7 @@ def main():
         print(trial.stderr, end="")
         trial.check_returncode()
         counters = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", trial.stderr)}
-        packets = args.passes * 20_000
+        packets = args.passes * args.flows * 2
         if counters["sent"] != packets or counters["rx"] != packets or counters["bytes"] != packets * args.frame_bytes:
             raise ValueError("sender and veth counters disagree")
         for family in ("ipv4", "ipv6"):
@@ -114,7 +120,7 @@ def main():
                         f"submitted_events={packets // 2}, dropped_packets=0")
             if expected not in trial.stderr:
                 raise ValueError(f"missing TC accounting for {family}")
-        check_export(result, args.passes, args.frame_bytes, args.mixed)
+        check_export(result, args.flows, args.passes, args.frame_bytes, args.mixed)
         with result.open("rb") as src, args.output.open("xb") as dst:
             shutil.copyfileobj(src, dst)
     for label, key in [("delivery", "end_ns"), ("through writer close", "close_ns")]:

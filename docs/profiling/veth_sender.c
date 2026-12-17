@@ -16,10 +16,11 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { flows = 10000, batch = 128, max_workers = 16 };
+enum { batch = 128, max_workers = 16, max_header = 14 + 40 + 20, max_frame = 9014 };
 static pthread_barrier_t ready;
 static unsigned char *frames;
-static int workers, passes, frame_bytes;
+static unsigned char zeros[max_frame];
+static int workers, passes, frame_bytes, flows, prefix_bytes;
 
 struct tcp_segment {
     unsigned char *header;
@@ -72,15 +73,20 @@ static void *send_frames(void *arg) {
     check(setsockopt(fd, SOL_PACKET, PACKET_QDISC_BYPASS, &enable, sizeof(enable)) == 0, "qdisc");
 
     // Keep both directions on one CPU and assign adjacent IPv4/IPv6 pairs together.
-    struct iovec *iov = calloc(2 * flows, sizeof(*iov));
-    struct tcp_segment *tcp = calloc(2 * flows, sizeof(*tcp));
+    int capacity = 4 * ((flows / 2 + workers - 1) / workers);
+    struct iovec (*iov)[2] = calloc(capacity, sizeof(*iov));
+    struct tcp_segment *tcp = calloc(capacity, sizeof(*tcp));
     check(iov && tcp, "allocation");
     int count = 0, segments = 0;
     for (int i = 0; i < 2 * flows; ++i) {
         if ((i % flows / 2) % workers != cpu)
             continue;
-        unsigned char *frame = frames + i * frame_bytes;
-        iov[count++] = (struct iovec){frame, frame_bytes};
+        // All bytes after the longest header are zero. Gather them from
+        // one shared buffer so even a large flow set fits in memory.
+        unsigned char *frame = frames + i * prefix_bytes;
+        iov[count][0] = (struct iovec){frame, prefix_bytes};
+        iov[count][1] = (struct iovec){zeros, frame_bytes - prefix_bytes};
+        count++;
         int ipv6 = i % 2, offset = ipv6 ? 54 : 34;
         if (frame[ipv6 ? 20 : 23] == IPPROTO_TCP) {
             check(frame_bytes > offset + 20, "TCP payload");
@@ -88,6 +94,7 @@ static void *send_frames(void *arg) {
         }
     }
     struct mmsghdr messages[batch] = {0};
+    pthread_barrier_wait(&ready);
     pthread_barrier_wait(&ready);
     for (int pass = 0; pass < passes; ++pass) {
         if (pass) {
@@ -97,8 +104,8 @@ static void *send_frames(void *arg) {
         for (int pos = 0; pos < count;) {
             int n = count - pos < batch ? count - pos : batch;
             for (int j = 0; j < n; ++j) {
-                messages[j].msg_hdr.msg_iov = &iov[pos + j];
-                messages[j].msg_hdr.msg_iovlen = 1;
+                messages[j].msg_hdr.msg_iov = iov[pos + j];
+                messages[j].msg_hdr.msg_iovlen = frame_bytes > prefix_bytes ? 2 : 1;
             }
             int sent = sendmmsg(fd, messages, n, 0);
             check(sent > 0, "sendmmsg");
@@ -116,15 +123,18 @@ int main(int argc, char **argv) {
         printf("%lld\n", now_ns());
         return 0;
     }
-    check(argc == 4, "arguments");
+    check(argc == 5, "arguments");
     workers = atoi(argv[1]);
     passes = atoi(argv[2]);
     frame_bytes = atoi(argv[3]);
+    flows = atoi(argv[4]);
     check(workers >= 1 && workers <= max_workers && passes >= 1 && passes <= 30000 &&
-          frame_bytes >= 62 && frame_bytes <= 9014, "fixture dimensions");
+          frame_bytes >= 62 && frame_bytes <= max_frame &&
+          flows >= 2 * workers && flows <= 300000 && flows % 4 == 0, "fixture dimensions");
+    prefix_bytes = frame_bytes < max_header ? frame_bytes : max_header;
     int file = open("/bench/frames", O_RDONLY);
     struct stat st;
-    check(file >= 0 && fstat(file, &st) == 0 && st.st_size == 2 * flows * frame_bytes, "fixture");
+    check(file >= 0 && fstat(file, &st) == 0 && st.st_size == 2 * flows * prefix_bytes, "fixture");
     frames = mmap(NULL, st.st_size, PROT_READ | PROT_WRITE, MAP_PRIVATE, file, 0);
     check(frames != MAP_FAILED, "mmap");
     close(file);
@@ -135,9 +145,12 @@ int main(int argc, char **argv) {
         cpus[i] = i;
         check(pthread_create(&threads[i], NULL, send_frames, &cpus[i]) == 0, "thread");
     }
+    // Exclude per-worker socket setup and construction of the frame vectors.
+    // The second barrier releases every sender after we start the clock.
+    pthread_barrier_wait(&ready);
     long long start = now_ns();
     pthread_barrier_wait(&ready);
     for (int i = 0; i < workers; ++i)
         check(pthread_join(threads[i], NULL) == 0, "join");
-    printf("start_ns=%lld end_ns=%lld sent=%d\n", start, now_ns(), 2 * flows * passes);
+    printf("start_ns=%lld end_ns=%lld sent=%lld\n", start, now_ns(), 2LL * flows * passes);
 }
