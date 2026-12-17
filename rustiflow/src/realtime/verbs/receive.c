@@ -15,6 +15,7 @@ struct queue {
     struct ibv_wq *wq;
     struct ibv_mr *mr;
     uint8_t *bytes;
+    struct striding *multi;
     struct ibv_sge sge[DEPTH];
     struct ibv_recv_wr wr[DEPTH];
 };
@@ -69,6 +70,7 @@ void rf_close(struct receiver *rx) {
     if (rx->table) ibv_destroy_rwq_ind_table(rx->table);
     for (unsigned i = 0; i < rx->count; i++) {
         struct queue *q = &rx->queues[i];
+        free(q->multi);
         if (q->wq && ibv_destroy_wq(q->wq)) continue;
         if (q->cq) ibv_destroy_cq(ibv_cq_ex_to_cq(q->cq));
         if (q->mr && ibv_dereg_mr(q->mr)) continue;
@@ -79,9 +81,22 @@ void rf_close(struct receiver *rx) {
     free(rx);
 }
 
-static int init_queue(struct receiver *rx, struct queue *q, unsigned stride) {
+// Reading wall-clock completions can consume a CQE before reporting
+// EBUSY. Read ticks and retry only the clock snapshot instead.
+static int read_clock(struct ibv_context *ctx, struct mlx5dv_clock_info *clock) {
+    for (unsigned attempt = 0; attempt < 1024; attempt++) {
+        int rc = mlx5dv_get_clock_info(ctx, clock);
+        if (rc != EBUSY) return rc;
+    }
+    return EBUSY;
+}
+
+#include "striding.h"
+
+static int init_queue(struct receiver *rx, struct queue *q, unsigned stride,
+                      unsigned width, unsigned depth) {
     struct ibv_cq_init_attr_ex ca = {
-        .cqe = DEPTH,
+        .cqe = width ? depth : DEPTH,
         .wc_flags = IBV_WC_EX_WITH_BYTE_LEN | IBV_WC_EX_WITH_COMPLETION_TIMESTAMP,
         .comp_mask = IBV_CQ_INIT_ATTR_MASK_FLAGS,
         .flags = IBV_CREATE_CQ_ATTR_SINGLE_THREADED,
@@ -95,16 +110,22 @@ static int init_queue(struct receiver *rx, struct queue *q, unsigned stride) {
         .pd = rx->pd,
         .cq = ibv_cq_ex_to_cq(q->cq),
     };
-    q->wq = ibv_create_wq(rx->ctx, &wa);
-    if (!q->wq) return errno ? errno : EIO;
+    if (width) {
+        int err = open_striding(rx->ctx, q, &wa, width, depth);
+        if (err) return err;
+    } else {
+        q->wq = ibv_create_wq(rx->ctx, &wa);
+        if (!q->wq) return errno ? errno : EIO;
+    }
     struct ibv_wq_attr ready = {.attr_mask = IBV_WQ_ATTR_STATE, .wq_state = IBV_WQS_RDY};
     int rc = ibv_modify_wq(q->wq, &ready);
     if (rc) return rc;
-    size_t size = (size_t)stride * DEPTH;
+    size_t size = width ? (size_t)width * depth : (size_t)stride * DEPTH;
     q->bytes = aligned_alloc(4096, size);
     if (!q->bytes) return ENOMEM;
     q->mr = ibv_reg_mr(rx->pd, q->bytes, size, IBV_ACCESS_LOCAL_WRITE);
     if (!q->mr) return errno ? errno : EIO;
+    if (q->multi) return start_striding(q);
     for (unsigned i = 0; i < DEPTH; i++) {
         q->sge[i] = (struct ibv_sge){
             .addr = (uintptr_t)(q->bytes + i * stride),
@@ -147,8 +168,9 @@ static int init_table(struct receiver *rx) {
     return rx->table ? 0 : (errno ? errno : EIO);
 }
 
-struct receiver *rf_open(const char *device, unsigned count, unsigned stride) {
-    if (!count || count > MAX_QUEUES || !stride || stride > 16384) {
+struct receiver *rf_open(const char *device, unsigned count, unsigned stride,
+                         unsigned width, unsigned depth) {
+    if (!count || count > MAX_QUEUES || !stride || stride > 16384 || depth > 1048576) {
         errno = EINVAL;
         return NULL;
     }
@@ -169,7 +191,7 @@ struct receiver *rf_open(const char *device, unsigned count, unsigned stride) {
     rx->pd = ibv_alloc_pd(rx->ctx);
     if (!rx->pd) goto fail;
     for (unsigned i = 0; i < count; i++) {
-        int rc = init_queue(rx, &rx->queues[i], stride);
+        int rc = init_queue(rx, &rx->queues[i], stride, width, depth);
         if (rc) {
             errno = rc;
             goto fail;
@@ -248,19 +270,13 @@ int rf_attach(struct receiver *rx, const uint8_t *mac) {
 
 int rf_poll(struct receiver *rx, unsigned index, struct frame *out, int capacity) {
     struct queue *q = &rx->queues[index];
+    if (q->multi) return poll_striding(rx->ctx, q, out, capacity);
     struct ibv_cq_ex *cq = q->cq;
     struct ibv_poll_cq_attr attr = {0};
     int rc = ibv_start_poll(cq, &attr);
     if (rc) return rc == ENOENT ? 0 : -EIO;
-    // The provider can return EBUSY while updating its clock page. Asking
-    // for wallclock completions can consume a CQE before reporting that
-    // error. Read raw ticks and retry only the clock snapshot instead.
     struct mlx5dv_clock_info clock;
-    for (unsigned attempt = 0; attempt < 1024; attempt++) {
-        rc = mlx5dv_get_clock_info(rx->ctx, &clock);
-        if (rc != EBUSY) break;
-    }
-    if (rc) {
+    if (read_clock(rx->ctx, &clock)) {
         ibv_end_poll(cq);
         return -EIO;
     }
@@ -287,6 +303,7 @@ int rf_poll(struct receiver *rx, unsigned index, struct frame *out, int capacity
 
 int rf_repost(struct receiver *rx, unsigned index, const struct frame *frames, int n) {
     struct queue *q = &rx->queues[index];
+    if (q->multi) return return_strides(q->multi, frames, n);
     struct ibv_recv_wr *first = NULL, *bad;
     for (int i = n - 1; i >= 0; --i) {
         struct ibv_recv_wr *wr = &q->wr[frames[i].slot];

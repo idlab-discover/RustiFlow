@@ -202,7 +202,9 @@ Build with `--features verbs-ingress`, set `RUSTIFLOW_EXPERIMENT_INGRESS=verbs`
 and select 1 to 32 workers with `--threads` and `--ingress-only`.
 For close control exchanges, `RUSTIFLOW_VERBS_REORDER_NS=1024` enables
 bounded ordering by hardware timestamp. The default is completion order.
-The linked guide covers ordering limits, memory, timing and packet accounting.
+On x86-64 mlx5 hosts, `RUSTIFLOW_VERBS_STRIDING=1048576x64` enables
+[multi-packet receive queues](docs/profiling/verbs.md#multi-packet-receive-queues)
+with one hardware timestamp per frame.
 
 The independent [compact flow experiment](docs/profiling/experiments.md#compact-flow-state)
 uses `--features compact-flow` to share identical live statistics in

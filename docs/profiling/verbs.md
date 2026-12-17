@@ -45,6 +45,34 @@ queue gets the same number of slots or one extra. This lets you leave
 whole cores free for export. Compare packet counts per queue because
 traffic distribution can still be uneven.
 
+## Multi-packet receive queues
+
+On a coherent x86-64 host with mlx5 striding RQ support for raw Ethernet,
+set `RUSTIFLOW_VERBS_STRIDING=1048576x64` to let each queue receive multiple
+packets per work request. The default uses ordinary provider polling and
+one buffer per frame. An unsupported layout or device fails at startup.
+
+The value selects the number of strides per queue and their width in
+bytes. Use a power of two from 32,768 through 1,048,576 and a width of 64
+or 256. The NIC stores each frame in one or more adjacent strides within a
+32 KiB block. A 364-byte Ethernet frame including FCS occupies six 64-byte
+strides or two 256-byte strides. Unused space at the end of a block can
+produce a filler completion. It contributes no packet or timestamp.
+
+Plan for both the registered packet memory and the completion ring. For
+example, `1048576x64` uses 64 MiB of packet storage per worker. On the
+tested provider, the separate ring of uncompressed 64-byte completions
+uses another 128 MiB. Check the memory registration limit and leave room
+for flow state and export queues. More buffering can absorb scheduling
+delays, so measure feature age alongside loss.
+
+The worker owns the receive and completion rings through
+[`mlx5dv_init_obj`](https://man7.org/linux/man-pages/man3/mlx5dv_init_obj.3.html).
+It checks each completion and passes the original frame and hardware
+timestamp through the same parser. It returns a block to the NIC only
+after all its frames have been released, including any held by the
+ordering window. The application still receives a completion per packet.
+
 ## Semantics and checks
 
 * A symmetric Toeplitz key steers both directions to one worker. IPv4 TCP

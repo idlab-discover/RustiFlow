@@ -22,17 +22,26 @@ class StreamsTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.directory = Path(tmp.name)
 
-    @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "Linux C headers required")
-    def test_multi_packet_requests(self):
+    def run_mlx5_test(self, name):
+        if sys.platform != "linux" or not shutil.which("cc"):
+            self.skipTest("Linux C headers required")
         headers = subprocess.run(["cc", "-E", "-x", "c", "-"], text=True, capture_output=True,
                                  input="#include <infiniband/mlx5dv.h>\n")
         if headers.returncode:
             self.skipTest("mlx5 development headers unavailable")
-        exe = self.directory / "test_empw"
+        exe = self.directory / name
+        receiver = Path(__file__).resolve().parents[2] / "rustiflow/src/realtime/verbs"
         subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",
-                        Path(__file__).with_name("test_empw.c"), "-libverbs", "-lmlx5", "-o", exe],
+                        "-I", receiver, Path(__file__).with_name(f"{name}.c"),
+                        "-libverbs", "-lmlx5", "-o", exe],
                        check=True)
         subprocess.run([exe], check=True)
+
+    def test_multi_packet_requests(self):
+        self.run_mlx5_test("test_empw")
+
+    def test_striding_receive_completions(self):
+        self.run_mlx5_test("test_striding")
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "Linux C headers required")
     def test_wire_headers_reusing_a_slot(self):

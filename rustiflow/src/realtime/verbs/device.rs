@@ -26,7 +26,8 @@ struct Frame {
 }
 
 unsafe extern "C" {
-    fn rf_open(name: *const c_char, count: u32, stride: u32) -> *mut c_void;
+    fn rf_open(name: *const c_char, count: u32, stride: u32, width: u32, depth: u32)
+        -> *mut c_void;
     fn rf_close(rx: *mut c_void);
     fn rf_attach(rx: *mut c_void, mac: *const u8) -> c_int;
     fn rf_detach(rx: *mut c_void) -> c_int;
@@ -62,6 +63,24 @@ pub(super) struct Queue {
     window_ns: u64,
 }
 
+// Strides are units of registered memory. A single frame can span many.
+fn striding(value: &str) -> anyhow::Result<(u32, u32)> {
+    let (depth, width) = value
+        .split_once('x')
+        .context("expected RUSTIFLOW_VERBS_STRIDING=countxbytes")?;
+    let depth = depth.parse::<u32>().context("invalid stride count")?;
+    let width = width.parse::<u32>().context("invalid stride width")?;
+    ensure!(
+        (32_768..=1_048_576).contains(&depth) && depth.is_power_of_two(),
+        "stride count must be a power of two between 32768 and 1048576"
+    );
+    ensure!(
+        matches!(width, 64 | 256),
+        "expected 64 or 256 bytes per stride"
+    );
+    Ok((width, depth))
+}
+
 pub(super) fn open(interface: &str, count: usize) -> anyhow::Result<(Receiver, Vec<Queue>)> {
     ensure!(
         (1..=32).contains(&count),
@@ -82,6 +101,11 @@ pub(super) fn open(interface: &str, count: usize) -> anyhow::Result<(Receiver, V
         window_ns <= 1_000_000,
         "receive ordering window exceeds 1 ms"
     );
+    let (width, depth) = match std::env::var("RUSTIFLOW_VERBS_STRIDING") {
+        Ok(value) => striding(&value)?,
+        Err(std::env::VarError::NotPresent) => (0, 0),
+        Err(error) => return Err(error.into()),
+    };
     let net = Path::new("/sys/class/net").join(interface);
     let clock = Arc::new(Clock::open(&net)?);
     let name = fs::read_dir(net.join("device/infiniband"))?
@@ -108,12 +132,15 @@ pub(super) fn open(interface: &str, count: usize) -> anyhow::Result<(Receiver, V
     ensure!(mtu <= 16000, "unsupported MTU");
     let stride = (mtu + 18).next_multiple_of(256);
     // SAFETY: name is NUL terminated. The returned pointer is uniquely owned.
-    let raw = unsafe { rf_open(name.as_ptr(), count as u32, stride) };
+    let raw = unsafe { rf_open(name.as_ptr(), count as u32, stride, width, depth) };
     let device = Arc::new(Device(
         NonNull::new(raw)
             .ok_or_else(io::Error::last_os_error)
             .context("opening hardware receive queues")?,
     ));
+    if width != 0 {
+        log::info!("Verbs striding queues={count} strides={depth} bytes={width}");
+    }
     let queues = (0..count as u32)
         .map(|index| Queue {
             device: device.clone(),
@@ -260,6 +287,24 @@ impl Drop for Poller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_only_whole_power_of_two_striding_queues() {
+        for value in [
+            "",
+            "65536",
+            "16x256",
+            "65535x64",
+            "65536x128",
+            "2097152x64",
+            "32768x",
+            "70000x64",
+        ] {
+            assert!(super::striding(value).is_err(), "{value}");
+        }
+        assert_eq!(super::striding("32768x64").unwrap(), (64, 32768));
+        assert_eq!(super::striding("1048576x256").unwrap(), (256, 1048576));
+    }
 
     #[test]
     fn rejects_invalid_queue_counts_before_opening_hardware() {
