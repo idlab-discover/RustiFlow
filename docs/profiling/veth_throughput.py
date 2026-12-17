@@ -216,6 +216,8 @@ def main():
                         help="also export cumulative snapshots at this interval in seconds")
     parser.add_argument("--xdp-sender", action="store_true",
                         help="generate ingress frames with XDP redirect in the private veth pair")
+    parser.add_argument("--flow-burst", type=int, choices=(2, 4, 8, 16),
+                        help="send consecutive frames per flow, alternating directions (XDP sender)")
     parser.add_argument("--fanout", type=int, default=1, help="distinct port pairs per seed frame")
     parser.add_argument("--passes", type=int, help="passes over the generated frames")
     parser.add_argument("--senders", type=int, default=8, help="number of pinned senders")
@@ -226,7 +228,12 @@ def main():
                         help="pace batches to this aggregate veth bit rate in Gbit/s")
     args = parser.parse_args()
     if args.passes is None:
-        args.passes = 504 if args.size_stats else 500
+        args.passes = 504 if args.size_stats or args.flow_burst == 16 else 500
+    if args.flow_burst:
+        if not args.xdp_sender:
+            parser.error("--flow-burst requires --xdp-sender")
+        if 2 * args.passes % args.flow_burst:
+            parser.error("--flow-burst must divide twice the number of passes")
     if args.size_stats:
         if not args.xdp_sender or args.frame_bytes is not None or args.mixed:
             parser.error("--size-stats requires --xdp-sender and replaces --frame-bytes and --mixed")
@@ -281,6 +288,8 @@ def main():
         libraries = []
         flags = [f"-DPROFILE_PASSES={veth_histogram.PASSES}"] if args.size_stats else []
         if args.xdp_sender:
+            if args.flow_burst:
+                flags.append(f"-DFLOW_BURST={args.flow_burst}")
             source = source.with_name("veth_xdp_sender.c")
             subprocess.run(["clang", "-O2", "-g", "-target", "bpf",
                             *flags, "-c", source, "-o", work / "sender.o"], check=True)
@@ -361,6 +370,8 @@ def main():
         print(f"{args.flows} flows, {packets} frames, {args.fanout} port pairs per seed")
     if args.xdp_sender:
         print("XDP redirect to send0 within the veth pair")
+    if args.flow_burst:
+        print(f"Each sender visits a flow for {args.flow_burst} consecutive frames")
     directions = "RX + TX" if args.both_hooks else "RX"
     if args.pace_gbps:
         print(f"Requested pacing {args.pace_gbps} Gbit/s")

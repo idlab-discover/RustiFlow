@@ -175,6 +175,19 @@ in `--objects`, the runner also accepts `RUSTIFLOW_EXPERIMENT_INGRESS=single-tc`
 or `xdp-driver`. In the latter case RustiFlow supplies the native XDP
 program itself. Generic XDP cannot run alongside this native program.
 
+To test flow locality, compare the same command with and without
+`--flow-burst 2`. By default each sender walks all its forward frames,
+then all its reverse frames. A burst of two sends a forward frame and its
+reply together before moving on. Values of 4, 8 and 16 send more consecutive
+pairs. The frame sequence within each flow is unchanged. Senders can still
+interleave, and arrival times and queue pressure will differ.
+
+This option works with both fixed sizes and `--size-stats` on the XDP
+sender. The burst size must divide twice the pass count. A burst of 16
+defaults to 504 passes. Specify the same `--passes` in both runs and report
+the burst size alongside the throughput. Reusing the same flow state while
+it is in cache can substantially lower CPU cost.
+
 ### Variable frame sizes
 
 Pass one or more local CAIDA size histograms to the XDP sender. For example,

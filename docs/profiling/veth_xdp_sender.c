@@ -13,6 +13,12 @@ enum { prefix = 14 + 40 + 32, cycle = PROFILE_PASSES };
 #else
 enum { prefix = 14 + 40 + 20, cycle = 1 };
 #endif
+#ifdef FLOW_BURST
+enum { passes_per_round = FLOW_BURST / 2 };
+#else
+enum { passes_per_round = 1 };
+#endif
+
 struct header {
     __u16 words[prefix / 2];
 #ifdef PROFILE_PASSES
@@ -78,10 +84,18 @@ int send_frame(struct xdp_md *ctx) {
     if (!state || !state->count)
         return XDP_ABORTED;
     __u32 pos = state->position, pass = state->pass;
+#ifdef FLOW_BURST
+    // Visit each flow in forward/reverse pairs. Preserve its seed order
+    // and TCP offsets even when the burst spans several passes.
+    pass += (pos % FLOW_BURST) / 2;
+    __u32 key = state->first + pos / FLOW_BURST;
+    key += ((pass % cycle) * 2 + (pos & 1)) * config.flows;
+#else
     // The second half of each pass holds reverse packets.
     __u32 key = (pass % cycle) * config.flows * 2 + state->first + pos;
     if (pos >= state->count)
         key += config.flows - state->count;
+#endif
     struct header *seed = bpf_map_lookup_elem(&frames, &key);
     __u16 *data = (void *)(long)ctx->data;
     if (!seed || (void *)(data + prefix / 2) > (void *)(long)ctx->data_end)
@@ -102,8 +116,8 @@ int send_frame(struct xdp_md *ctx) {
     if (bpf_xdp_adjust_tail(ctx, (__s32)seed->length - (__s32)config.bytes))
         return XDP_ABORTED;
 #endif
-    if (++pos == 2 * state->count) {
-        state->pass = pass + 1;
+    if (++pos == 2 * passes_per_round * state->count) {
+        state->pass += passes_per_round;
         pos = 0;
     }
     state->position = pos;
@@ -164,7 +178,7 @@ int main(int argc, char **argv) {
     config.flows = atoi(argv[4]);
     const char *rate = getenv("BENCH_PACE_GBPS");
     pace_gbps = rate ? atoi(rate) : 0;
-    check(passes >= 1 && passes <= 30000 && passes % cycle == 0 &&
+    check(passes >= 1 && passes <= 30000 && passes % cycle == 0 && passes % passes_per_round == 0 &&
           config.bytes > prefix && config.bytes <= 2048 &&
           config.flows >= 4u * workers && config.flows <= 300000 && config.flows % 4 == 0,
           "fixture dimensions");
