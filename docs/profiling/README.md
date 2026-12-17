@@ -109,6 +109,20 @@ ticks in `/proc/PID/stat` around the sender command. It includes all capture
 threads and excludes the final drain, the sender and kernel work charged to
 other tasks. Use longer trials to reduce tick rounding and startup effects.
 
+Paced runs also sample the capture process's resident memory about once
+per second during traffic. The first, peak and last values come from
+`VmRSS` and `RssAnon` in `/proc/PID/status`. Both are approximate and can
+miss short spikes. Anonymous memory includes the flow tables and queues.
+Total resident memory includes mapped pages and can count the event rings
+twice because the consumer maps the ring data twice for wraparound.
+Neither figure includes all kernel allocations.
+
+To try smaller rings, prefix the runner with
+`RUSTIFLOW_EXPERIMENT_RING_BYTES=8388608,8388608,268435456`. With eight
+rings per family this requests 8 MiB per map, 128 MiB of ring data on
+ingress or 256 MiB with both hooks. Check drops and latency under bursts
+before reducing the buffer budget.
+
 The runner forwards `RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE` from the host.
 For example, prefix the command with `RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE=2048`
 to try larger batches. At 88 bytes per packet and the default 512 queue

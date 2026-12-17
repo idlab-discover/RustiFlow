@@ -60,7 +60,15 @@ if [[ -n ${BENCH_PACE_GBPS:-} ]]; then
         while true; do
             read -r rx </sys/class/net/cap0/statistics/rx_bytes
             read -r tx </sys/class/net/cap0/statistics/tx_bytes
-            echo "veth-sample $(/bench/sender) $((rx + tx))"
+            now=$(/bench/sender)
+            # Sample memory during pacing without delaying the final Ctrl-C.
+            while read -r key kb _; do
+                case "$key" in
+                    VmRSS:) rss=$kb ;;
+                    RssAnon:) anon=$kb; break ;;
+                esac
+            done </proc/"$pid"/status
+            echo "veth-sample $now $((rx + tx)) $rss $anon"
             sleep 1
         done
     ) >&2 &
@@ -320,6 +328,7 @@ def main():
             *(["-e", "RUSTIFLOW_EXPERIMENT_INGRESS"] if args.xdp_sender else []),
             "-e", "RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE",
             "-e", "RUSTIFLOW_REALTIME_STATS",
+            "-e", "RUSTIFLOW_EXPERIMENT_RING_BYTES",
             "-e", "RUSTIFLOW_EXPERIMENT_SHARD_BY_RING",
             "-e", "RUSTIFLOW_EXPERIMENT_STAGED_FLOW_LOOKUP",
             "archlinux:base", "bash", "-c", TRIAL, "trial", args.capture_cpus,
@@ -375,12 +384,18 @@ def main():
     directions = "RX + TX" if args.both_hooks else "RX"
     if args.pace_gbps:
         print(f"Requested pacing {args.pace_gbps} Gbit/s")
-        samples = [(int(t), int(n)) for t, n in re.findall(r"veth-sample (\d+) (\d+)", trial.stderr)]
+        samples = re.findall(r"veth-sample (\d+) (\d+) (\d+) (\d+)", trial.stderr)
+        during = [tuple(map(int, row)) for row in samples
+                  if counters["start_ns"] <= int(row[0]) <= counters["end_ns"]]
         rates = [8 * (b1 - b0) / (t1 - t0)
-                 for (t0, b0), (t1, b1) in zip(samples, samples[1:])
-                 if t0 >= counters["start_ns"] and t1 <= counters["end_ns"]]
+                 for (t0, b0, *_), (t1, b1, *_) in zip(during, during[1:])]
         if rates:
             print(f"{len(rates)} full veth intervals, {min(rates):.3f}–{max(rates):.3f} Gbit/s")
+        if during:
+            for label, column in [("total", 2), ("anonymous", 3)]:
+                mib = [sample[column] / 1024 for sample in during]
+                print(f"Sampled capture RSS ({label}) in MiB, first {mib[0]:.1f}, "
+                      f"peak {max(mib):.1f}, last {mib[-1]:.1f}")
     cpu_ns = counters["app_ticks"] * 1e9 / counters["ticks_per_second"]
     print(f"Capture process CPU during send {cpu_ns / packets:.2f} ns/frame")
     for label, key in [("delivery", "end_ns"), ("through writer close", "close_ns")]:
