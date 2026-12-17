@@ -32,7 +32,7 @@ cargo xtask ebpf-ipv4
 cargo xtask ebpf-ipv6
 cargo build --release -p rustiflow
 uv run --no-project --with duckdb python -B docs/profiling/veth_throughput.py \
-  --senders 12 --capture-cpus 12-15,28-31 --frame-bytes 9014 --passes 15000 \
+  --senders 12 --capture-cpus 12-15,28-31 --frame-bytes 9014 --mixed --passes 15000 \
   target/jumbo.parquet
 ```
 
@@ -43,8 +43,10 @@ binaries and objects. Override the defaults with `--binary` and `--objects`
 for paired trials. Choose a new output path per run.
 
 Each pass sends one packet in each direction of 10,000 synthetic flows, half
-IPv4 and half IPv6, all entering at the same hook. Use `--flows 100000` for a
-larger table or `--flows 300000` for the maximum. The sender stores the first
+IPv4 and half IPv6. Both directions enter through TC ingress by default.
+Add `--both-hooks` to send reverse packets through the capture interface's
+egress hook. Use `--flows 100000` for a larger table or `--flows 300000`
+for the maximum. The sender stores the first
 74 bytes of each frame (or the whole frame if shorter) and gathers the rest
 from a shared zero-filled buffer. Every frame crosses the veth at its requested
 length. Try 1514 for a standard MTU. Traffic defaults to UDP. Add
@@ -53,15 +55,23 @@ length. Try 1514 for a standard MTU. Traffic defaults to UDP. Add
 and no handshake or teardown. The sender advances sequence and acknowledgment
 numbers and updates the checksum each pass. This work counts toward elapsed time.
 
-Eight flow workers export the full RustiFlow schema. The runner checks veth
-frames and bytes, TC counters by family, schema width, distinct flows,
+The runner requests eight flow workers, capped by the number of logical CPUs
+available to the capture process. It checks veth frames and bytes separately
+for RX and TX, TC counters by hook and family, schema width, distinct flows,
 direction counts, IP and payload bytes, protocol totals, ACK counts, advertised
 windows and zero retransmissions.
 These checks cannot detect a lost packet replaced by a duplicate in the same
 direction. Timing starts at sender release and ends at sender completion or
-after capture shutdown and writer close. Both rates count veth RX bytes,
-excluding FCS, preamble and interframe gap. Traffic generation shares the host
-with capture. These trials cannot validate a physical NIC.
+after capture shutdown and writer close. Both rates count veth RX bytes (RX
+plus TX with `--both-hooks`), excluding FCS, preamble and interframe gap.
+Traffic generation shares the host with capture. These trials cannot
+validate a physical NIC.
+
+The runner forwards `RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE` from the host.
+For example, prefix the command with `RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE=2048`
+to try larger batches. At 88 bytes per packet and the default 512 queue
+slots, a full shard queue can then hold 88 MiB of packet data. Allow
+additional memory for source queues, spare buffers and active flows.
 
 ## Baseline workflow
 

@@ -17,9 +17,11 @@ TRIAL = """
 set -eu
 ip link add cap0 numrxqueues 8 numtxqueues 8 type veth peer name send0 numrxqueues 8 numtxqueues 8
 ip link set cap0 mtu 65535 address 02:00:00:00:01:02 promisc on up
-ip link set send0 mtu 65535 address 02:00:00:00:00:01 up
+ip link set send0 mtu 65535 address 02:00:00:00:00:01 promisc on up
+capture=(realtime cap0)
+if [[ "$6" == ingress ]]; then capture+=(--ingress-only); fi
 taskset -c "$1" /rustiflow -f rustiflow --threads 8 --export-path /tmp/result.parquet \
-    realtime cap0 --ingress-only >/tmp/capture.log 2>&1 &
+    "${capture[@]}" >/tmp/capture.log 2>&1 &
 pid=$!
 trap 'cat /tmp/capture.log >&2' EXIT
 for i in {1..300}; do
@@ -28,11 +30,13 @@ for i in {1..300}; do
     sleep 0.02
 done
 grep -q 'Waiting for Ctrl-C' /tmp/capture.log
-/bench/sender "$2" "$3" "$4" "$5" >&2
+/bench/sender "$2" "$3" "$4" "$5" "$6" >&2
 kill -INT "$pid"
 wait "$pid"
 echo "close_ns=$(/bench/sender)" >&2
-echo "rx=$(cat /sys/class/net/cap0/statistics/rx_packets) bytes=$(cat /sys/class/net/cap0/statistics/rx_bytes)" >&2
+for counter in rx_packets tx_packets rx_bytes tx_bytes; do
+    echo "$counter=$(cat /sys/class/net/cap0/statistics/$counter)" >&2
+done
 cat /tmp/result.parquet
 """
 
@@ -69,6 +73,7 @@ def main():
     parser.add_argument("--objects", type=Path, default=Path("target/bpfel-unknown-none/debug"))
     parser.add_argument("--frame-bytes", type=int, default=1514, help="Ethernet bytes excluding FCS")
     parser.add_argument("--mixed", action="store_true", help="use 50%% TCP data and 50%% UDP")
+    parser.add_argument("--both-hooks", action="store_true", help="send reverse traffic through TC egress")
     parser.add_argument("--flows", type=int, default=10_000, help="bidirectional flow count")
     parser.add_argument("--passes", type=int, default=500, help="two packets per flow per pass")
     parser.add_argument("--senders", type=int, default=8, help="pin senders starting at CPU 0")
@@ -103,8 +108,10 @@ def main():
             "--sysctl", "net.ipv6.conf.all.disable_ipv6=1",
             "-v", f"{work}:/bench:ro", "-v", f"{binary}:/rustiflow:ro", "-v", f"{objects}:/objects:ro",
             "-e", "RUSTIFLOW_EBPF_DIR=/objects", "-e", "RUST_LOG=info",
+            "-e", "RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE",
             "archlinux:base", "bash", "-c", TRIAL, "trial", args.capture_cpus,
             str(args.senders), str(args.passes), str(args.frame_bytes), str(args.flows),
+            "both" if args.both_hooks else "ingress",
         ]
         result = work / "result.parquet"
         with result.open("wb") as out:
@@ -113,20 +120,27 @@ def main():
         trial.check_returncode()
         counters = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", trial.stderr)}
         packets = args.passes * args.flows * 2
-        if counters["sent"] != packets or counters["rx"] != packets or counters["bytes"] != packets * args.frame_bytes:
-            raise ValueError("sender and veth counters disagree")
-        for family in ("ipv4", "ipv6"):
-            expected = (f"ingress-{family}: matched_packets={packets // 2}, "
-                        f"submitted_events={packets // 2}, dropped_packets=0")
-            if expected not in trial.stderr:
-                raise ValueError(f"missing TC accounting for {family}")
+        if counters["sent"] != packets:
+            raise ValueError("sender count disagrees with requested total")
+        tx = packets // 2 if args.both_hooks else 0
+        for side, hook, count in (("rx", "ingress", packets - tx), ("tx", "egress", tx)):
+            if counters[f"{side}_packets"] != count or counters[f"{side}_bytes"] != count * args.frame_bytes:
+                raise ValueError(f"unexpected veth {side} counters")
+            if count:
+                for family in ("ipv4", "ipv6"):
+                    expected = (f"{hook}-{family}: matched_packets={count // 2}, "
+                                f"submitted_events={count // 2}, dropped_packets=0")
+                    if expected not in trial.stderr:
+                        raise ValueError(f"missing or incorrect TC accounting for {hook}-{family}")
         check_export(result, args.flows, args.passes, args.frame_bytes, args.mixed)
         with result.open("rb") as src, args.output.open("xb") as dst:
             shutil.copyfileobj(src, dst)
+    byte_count = counters["rx_bytes"] + counters["tx_bytes"]
+    directions = "RX + TX" if args.both_hooks else "RX"
     for label, key in [("delivery", "end_ns"), ("through writer close", "close_ns")]:
         ns = counters[key] - counters["start_ns"]
         print(f"{label} {ns / 1e9:.3f} s, {packets * 1000 / ns:.3f} Mpps, "
-              f"{counters['bytes'] * 8 / ns:.3f} Gbit/s of veth RX bytes")
+              f"{byte_count * 8 / ns:.3f} Gbit/s of veth {directions} bytes")
 
 
 if __name__ == "__main__":

@@ -2,11 +2,11 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <fcntl.h>
-#include <linux/if_ether.h>
 #include <linux/if_packet.h>
 #include <net/if.h>
 #include <pthread.h>
 #include <sched.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,10 +17,12 @@
 #include <unistd.h>
 
 enum { batch = 128, max_workers = 16, max_header = 14 + 40 + 20, max_frame = 9014 };
+enum hook { ingress, egress };
 static pthread_barrier_t ready;
 static unsigned char *frames;
 static unsigned char zeros[max_frame];
 static int workers, passes, frame_bytes, flows, prefix_bytes;
+static bool both_hooks;
 
 struct tcp_segment {
     unsigned char *header;
@@ -58,19 +60,30 @@ static void advance_tcp(unsigned char *header, unsigned payload) {
     memcpy(header + 16, &check, sizeof(check));
 }
 
+static int open_sender(enum hook hook) {
+    // Protocol zero keeps these transmit-only sockets from receiving copies
+    // of packets sent by the other workers in the reverse direction.
+    int fd = socket(AF_PACKET, SOCK_RAW, 0);
+    check(fd >= 0, "socket");
+    const char *device = hook == ingress ? "send0" : "cap0";
+    struct sockaddr_ll addr = {.sll_family = AF_PACKET, .sll_ifindex = (int)if_nametoindex(device)};
+    check(addr.sll_ifindex && bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0, device);
+    if (hook == ingress) {
+        // Only bypass the sender's qdisc. Traffic leaving cap0 must pass TC.
+        int enable = 1;
+        check(setsockopt(fd, SOL_PACKET, PACKET_QDISC_BYPASS, &enable, sizeof(enable)) == 0, "qdisc");
+    }
+    return fd;
+}
+
 static void *send_frames(void *arg) {
     int cpu = *(int *)arg;
     cpu_set_t mask;
     CPU_ZERO(&mask);
     CPU_SET(cpu, &mask);
     check(sched_setaffinity(0, sizeof(mask), &mask) == 0, "affinity");
-    int fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
-    check(fd >= 0, "socket");
-    struct sockaddr_ll addr = {.sll_family = AF_PACKET, .sll_protocol = htons(ETH_P_ALL),
-                               .sll_ifindex = (int)if_nametoindex("send0")};
-    check(addr.sll_ifindex && bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0, "send0");
-    int enable = 1;
-    check(setsockopt(fd, SOL_PACKET, PACKET_QDISC_BYPASS, &enable, sizeof(enable)) == 0, "qdisc");
+    int forward_fd = open_sender(ingress);
+    int reverse_fd = both_hooks ? open_sender(egress) : forward_fd;
 
     // Keep both directions on one CPU and assign adjacent IPv4/IPv6 pairs together.
     int capacity = 4 * ((flows / 2 + workers - 1) / workers);
@@ -102,11 +115,14 @@ static void *send_frames(void *arg) {
                 advance_tcp(tcp[i].header, tcp[i].payload);
         }
         for (int pos = 0; pos < count;) {
-            int n = count - pos < batch ? count - pos : batch;
+            // All forward frames precede the matching reverse frames.
+            int end = both_hooks && pos < count / 2 ? count / 2 : count;
+            int n = end - pos < batch ? end - pos : batch;
             for (int j = 0; j < n; ++j) {
                 messages[j].msg_hdr.msg_iov = iov[pos + j];
                 messages[j].msg_hdr.msg_iovlen = frame_bytes > prefix_bytes ? 2 : 1;
             }
+            int fd = pos < count / 2 ? forward_fd : reverse_fd;
             int sent = sendmmsg(fd, messages, n, 0);
             check(sent > 0, "sendmmsg");
             pos += sent;
@@ -114,7 +130,9 @@ static void *send_frames(void *arg) {
     }
     free(tcp);
     free(iov);
-    close(fd);
+    if (both_hooks)
+        close(reverse_fd);
+    close(forward_fd);
     return NULL;
 }
 
@@ -123,11 +141,13 @@ int main(int argc, char **argv) {
         printf("%lld\n", now_ns());
         return 0;
     }
-    check(argc == 5, "arguments");
+    check(argc == 6, "arguments");
     workers = atoi(argv[1]);
     passes = atoi(argv[2]);
     frame_bytes = atoi(argv[3]);
     flows = atoi(argv[4]);
+    both_hooks = strcmp(argv[5], "both") == 0;
+    check(both_hooks || strcmp(argv[5], "ingress") == 0, "hook selection");
     check(workers >= 1 && workers <= max_workers && passes >= 1 && passes <= 30000 &&
           frame_bytes >= 62 && frame_bytes <= max_frame &&
           flows >= 2 * workers && flows <= 300000 && flows % 4 == 0, "fixture dimensions");
