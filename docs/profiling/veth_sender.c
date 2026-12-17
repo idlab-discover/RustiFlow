@@ -1,53 +1,29 @@
 // Fixed dual-stack fixture for veth_throughput.py's isolated network namespace.
 #define _GNU_SOURCE
+#include "veth_workers.h"
 #include <arpa/inet.h>
-#include <errno.h>
 #include <fcntl.h>
 #include <linux/if_packet.h>
 #include <net/if.h>
-#include <pthread.h>
-#include <sched.h>
 #include <stdbool.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
 
-enum { batch = 128, max_workers = 64, max_header = 14 + 40 + 20, max_frame = 9014 };
+enum { batch = 128, max_header = 14 + 40 + 20, max_frame = 9014 };
 enum hook { ingress, egress, generator };
-static pthread_barrier_t ready;
 static unsigned char *frames;
 static unsigned char zeros[max_frame];
 static int workers, passes, frame_bytes, flows, prefix_bytes;
 static bool both_hooks, short_replies;
 static int fanout, pace_gbps;
-static long long send_start_ns;
 
 struct tcp_segment {
     unsigned char *header;
     unsigned seq_delta, ack_delta;
 };
-
-struct worker {
-    int index, cpu;
-};
-
-static void check(int ok, const char *what) {
-    if (!ok) {
-        fprintf(stderr, "veth sender failed at %s\n", what);
-        exit(1);
-    }
-}
-
-static long long now_ns(void) {
-    struct timespec t;
-    check(clock_gettime(CLOCK_MONOTONIC, &t) == 0, "clock");
-    return t.tv_sec * 1000000000LL + t.tv_nsec;
-}
 
 // Advance SEQ by our payload and ACK by the peer's payload. Neither wraps
 // within the allowed number of passes.
@@ -86,10 +62,7 @@ static int open_sender(enum hook hook) {
 
 static void *send_frames(void *arg) {
     struct worker worker = *(struct worker *)arg;
-    cpu_set_t mask;
-    CPU_ZERO(&mask);
-    CPU_SET(worker.cpu, &mask);
-    check(sched_setaffinity(0, sizeof(mask), &mask) == 0, "affinity");
+    pin_worker(worker.cpu);
     int forward_fd = open_sender(fanout > 1 ? generator : ingress);
     int reverse_fd = both_hooks && fanout == 1 ? open_sender(egress) : forward_fd;
 
@@ -125,8 +98,7 @@ static void *send_frames(void *arg) {
     double ns_per_byte = pace_gbps ? 8.0 * fanout * (2 * flows) / count / pace_gbps : 0;
     unsigned long long bytes = 0;
     struct mmsghdr messages[batch] = {0};
-    pthread_barrier_wait(&ready);
-    pthread_barrier_wait(&ready);
+    wait_for_start();
     for (int pass = 0; pass < passes; ++pass) {
         if (pass) {
             for (int i = 0; i < segments; ++i)
@@ -146,16 +118,7 @@ static void *send_frames(void *arg) {
             if (pace_gbps) {
                 for (int j = 0; j < sent; ++j)
                     bytes += messages[j].msg_len;
-                // Absolute deadlines avoid adding wakeup delays to every batch.
-                long long deadline = send_start_ns + (long long)(bytes * ns_per_byte);
-                if (deadline > now_ns()) {
-                    struct timespec until = {deadline / 1000000000, deadline % 1000000000};
-                    int rc;
-                    do {
-                        rc = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL);
-                    } while (rc == EINTR);
-                    check(rc == 0, "pacing");
-                }
+                pace_until((long long)(bytes * ns_per_byte));
             }
             pos += sent;
         }
@@ -199,27 +162,7 @@ int main(int argc, char **argv) {
     frames = mmap(NULL, st.st_size, PROT_READ | PROT_WRITE, MAP_PRIVATE, file, 0);
     check(frames != MAP_FAILED, "mmap");
     close(file);
-    // The launcher selects a possibly non-contiguous set of CPUs. Assign
-    // flow pairs by worker index, independently of the physical CPU numbers.
-    cpu_set_t allowed;
-    check(sched_getaffinity(0, sizeof(allowed), &allowed) == 0, "sender CPU set");
-    check(CPU_COUNT(&allowed) >= workers, "too few available sender CPUs");
-    pthread_t threads[max_workers];
     struct worker assignments[max_workers];
-    check(pthread_barrier_init(&ready, NULL, workers + 1) == 0, "barrier");
-    int cpu = 0;
-    for (int i = 0; i < workers; ++i) {
-        while (!CPU_ISSET(cpu, &allowed))
-            ++cpu;
-        assignments[i] = (struct worker){i, cpu++};
-        check(pthread_create(&threads[i], NULL, send_frames, &assignments[i]) == 0, "thread");
-    }
-    // Exclude per-worker socket setup and construction of the frame vectors.
-    // The second barrier releases every sender after we start the clock.
-    pthread_barrier_wait(&ready);
-    send_start_ns = now_ns();
-    pthread_barrier_wait(&ready);
-    for (int i = 0; i < workers; ++i)
-        check(pthread_join(threads[i], NULL) == 0, "join");
-    printf("start_ns=%lld end_ns=%lld sent=%lld\n", send_start_ns, now_ns(), 2LL * flows * passes);
+    assign_workers(assignments, workers);
+    run_workers(assignments, workers, send_frames, 2LL * flows * passes);
 }
