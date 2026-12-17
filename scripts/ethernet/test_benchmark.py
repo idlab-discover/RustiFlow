@@ -86,3 +86,32 @@ class BenchmarkTest(unittest.TestCase):
                              "1 800000 02:00:00:00:00:02", "1500"]
         with self.assertRaisesRegex(ValueError, "eth2 requires MTU 9000"):
             prepare(self.args)
+
+    @patch("benchmark.assess")
+    @patch("benchmark.query")
+    @patch("benchmark.capture")
+    def test_verbs_uses_port_misses_and_completion_counts(self, capture, query, assess):
+        case = dict(prime=None, receiver="r", sender="s", rx="eth1", worker="helper", seconds=1)
+        query.side_effect = ["rx_packets_phy: 0", '{"sent": 100}', "rx_packets_phy: 100"]
+        capture.return_value = nullcontext(dict(exported=98, csv_packets=98, processed_packets=98,
+                                                port_buffer_misses=2, received_frames=98))
+        assess.return_value = dict(qualified=True, host_gap=100, buffer_misses=0)
+        with patch("builtins.print"):
+            result = trial(case, self.args.out, live=True)
+        self.assertEqual((result["host_gap"], result["buffer_misses"], result["netdev_gap"],
+                          result["reconciled"], result["complete"]), (2, 2, 100, True, False))
+        self.assertNotIn("ring_dropped", result)
+
+    def test_verbs_summary_reads_no_ebpf_counters(self):
+        from argparse import Namespace
+        from gauntlet import capture_command, capture_summary
+        args = Namespace(binary="rf", rx="eth1", verbs_queues=16, out=self.args.out, export="full-csv")
+        self.assertEqual(capture_command(args)[:3], ["rf", "--threads", "16"])
+        args.out.mkdir()
+        (args.out / "capture.log").write_text(
+            "Verbs received_frames=47, processed_packets=42, port_buffer_misses=3\n"
+            "Total dropped packets: 3\n")
+        (args.out / "flows.csv").write_text("data")
+        (args.out / "capture-usage.json").write_text("{}")
+        self.assertEqual(capture_summary(args), dict(received_frames=47, processed_packets=42,
+                                                     port_buffer_misses=3, export_bytes=4))

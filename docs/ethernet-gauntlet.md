@@ -68,3 +68,20 @@ The workstation saves a manifest, TX reports, RX deltas and summary JSON in each
 - `complete` additionally requires qualified load, reconciliation, zero reported RX buffer misses and ring drops, and exactly as many finalized test packets as successful sends. Review physical counter differences separately for background traffic.
 - Add `--latency` to sample feature-update age every 1,021 packets per shard. The log2 histogram uses microseconds (bin 0 includes zero). `before_detach` includes the quiet interval between generator stop and capture shutdown. Check the histogram and maximum as well as `during_shutdown` to detect backlog.
 - Exit 2 flags an unqualified load. Exit 3 flags failed reconciliation. A failed baseline skips that repetition's capture. Keep all trials and report measured Gb/s, Mpps, loss and duration. Short trials establish neither sustained performance nor per-second pacing stability.
+
+## Optional direct receiver
+
+Use [host verbs ingress](profiling/verbs.md) only on an isolated mlx5 test
+port. It diverts traffic away from Linux. Deploy the feature-enabled binary,
+then run the same controller with `--binary rf-multi --verbs-queues 16 --latency`
+if the receiver executable is named `rf-multi`. The sender still uses pktgen.
+Use `--reserve-per-queue N` to change initial table capacity without changing
+the number of hardware queues.
+
+For this backend `host_gap` compares physical RX with completed raw receives.
+`buffer_misses` comes from the verbs port, while `netdev_gap` and
+`netdev_buffer_misses` describe the bypassed kernel path. No eBPF ring is
+involved. Reconciliation requires the final CSV packet total to equal parsed
+updates, which cannot exceed completed receives. Background traffic and
+unsupported protocols can make the physical, completed and parsed counts
+differ. A complete run also requires zero port misses and exact test totals.

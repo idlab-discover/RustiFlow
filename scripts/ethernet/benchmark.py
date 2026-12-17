@@ -75,8 +75,13 @@ def receive(case):
     os.environ["RUSTIFLOW_EBPF_DIR"] = str(work)
     if case.get("latency"):
         os.environ["RUSTIFLOW_REALTIME_STATS"] = "latency"
-    args = argparse.Namespace(binary=str(work / case["binary"]), rx=case["rx"],
-                              export="full-csv", out=Path(tempfile.mkdtemp(dir=work, prefix="trial-")))
+    if case.get("verbs_queues"):
+        os.environ["RUSTIFLOW_EXPERIMENT_INGRESS"] = "verbs"
+    if case.get("reserve_per_queue") is not None:
+        os.environ["RUSTIFLOW_VERBS_RESERVE_PER_QUEUE"] = str(case["reserve_per_queue"])
+    args = argparse.Namespace(verbs_queues=case.get("verbs_queues"), binary=str(work / case["binary"]),
+                              rx=case["rx"], export="full-csv",
+                              out=Path(tempfile.mkdtemp(dir=work, prefix="trial-")))
     print(f"Receiver artifacts: {args.out}", file=sys.stderr)
     with ExitStack() as cleanup:
         start_capture(args, cleanup)
@@ -85,10 +90,13 @@ def receive(case):
             raise TimeoutError("controller stopped responding")
         sys.stdin.readline()
     summary = capture_summary(args)
+    if bool(case.get("verbs_queues")) != ("received_frames" in summary):
+        raise RuntimeError("unexpected capture backend")
     if case.get("latency"):
         latency = latency_summary((args.out / "capture.log").read_text(errors="replace"))
-        if latency["before_detach"] + latency["during_shutdown"] != summary["submitted"]:
-            raise RuntimeError("feature update counts differ from submissions")
+        expected = summary["processed_packets"] if case.get("verbs_queues") else summary["submitted"]
+        if latency["before_detach"] + latency["during_shutdown"] != expected:
+            raise RuntimeError("feature update counts differ from capture totals")
         summary["latency"] = latency
     total = test = 0
     with export_path(args).open() as stream:
@@ -143,10 +151,19 @@ def trial(case, out, *, live):
     summary = assess(case, tx, rx)
     if live:
         summary.update(metrics, sent=tx["sent"], coverage=metrics["exported"] / tx["sent"])
-        summary["reconciled"] = (metrics["csv_packets"] == metrics["submitted"] and
-                                 metrics["matched"] == metrics["submitted"] + metrics["ring_dropped"])
+        if "received_frames" in metrics:
+            # Raw receive queues bypass the kernel netdev counters.
+            summary["netdev_gap"] = summary.pop("host_gap")
+            summary["netdev_buffer_misses"] = summary.pop("buffer_misses")
+            summary["buffer_misses"] = metrics["port_buffer_misses"]
+            summary["host_gap"] = rx["rx_packets_phy"] - metrics["received_frames"]
+            summary["reconciled"] = (metrics["csv_packets"] == metrics["processed_packets"] and
+                                     metrics["processed_packets"] <= metrics["received_frames"])
+        else:
+            summary["reconciled"] = (metrics["csv_packets"] == metrics["submitted"] and
+                                     metrics["matched"] == metrics["submitted"] + metrics["ring_dropped"])
         summary["complete"] = (summary["qualified"] and summary["reconciled"] and
-                               not summary["buffer_misses"] and not metrics["ring_dropped"] and
+                               not summary["buffer_misses"] and not metrics.get("ring_dropped") and
                                metrics["exported"] == tx["sent"])
     write_json(out / "summary.json", summary)
     print(out, json.dumps(summary), flush=True)
@@ -183,6 +200,9 @@ def parse_args(argv):
     parser.add_argument("--seconds", type=int, default=5)
     parser.add_argument("--prime", help="sender link-local IPv6 to ping from RX before sampling")
     parser.add_argument("--binary", default="rustiflow", help="executable in the receiver workdir")
+    parser.add_argument("--verbs-queues", type=int, choices=(1, 2, 4, 8, 16, 32),
+                        help="divert unicast IP traffic to hardware queues on an isolated receiver")
+    parser.add_argument("--reserve-per-queue", type=int, help="initial flow capacity per verbs queue")
     parser.add_argument("--latency", action="store_true", help="sample live feature update age")
     parser.add_argument("--calibrate-only", action="store_true")
     parser.add_argument("--repeat", type=int, default=3)
@@ -190,6 +210,8 @@ def parse_args(argv):
     args = parser.parse_args(argv)
     if not 1 <= args.seconds <= 300 or not 1 <= args.rate <= 800:
         parser.error("use 1–300 seconds and 1–800 Gb/s")
+    if args.reserve_per_queue is not None and (args.reserve_per_queue < 0 or not args.verbs_queues):
+        parser.error("--reserve-per-queue requires --verbs-queues and nonnegative capacity")
     if args.cpus is not None and (len(set(args.cpus)) != len(args.cpus) or min(args.cpus) < 0):
         parser.error("select distinct nonnegative CPUs")
     if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", args.binary):

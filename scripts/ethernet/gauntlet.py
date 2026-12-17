@@ -139,7 +139,8 @@ def export_path(args):
 
 def capture_command(args):
     flags = EXPORTS[args.export]
-    return [args.binary, *flags, "--export-path", str(export_path(args)),
+    threads = ["--threads", str(args.verbs_queues)] if getattr(args, "verbs_queues", None) else []
+    return [args.binary, *threads, *flags, "--export-path", str(export_path(args)),
             "realtime", args.rx] + ([] if getattr(args, "send_to_peer", False) else ["--ingress-only"])
 
 
@@ -165,10 +166,14 @@ def capture_summary(args):
     log = (args.out / "capture.log").read_text(errors="replace")
     counters = re.findall(r"matched_packets=(\d+), submitted_events=(\d+), dropped_packets=(\d+)", log)
     export_bytes = export_path(args).stat().st_size
-    if "Total dropped packets:" not in log or not counters or not export_bytes:
+    verbs = re.search(r"Verbs received_frames=(\d+), processed_packets=(\d+), port_buffer_misses=(\d+)", log)
+    if "Total dropped packets:" not in log or not (counters or verbs) or not export_bytes:
         raise RuntimeError("missing final capture counters or export")
     totals = dict(zip(("matched", "submitted", "ring_dropped"),
                       map(sum, zip(*(map(int, row) for row in counters)))))
+    if verbs:
+        totals = dict(received_frames=int(verbs[1]), processed_packets=int(verbs[2]),
+                      port_buffer_misses=int(verbs[3]))
     return {**totals, "export_bytes": export_bytes,
             **json.loads((args.out / "capture-usage.json").read_text())}
 
