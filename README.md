@@ -198,6 +198,7 @@ flag, so pass it on the command line or in `RUSTIFLOW_REALTIME_ARGS`.
 | `RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE` | Shard batch capacity in packets for realtime capture and replay (default: 512) |
 | `RUSTIFLOW_REALTIME_SHARD_QUEUE_CAPACITY`, `RUSTIFLOW_REALTIME_SOURCE_DISPATCH_QUEUE_CAPACITY` | Pipeline queue capacities |
 | `RUSTIFLOW_REALTIME_STATS=1` | Per-source drain and dispatch timing |
+| `RUSTIFLOW_EXPERIMENT_SHARD_BY_RING=1` | Limit each live ring to a group of workers. Requires matching symmetric classifier queue assignments on both hooks. |
 | `RUSTIFLOW_EXPERIMENT_RECYCLE_SHARD_BATCHES` | Reuse empty packet buffers. Enabled for live capture and for Basic and RustiFlow replay. Set to `0` to disable or `1` to enable. |
 | `RUSTIFLOW_EXPERIMENT_RING_BYTES` | Realtime event-map data bytes, in decimal as `IPv4_per_map,IPv6_per_map,total_cap`. Unset uses the sizes in the selected eBPF object. |
 | `RUSTIFLOW_EXPERIMENT_*` | Opt-in experiments (XDP ingress, single tc classifier, staged lookup, and others) and switches for on-by-default optimizations |

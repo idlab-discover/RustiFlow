@@ -53,7 +53,7 @@ impl Ingress {
     }
 }
 
-type Sources = Vec<(String, RingBuf<MapData>)>;
+type Sources = Vec<(usize, String, RingBuf<MapData>)>;
 
 #[derive(Default)]
 pub(super) struct Capture {
@@ -276,7 +276,7 @@ fn take_sources(bpf: &mut Ebpf, base_name: &str, label: &str) -> anyhow::Result<
                 bpf.take_map(&map_name)
                     .with_context(|| format!("missing ring buffer map {map_name}"))?,
             )?;
-            Ok((queue_label(label, index), ring))
+            Ok((index, queue_label(label, index), ring))
         })
         .collect()
 }

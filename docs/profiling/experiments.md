@@ -78,6 +78,26 @@ history: `git show 2cd5df81:docs/profiling/overnight-<name>.md`.
     These results cover one software receive queue. NIC RSS, offloads, and
     physical-rate validation remain open.
 
+## Grouping workers by event ring
+
+The December 17 live experiment uses `RUSTIFLOW_EXPERIMENT_SHARD_BY_RING=1`.
+It divides the rings and workers into as many equal groups as possible.
+Each ring sends to the workers in its group, with the same hash seed on
+both hooks. A group with one worker skips shard hashing altogether.
+The default keeps all workers available to every ring, which can help if
+traffic concentrates on one ring.
+
+On the Ryzen 9 5950X, four alternating pairs with the [veth runner](README.md#isolated-veth-throughput)
+used `--mixed --workers 12 --senders 8 --frame-bytes 1514 --passes 1400`.
+The 28 million frames per trial took a median 921 ns (913–924) of capture
+process CPU each with the switch unset and 778 ns (777–780) with it enabled.
+End-to-end rates were similar at 51.00 and 51.31 Gbit/s. With 20 senders
+on CPUs 0–9 and 16–25, capture on 10–15 and 26–31, and 2,400 passes, CPU
+fell from 624 to 531 ns/frame at 98.76 and 98.68 Gbit/s. All runs had
+zero ring drops. CPU time excludes work charged to sender threads.
+At 300,000 flows with `--fanout 30`, two pairs of 120 million frames each
+used 960 and 966 ns/frame respectively. Grouping stays opt-in.
+
 ## Event ring memory on constrained hosts
 
 The November 25 pass tested `RUSTIFLOW_EXPERIMENT_RING_BYTES`, an opt-in

@@ -187,6 +187,7 @@ def main():
             "-e", f"SENDER_CPUS={sender_cpus}",
             "-e", f"CAPTURE_WORKERS={args.workers}",
             "-e", "RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE",
+            "-e", "RUSTIFLOW_EXPERIMENT_SHARD_BY_RING",
             "-e", "RUSTIFLOW_EXPERIMENT_STAGED_FLOW_LOOKUP",
             "archlinux:base", "bash", "-c", TRIAL, "trial", args.capture_cpus,
             str(args.senders), str(args.passes), str(args.frame_bytes), str(seeds),

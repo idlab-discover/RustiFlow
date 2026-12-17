@@ -37,7 +37,7 @@ use log::{error, info};
 use promiscuous::PromiscuousMembership;
 use ring_drain::{DrainPolicy, RingStats};
 use source_reactors::{
-    unexpected_source_exit, ReactorCount, RingSource, RingSourcePipeline, Shutdown,
+    unexpected_source_exit, ReactorCount, RingRouting, RingSource, RingSourcePipeline, Shutdown,
 };
 use tokio::sync::watch;
 use tokio::{
@@ -410,7 +410,7 @@ where
     let settings = PipelineSettings::from_env(PipelineMode::Capture);
     let shard_count =
         NonZeroUsize::new(usize::from(num_threads)).context("thread count must be at least 1")?;
-    let shard_selector = ShardSelector::new(shard_count);
+    let routing = RingRouting::from_env(shard_count);
 
     // Needed for older kernels
     bump_memlock_rlimit();
@@ -463,14 +463,16 @@ where
     let mut source_stats = Vec::new();
     let sources = event_sources_v4
         .into_iter()
-        .map(|(label, ring_buf)| (label, ring_buf, decode_ipv4_event as DecodeEvent))
+        .map(|(index, label, ring_buf)| (index, label, ring_buf, decode_ipv4_event as DecodeEvent))
         .chain(
             event_sources_v6
                 .into_iter()
-                .map(|(label, ring_buf)| (label, ring_buf, decode_ipv6_event as DecodeEvent)),
+                .map(|(index, label, ring_buf)| {
+                    (index, label, ring_buf, decode_ipv6_event as DecodeEvent)
+                }),
         );
     let sources = sources
-        .map(|(label, ring, decode)| {
+        .map(|(index, label, ring, decode)| {
             let stats = enable_source_stats.then(|| {
                 Arc::new(RealtimeSourceStats {
                     ring: Some(RingStats::new(realtime_offset_us)),
@@ -480,6 +482,7 @@ where
 
             source_stats.push((label, stats.clone()));
             RingSource {
+                index,
                 ring,
                 decode,
                 stats,
@@ -488,7 +491,7 @@ where
         .collect();
     let mut reactors = RingSourcePipeline {
         shard_senders,
-        shard_selector,
+        routing,
         settings,
         packet_graph,
         drain_policy,

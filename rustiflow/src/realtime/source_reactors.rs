@@ -1,5 +1,7 @@
 use std::{
     future,
+    num::NonZeroUsize,
+    ops::Range,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
@@ -49,14 +51,56 @@ impl ReactorCount {
 }
 
 pub(super) struct RingSource {
+    pub(super) index: usize,
     pub(super) ring: RingBuf<MapData>,
     pub(super) decode: DecodeEvent,
     pub(super) stats: Option<Arc<RealtimeSourceStats>>,
 }
 
+/// The classifiers hash both directions of a flow to the same ring index.
+/// Assign each ring a smaller set of workers. Ingress and egress must use
+/// the same sets and the same hash seed within a set.
+pub(super) struct RingRouting {
+    groups: usize,
+    width: usize,
+    selector: ShardSelector,
+}
+
+impl RingRouting {
+    pub(super) fn from_env(shards: NonZeroUsize) -> Self {
+        let rings =
+            if std::env::var_os("RUSTIFLOW_EXPERIMENT_SHARD_BY_RING").is_some_and(|s| s == "1") {
+                common::REALTIME_EVENT_QUEUE_COUNT
+            } else {
+                1
+            };
+        Self::new(shards, rings)
+    }
+
+    fn new(shards: NonZeroUsize, rings: usize) -> Self {
+        // Keep equal numbers of both rings and workers per group, e.g.
+        // eight rings and twelve workers give four groups of three workers.
+        let groups = (2..=rings)
+            .rev()
+            .find(|&n| rings.is_multiple_of(n) && shards.get().is_multiple_of(n))
+            .unwrap_or(1);
+        let width = shards.get() / groups;
+        Self {
+            groups,
+            width,
+            selector: ShardSelector::new(NonZeroUsize::new(width).unwrap()),
+        }
+    }
+
+    fn workers(&self, index: usize) -> Range<usize> {
+        let start = (index % self.groups) * self.width;
+        start..start + self.width
+    }
+}
+
 pub(super) struct RingSourcePipeline {
     pub(super) shard_senders: Vec<super::ShardBatchSender>,
-    pub(super) shard_selector: ShardSelector,
+    pub(super) routing: RingRouting,
     pub(super) drain_policy: DrainPolicy,
     pub(super) settings: PipelineSettings,
     pub(super) packet_graph: Option<PacketGraphState>,
@@ -152,6 +196,7 @@ impl RingSourcePipeline {
         control: &SourceControl,
     ) -> Result<()> {
         for RingSource {
+            index,
             ring,
             decode,
             stats,
@@ -164,8 +209,8 @@ impl RingSourcePipeline {
                 .context("registering event ring")?;
             let batcher = SourceBatcher::new(
                 tasks,
-                &self.shard_senders,
-                &self.shard_selector,
+                &self.shard_senders[self.routing.workers(index)],
+                &self.routing.selector,
                 &self.settings,
                 stats,
             );
@@ -254,5 +299,52 @@ pub(super) fn unexpected_source_exit(
         Some(Ok(Err(error))) => error,
         Some(Err(error)) => anyhow::Error::new(error).context("realtime source task failed"),
         _ => anyhow!("realtime source task finished unexpectedly"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::packet_features::PacketFeatures;
+
+    #[test]
+    fn ring_groups_cover_every_worker_equally_and_keep_both_directions_together() {
+        let forward = PacketFeatures {
+            source_ip: "2001:db8::1".parse().unwrap(),
+            source_port: 51000,
+            destination_ip: "2001:db8::2".parse().unwrap(),
+            destination_port: 443,
+            protocol: 6,
+            ..Default::default()
+        };
+        let reverse = PacketFeatures {
+            source_ip: forward.destination_ip,
+            source_port: forward.destination_port,
+            destination_ip: forward.source_ip,
+            destination_port: forward.source_port,
+            protocol: forward.protocol,
+            ..Default::default()
+        };
+
+        for (shards, width) in [(1, 1), (3, 3), (4, 1), (8, 1), (12, 3), (16, 2), (24, 3)] {
+            let count = NonZeroUsize::new(shards).unwrap();
+            let all = RingRouting::new(count, 1);
+            let routing = RingRouting::new(count, 8);
+            let mut visits = vec![0; shards];
+            for index in 0..8 {
+                assert_eq!(all.workers(index), 0..shards);
+                let workers = routing.workers(index);
+                assert_eq!(workers.len(), width);
+                for worker in workers {
+                    visits[worker] += 1;
+                }
+                let route = |packet: &PacketFeatures| {
+                    let local = routing.selector.clone().shard_index(packet);
+                    routing.workers(index).nth(local).unwrap()
+                };
+                assert_eq!(route(&forward), route(&reverse));
+            }
+            assert_eq!(visits, vec![8 * width / shards; shards]);
+        }
     }
 }
