@@ -66,9 +66,6 @@ impl BulkStats {
         }
     }
 
-    /// Get the rate of bulk packet bytes in the forward direction per second.
-    /// Zero total duration returns zero as an undefined-rate fallback. A positive
-    /// bulk count with zero duration distinguishes this case from no bulk.
     /// Restore a single open forward bulk before its first boundary.
     #[cfg(feature = "compact-flow")]
     pub(in crate::flows) fn start_forward(
@@ -87,6 +84,9 @@ impl BulkStats {
         });
     }
 
+    /// Get the rate of bulk packet bytes in the forward direction per second.
+    /// Zero total duration returns zero as an undefined-rate fallback. A positive
+    /// bulk count with zero duration distinguishes this case from no bulk.
     pub fn fwd_bulk_rate(&self) -> f64 {
         safe_per_second_rate(
             self.fwd_bulk_payload_size.get_total(),

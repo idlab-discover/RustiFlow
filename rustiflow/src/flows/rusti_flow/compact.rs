@@ -18,6 +18,7 @@ pub(crate) struct ForwardStream {
     intervals: FeatureStats,
     lengths: ForwardLengths,
     basic: BasicFlow,
+    closed_at: Option<i64>,
 }
 
 impl ForwardStream {
@@ -48,9 +49,17 @@ impl ForwardStream {
 
     fn expand(&self) -> RustiFlow {
         let mut flow = RustiFlow::from_basic(self.basic.clone());
+        self.restore(&mut flow);
+        if let Some(timestamp_us) = self.closed_at {
+            flow.close_features(timestamp_us, self.basic.flow_expire_cause);
+        }
+        flow
+    }
+
+    fn restore(&self, flow: &mut RustiFlow) {
         let count = self.lengths.count();
         if count == 0 {
-            return flow;
+            return;
         }
         let first = self.basic.first_timestamp_us;
         let last = self.basic.last_timestamp_us;
@@ -68,7 +77,6 @@ impl ForwardStream {
         flow.header_len_stats = lengths.headers;
         flow.active_idle_stats = ActiveIdleStats::uninterrupted(first, last);
         flow.subflow_stats.subflow_count = 1;
-        flow
     }
 }
 
@@ -116,6 +124,7 @@ impl Flow for CompactFlow {
                 intervals: FeatureStats::new(),
                 lengths: ForwardLengths::new(),
                 basic,
+                closed_at: None,
             })
         } else {
             Self::Full(Box::new(RustiFlow::from_basic(basic)))
@@ -124,7 +133,7 @@ impl Flow for CompactFlow {
 
     fn update_flow(&mut self, packet: &PacketFeatures, fwd: bool) -> bool {
         if let Self::Stream(stream) = self {
-            if fwd && stream.observe(packet) {
+            if fwd && stream.closed_at.is_none() && stream.observe(packet) {
                 return false;
             }
         }
@@ -132,6 +141,16 @@ impl Flow for CompactFlow {
     }
 
     fn close_flow(&mut self, timestamp_us: i64, cause: FlowExpireCause) {
+        // Keep the terminal record compact across the encoder queue. The
+        // writer can reconstruct and close its summaries on the stack.
+        // A snapshot with cause None also needs its open bulk finalized.
+        if let Self::Stream(stream) = self {
+            if stream.closed_at.is_none() {
+                stream.basic.close_flow(timestamp_us, cause);
+                stream.closed_at = Some(timestamp_us);
+                return;
+            }
+        }
         self.expand().close_flow(timestamp_us, cause);
     }
 
@@ -256,8 +275,41 @@ mod tests {
                 ][i % 3];
                 snapshot.close_flow(t + 7, cause);
                 expected.close_flow(t + 7, cause);
+                assert_eq!(matches!(snapshot, CompactFlow::Stream(_)), i < boundary);
                 assert_equivalent(&expected, &snapshot);
             }
+        }
+    }
+
+    #[test]
+    fn compact_close_is_visible_before_projection_and_repeatable() {
+        for count in [0, 1, 4, 17] {
+            let mut reference = flow::<RustiFlow>(ip_protocol::UDP);
+            let mut compact = flow::<CompactFlow>(ip_protocol::UDP);
+            for i in 0..count {
+                let packet = PacketFeatures {
+                    protocol: ip_protocol::UDP,
+                    timestamp_us: 1_000_000 + i,
+                    length: 64,
+                    header_length: 8,
+                    data_length: 36,
+                    ..PacketFeatures::default()
+                };
+                reference.update_flow(&packet, true);
+                compact.update_flow(&packet, true);
+            }
+            reference.close_flow(5_000_000, FlowExpireCause::ActiveTimeout);
+            compact.close_flow(5_000_000, FlowExpireCause::ActiveTimeout);
+            assert!(matches!(compact, CompactFlow::Stream(_)));
+            assert_eq!(
+                compact.is_expired(5_000_000, 99, 99),
+                (true, FlowExpireCause::ActiveTimeout)
+            );
+            assert_equivalent(&reference, &compact);
+            assert_equivalent(&reference, &compact.clone());
+            reference.close_flow(6_000_000, FlowExpireCause::ExporterShutdown);
+            compact.close_flow(6_000_000, FlowExpireCause::ExporterShutdown);
+            assert_equivalent(&reference, &compact);
         }
     }
 

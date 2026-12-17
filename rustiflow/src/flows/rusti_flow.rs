@@ -67,6 +67,21 @@ impl RustiFlow {
             window_size_stats: WindowSizeStats::new(),
         }
     }
+
+    fn close_features(&mut self, timestamp_us: i64, cause: FlowExpireCause) {
+        self.packet_len_stats.close(timestamp_us, cause);
+        self.iat_stats.close(timestamp_us, cause);
+        self.tcp_flags_stats.close(timestamp_us, cause);
+        self.header_len_stats.close(timestamp_us, cause);
+        self.payload_len_stats.close(timestamp_us, cause);
+        self.bulk_stats.close(timestamp_us, cause);
+        self.subflow_stats.close(timestamp_us, cause);
+        self.active_idle_stats.close(timestamp_us, cause);
+        self.icmp_stats.close(timestamp_us, cause);
+        self.retransmission_stats.close(timestamp_us, cause);
+        self.tcp_quality_stats.close(timestamp_us, cause);
+        self.window_size_stats.close(timestamp_us, cause);
+    }
 }
 
 impl Flow for RustiFlow {
@@ -121,19 +136,7 @@ impl Flow for RustiFlow {
 
     fn close_flow(&mut self, timestamp_us: i64, cause: FlowExpireCause) {
         self.basic_flow.close_flow(timestamp_us, cause);
-
-        self.packet_len_stats.close(timestamp_us, cause);
-        self.iat_stats.close(timestamp_us, cause);
-        self.tcp_flags_stats.close(timestamp_us, cause);
-        self.header_len_stats.close(timestamp_us, cause);
-        self.payload_len_stats.close(timestamp_us, cause);
-        self.bulk_stats.close(timestamp_us, cause);
-        self.subflow_stats.close(timestamp_us, cause);
-        self.active_idle_stats.close(timestamp_us, cause);
-        self.icmp_stats.close(timestamp_us, cause);
-        self.retransmission_stats.close(timestamp_us, cause);
-        self.tcp_quality_stats.close(timestamp_us, cause);
-        self.window_size_stats.close(timestamp_us, cause);
+        self.close_features(timestamp_us, cause);
     }
 
     fn write_fields(&self, output: &mut impl Record) {

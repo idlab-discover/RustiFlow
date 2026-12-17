@@ -36,9 +36,12 @@ Unchanged packet, header and payload sizes share one count. The first
 size change restores all three distributions from the constant prefix
 before recording the new sample. A reply, timestamp regression, period
 boundary, zero packet length or exact integer accumulation limit restores
-ordinary state before applying the next packet. Snapshots expand independently
-and `BasicFlow` continues to control expiry. Other protocols start with full
-state. The smaller inline entry trades extra allocation on expanded flows
+ordinary state before applying the next packet. `BasicFlow` continues to
+control expiry. Closed streams and early snapshots carry their close time
+through the export queue. The encoder reconstructs and finalizes their
+statistics on the stack, keeping full records off the receive worker's
+heap during a wave of expirations. Other protocols start with full state.
+The smaller inline entry trades extra allocation on expanded flows
 for better locality on streams. Test the actual protocol and direction mix.
 
 ## Results
