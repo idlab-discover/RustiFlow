@@ -165,7 +165,10 @@ struct PipelineSettings {
 impl PipelineSettings {
     fn from_env(mode: PipelineMode) -> Self {
         let basic_replay = matches!(mode, PipelineMode::Replay(FlowType::Basic));
-        let recycle = basic_replay || matches!(mode, PipelineMode::Capture);
+        let recycle = matches!(
+            mode,
+            PipelineMode::Capture | PipelineMode::Replay(FlowType::Basic | FlowType::Rustiflow)
+        );
         Self {
             shard_batch_size: read_env_usize(
                 "RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE",

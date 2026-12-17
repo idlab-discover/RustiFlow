@@ -10,7 +10,7 @@ history: `git show 2cd5df81:docs/profiling/overnight-<name>.md`.
 | 1 | Batched AVX2 biflow keys | Default for Basic replay on AVX2 | `RUSTIFLOW_EXPERIMENT_SIMD_FLOW_KEYS=0/1` |
 | 2 | Inline highest TCP sequence range | Default | none |
 | 3 | AVX2 Parquet Float64 statistics | Not integrated | none |
-| 4 | Shard batch buffer recycling | Default for live capture and Basic replay | `RUSTIFLOW_EXPERIMENT_RECYCLE_SHARD_BATCHES=0/1` |
+| 4 | Shard batch buffer recycling | Default for live capture, Basic and RustiFlow replay | `RUSTIFLOW_EXPERIMENT_RECYCLE_SHARD_BATCHES=0/1` |
 | 5 | Staged, prefetched flow-table lookup | Opt-in, x86-64 | feature `staged-flow-lookup` + `RUSTIFLOW_EXPERIMENT_STAGED_FLOW_LOOKUP=1` |
 | 6 | Bucketed expiry deadline index | Opt-in | feature `experiment-deadline-index` |
 | 7 | Single dual-stack tc classifier | Opt-in, `--ingress-only` | `RUSTIFLOW_EXPERIMENT_SINGLE_TC=1` |
@@ -36,7 +36,11 @@ history: `git show 2cd5df81:docs/profiling/overnight-<name>.md`.
 4. **Batch buffer recycling.** Each shard keeps up to 32 empty batch vectors
    (at most 320 KiB with the 128-packet batches used in the experiment).
    Paced live capture used 3.4–3.6% fewer cycles per frame. Full-feature replay
-   stayed within 1.4%.
+   stayed within 1.4% at that batch size. At 512 packets per batch, recycling
+   raised median RustiFlow replay throughput at 30,000 flows from 42.47 to
+   46.56 Mpps on the Ryzen and 39.79 to 42.74 Mpps on nuccore. The December
+   runs used four alternating pairs of 20 million events, 12 shards and
+   Parquet files. Full-feature replay now uses the same pool as live capture.
 5. **Staged lookup.** This build switches to hashbrown's `HashTable`. With
    the environment switch enabled on Linux x86-64, workers probe the control
    bytes three packets ahead and prefetch the first candidate entry. Workers
