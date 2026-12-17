@@ -46,8 +46,8 @@ on demand). This is a capacity hint, not a limit.
   key is suitable for a controlled lab. It provides no protection against
   deliberate queue imbalance.
 * Workers decode frames with the pcap parser, skip unsupported frames, return
-  completed slots, then update ordinary realtime flow tables in receive
-  order. The existing flow type, lifecycle, timeouts and writer apply. The
+  completed slots, then update ordinary realtime flow tables in completion
+  order by default. The existing flow type, lifecycle, timeouts and writer apply. The
   decoder sees entire frames, with the same padding and length conventions
   as offline Ethernet. TCP application payload collection remains off.
 * Each completion carries a hardware timestamp. The provider converts raw
@@ -61,3 +61,22 @@ on demand). This is a capacity hint, not a limit.
   other users, and cannot detect every loss. The normal netdev RX packet
   count excludes diverted packets. Check physical counters, completed frames,
   parsed packets, and the final export independently.
+
+## Closely spaced packets
+
+The NIC may complete a packet before one with an earlier hardware timestamp
+on the same queue. An ACK ending one connection can then follow the SYN of
+the next connection on that tuple. To reduce these inversions, try
+`RUSTIFLOW_VERBS_REORDER_NS=1024`. Its range is 0 (off) to 1,000,000 ns.
+
+Each poller sorts the pending and newly completed descriptors by nanosecond
+timestamp, preserving completion order for ties. It releases packets at
+least one window behind the newest timestamp. On a quiet queue it flushes
+after a full window without another completion. It retains up to 64 frames
+between polls and releases the oldest first if necessary. This adds work
+and delay. Measure feature age and losses with and without the window.
+
+The per-queue log counts frames older than an already released timestamp
+(`late`), frames released early to make room (`forced`) and descriptors
+left at exit (`remaining`, expected zero). Ordering is local to each queue.
+The window cannot infer the original order of ties or repair network loss.

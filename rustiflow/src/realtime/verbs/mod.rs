@@ -22,11 +22,12 @@ struct Totals {
 
 async fn process<T: Flow>(
     index: usize,
-    mut queue: device::Queue,
+    queue: device::Queue,
     mut table: FlowTable<T>,
     control: watch::Receiver<Shutdown>,
     latency: Option<Arc<CaptureLatency>>,
 ) -> anyhow::Result<Totals> {
+    let mut poller = queue.into_poller();
     let mut packets = Vec::<PacketFeatures>::with_capacity(device::BATCH);
     let mut canonicalizer = BatchCanonicalizer::new(false);
     let mut totals = Totals::default();
@@ -37,7 +38,7 @@ async fn process<T: Flow>(
             Ok(true) if *control.borrow() == Shutdown::Drain => true,
             _ => anyhow::bail!("receive queue {index} aborted"),
         };
-        let n = queue.poll(&mut packets)?;
+        let n = poller.poll(&mut packets)?;
         if n == 0 {
             if draining {
                 break;
@@ -50,7 +51,7 @@ async fn process<T: Flow>(
             last = Some(packet.timestamp_us);
             table.process_batch(&packets, &mut canonicalizer).await;
             if let Some(stats) = &latency {
-                stats.record_with_clock(index, totals.updates, &packets, || queue.clock.now_us());
+                stats.record_with_clock(index, totals.updates, &packets, || poller.now_us());
             }
             totals.updates += packets.len() as u64;
             packets.clear();

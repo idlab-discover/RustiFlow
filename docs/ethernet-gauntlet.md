@@ -106,6 +106,13 @@ if the receiver executable is named `rf-multi`. The sender still uses pktgen.
 Use `--reserve-per-queue N` to change initial table capacity without changing
 the number of hardware queues.
 
+To compare completion order with bounded hardware timestamp ordering, repeat
+the trial with `--reorder-ns 1024`. This sets `RUSTIFLOW_VERBS_REORDER_NS` on
+the direct receiver. The default is zero. With ordering enabled the controller
+checks that every queue drained and records combined `late` and `forced`
+counts in `summary.json`. Check [the window limits](profiling/verbs.md#closely-spaced-packets)
+and compare feature age, TCP session counts and packet accounting.
+
 Pollers normally take the first N allowed logical CPUs. Use `--rx-cpus`
 with one distinct CPU per queue to compare cache domains, for example
 `--verbs-queues 8 --rx-cpus 0,1,2,3,8,9,10,11`. The controller checks the

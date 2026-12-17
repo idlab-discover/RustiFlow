@@ -1,14 +1,18 @@
+mod pending;
+
 use std::{
     ffi::{c_char, c_int, c_void, CString},
     fs, io,
     path::Path,
     ptr::NonNull,
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use super::clock::Clock;
 use crate::packet_features::PacketFeatures;
 use anyhow::{ensure, Context};
+use pending::Pending;
 
 pub(super) const BATCH: usize = 64;
 
@@ -55,6 +59,7 @@ pub(super) struct Queue {
     device: Arc<Device>,
     index: u32,
     pub(super) clock: Arc<Clock>,
+    window_ns: u64,
 }
 
 pub(super) fn open(interface: &str, count: usize) -> anyhow::Result<(Receiver, Vec<Queue>)> {
@@ -65,6 +70,17 @@ pub(super) fn open(interface: &str, count: usize) -> anyhow::Result<(Receiver, V
     ensure!(
         !interface.contains('/') && !matches!(interface, "" | "." | ".."),
         "unknown interface"
+    );
+    let window_ns = match std::env::var("RUSTIFLOW_VERBS_REORDER_NS") {
+        Ok(value) => value
+            .parse::<u64>()
+            .context("invalid RUSTIFLOW_VERBS_REORDER_NS")?,
+        Err(std::env::VarError::NotPresent) => 0,
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        window_ns <= 1_000_000,
+        "receive ordering window exceeds 1 ms"
     );
     let net = Path::new("/sys/class/net").join(interface);
     let clock = Arc::new(Clock::open(&net)?);
@@ -103,6 +119,7 @@ pub(super) fn open(interface: &str, count: usize) -> anyhow::Result<(Receiver, V
             device: device.clone(),
             index,
             clock: clock.clone(),
+            window_ns,
         })
         .collect();
     Ok((
@@ -144,30 +161,95 @@ impl Receiver {
 }
 
 impl Queue {
-    pub(super) fn poll(&mut self, packets: &mut Vec<PacketFeatures>) -> anyhow::Result<usize> {
-        let mut frames = [Frame::default(); BATCH];
-        let rx = self.device.0.as_ptr();
-        // SAFETY: this worker owns the queue. The shim writes at most BATCH records.
-        let n = unsafe { rf_poll(rx, self.index, frames.as_mut_ptr(), BATCH as c_int) };
-        if n <= 0 {
-            check(n).context("polling receive queue")?;
-            return Ok(0);
+    // Construct the buffer on its owner thread. Pending descriptors borrow
+    // registered memory and never cross a thread boundary.
+    pub(super) fn into_poller(self) -> Poller {
+        Poller {
+            pending: Pending::new(self.window_ns),
+            queue: self,
         }
-        for f in &frames[..n as usize] {
-            // SAFETY: successful completions own a checked, initialized range
-            // inside a registered slot until the batch is reposted below.
-            let bytes = unsafe { std::slice::from_raw_parts(f.bytes, f.len as usize) };
-            if let Some(packet) =
-                crate::pcap::decode_frame(bytes, (f.ns / 1000) as i64 + self.clock.offset_us, false)
-            {
-                packets.push(packet);
+    }
+}
+
+pub(super) struct Poller {
+    queue: Queue,
+    pending: Pending,
+}
+
+impl Poller {
+    pub(super) fn now_us(&self) -> anyhow::Result<i64> {
+        self.queue.clock.now_us()
+    }
+
+    pub(super) fn poll(&mut self, packets: &mut Vec<PacketFeatures>) -> anyhow::Result<usize> {
+        let rx = self.queue.device.0.as_ptr();
+        let index = self.queue.index;
+        let pending = &mut self.pending;
+        let mut idle = None;
+        loop {
+            let slots = pending.spare();
+            // SAFETY: this worker owns the queue. At least BATCH slots
+            // remain for the shim beyond all unconsumed completions.
+            let n = unsafe { rf_poll(rx, index, slots.as_mut_ptr(), BATCH as c_int) };
+            if n < 0 {
+                check(n).context("polling receive queue")?;
+            }
+            if n == 0 {
+                if pending.is_empty() {
+                    return Ok(0);
+                }
+                // On an idle link there is no newer packet to move the
+                // watermark. Flush after a full quiet window, also on drain.
+                if idle.get_or_insert_with(Instant::now).elapsed()
+                    < Duration::from_nanos(self.queue.window_ns)
+                {
+                    std::hint::spin_loop();
+                    continue;
+                }
+            } else {
+                idle = None;
+            }
+            let output = pending.ready(n as usize);
+            let ready = output.len();
+            if ready != 0 {
+                for f in output {
+                    // SAFETY: checked completions own initialized registered
+                    // bytes until they are reposted below. Sorting moves only
+                    // descriptors and never repeats or drops a slot.
+                    let bytes = unsafe { std::slice::from_raw_parts(f.bytes, f.len as usize) };
+                    if let Some(packet) = crate::pcap::decode_frame(
+                        bytes,
+                        (f.ns / 1000) as i64 + self.queue.clock.offset_us,
+                        false,
+                    ) {
+                        packets.push(packet);
+                    }
+                }
+                // SAFETY: no packet holds a reference to a completed slot.
+                check(unsafe { rf_repost(rx, index, output.as_ptr(), ready as c_int) })
+                    .context("reposting receive buffers")?;
+            }
+            pending.advance(n as usize, ready);
+            if ready != 0 {
+                return Ok(ready);
             }
         }
-        // SAFETY: the decoder retained no references. Return exactly the slots
-        // just completed on this queue, once each.
-        check(unsafe { rf_repost(rx, self.index, frames.as_ptr(), n) })
-            .context("reposting receive buffers")?;
-        Ok(n as usize)
+    }
+}
+
+impl Drop for Poller {
+    fn drop(&mut self) {
+        let stats = &self.pending;
+        if self.queue.window_ns != 0 {
+            log::info!(
+                "Verbs ordering queue={} window_ns={} late={} forced={} remaining={}",
+                self.queue.index,
+                self.queue.window_ns,
+                stats.late,
+                stats.forced,
+                stats.len()
+            );
+        }
     }
 }
 

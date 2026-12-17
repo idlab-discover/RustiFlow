@@ -74,6 +74,16 @@ def latency_summary(log):
                 max_age_us=maximum, age_us_log2=bins)
 
 
+def ordering_summary(log, queues, window_ns):
+    rows = sorted(tuple(map(int, row)) for row in re.findall(
+        r"Verbs ordering queue=(\d+) window_ns=(\d+) late=(\d+) forced=(\d+) remaining=(\d+)", log))
+    if ([index for index, *_ in rows] != list(range(queues)) or
+            any(ns != window_ns or remaining for _, ns, _, _, remaining in rows)):
+        raise RuntimeError("missing, inconsistent or undrained verbs ordering queues")
+    return dict(window_ns=window_ns, late=sum(row[2] for row in rows),
+                forced=sum(row[3] for row in rows))
+
+
 def place_receiver(pid, queues, rx_cpus, separate_aux):
     """At readiness each verbs poller owns one of the first N allowed CPUs."""
     allowed = os.sched_getaffinity(pid)
@@ -116,6 +126,7 @@ def receive(case):
         os.environ["RUSTIFLOW_REALTIME_STATS"] = "latency"
     if case.get("verbs_queues"):
         os.environ["RUSTIFLOW_EXPERIMENT_INGRESS"] = "verbs"
+        os.environ["RUSTIFLOW_VERBS_REORDER_NS"] = str(case.get("reorder_ns", 0))
     if case.get("reserve_per_queue") is not None:
         os.environ["RUSTIFLOW_VERBS_RESERVE_PER_QUEUE"] = str(case["reserve_per_queue"])
     if case.get("csv_queue_capacity") is not None:
@@ -162,8 +173,12 @@ def receive(case):
         summary["csv_size_samples"] = samples
     if bool(case.get("verbs_queues")) != ("received_frames" in summary):
         raise RuntimeError("unexpected capture backend")
+    if case.get("latency") or case.get("reorder_ns"):
+        log = (args.out / "capture.log").read_text(errors="replace")
+    if case.get("reorder_ns"):
+        summary["ordering"] = ordering_summary(log, args.verbs_queues, case["reorder_ns"])
     if case.get("latency"):
-        latency = latency_summary((args.out / "capture.log").read_text(errors="replace"))
+        latency = latency_summary(log)
         expected = summary["processed_packets"] if case.get("verbs_queues") else summary["submitted"]
         if latency["before_detach"] + latency["during_shutdown"] != expected:
             raise RuntimeError("feature update counts differ from capture totals")
@@ -485,6 +500,8 @@ def parse_args(argv):
     parser.add_argument("--verbs-queues", type=int, choices=(1, 2, 4, 8, 16, 32),
                         help="divert unicast IP traffic to hardware queues on an isolated receiver")
     parser.add_argument("--reserve-per-queue", type=int, help="initial flow capacity per verbs queue")
+    parser.add_argument("--reorder-ns", type=int, default=0,
+                        help="sort raw completions by hardware time within this window (default off)")
     parser.add_argument("--rx-cpus", type=lambda s: list(map(int, s.split(","))),
                         help="receiver CPU IDs in verbs queue order")
     parser.add_argument("--separate-aux", action="store_true",
@@ -521,6 +538,8 @@ def parse_args(argv):
             parser.error("variable frame sizes with verbs TX require mixed-streams or mixed-sessions")
     if args.reserve_per_queue is not None and (args.reserve_per_queue < 0 or not args.verbs_queues):
         parser.error("--reserve-per-queue requires --verbs-queues and nonnegative capacity")
+    if args.reorder_ns and (not args.verbs_queues or not 1 <= args.reorder_ns <= 1_000_000):
+        parser.error("--reorder-ns requires --verbs-queues and a window from 0 to 1000000 ns")
     if (args.rx_cpus or args.separate_aux) and not args.verbs_queues:
         parser.error("receiver CPU selection requires --verbs-queues")
     if args.rx_cpus and (len(args.rx_cpus) != args.verbs_queues or

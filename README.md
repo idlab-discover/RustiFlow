@@ -197,7 +197,9 @@ can steer unicast IP traffic directly to pinned host workers. **It diverts
 traffic away from the kernel. Keep it off management and service interfaces.**
 Build with `--features verbs-ingress`, set `RUSTIFLOW_EXPERIMENT_INGRESS=verbs`
 and select a power-of-two worker count with `--threads` and `--ingress-only`.
-The linked guide covers memory, timing and packet accounting.
+For close control exchanges, `RUSTIFLOW_VERBS_REORDER_NS=1024` enables
+bounded ordering by hardware timestamp. The default is completion order.
+The linked guide covers ordering limits, memory, timing and packet accounting.
 
 The independent [compact flow experiment](docs/profiling/experiments.md#compact-flow-state)
 uses `--features compact-flow` to share identical live statistics in

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import call, patch
 
-from benchmark import (campaign, latency_summary, parse_args, place_receiver, prepare,
+from benchmark import (campaign, latency_summary, ordering_summary, parse_args, place_receiver, prepare,
                        synchronized_senders, trial)
 
 
@@ -38,6 +38,28 @@ class BenchmarkTest(unittest.TestCase):
         with redirect_stderr(err), self.assertRaises(SystemExit):
             parse_args([*args, "0"])
         self.assertIn("--csv-queue-capacity must be positive", err.getvalue())
+
+    def test_receive_window_requires_verbs_and_is_bounded(self):
+        from contextlib import redirect_stderr
+        import io
+        args = ["--sender", "sender", "--receiver", "receiver", "--tx", "eth1", "--rx", "eth2",
+                "--workdir", "lab", "--out", str(self.args.out), "--rate", "200", "--reorder-ns"]
+        queues = ["--verbs-queues", "2"]
+        self.assertEqual(self.args.reorder_ns, 0)
+        self.assertEqual(parse_args([*args, "1024", *queues]).reorder_ns, 1024)
+        for invalid in [["32"], ["-1", *queues], ["1000001", *queues]]:
+            with self.subTest(invalid=invalid), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse_args([*args, *invalid])
+
+    def test_ordering_metrics_require_each_drained_queue_once(self):
+        one = "Verbs ordering queue=1 window_ns=1024 late=3 forced=2 remaining=0\n"
+        zero = "Verbs ordering queue=0 window_ns=1024 late=1 forced=6 remaining=0\n"
+        self.assertEqual(ordering_summary(one + zero, 2, 1024),
+                         dict(window_ns=1024, late=4, forced=8))
+        for bad in [one, zero + zero, one + zero.replace("1024", "2"),
+                    one + zero.replace("remaining=0", "remaining=1")]:
+            with self.assertRaises(RuntimeError):
+                ordering_summary(bad, 2, 1024)
 
     @patch("benchmark.os.sched_setaffinity")
     @patch("benchmark.os.sched_getaffinity")
