@@ -515,6 +515,72 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
+    #[tokio::test]
+    async fn offline_runs_preserve_late_packets_resets_and_explicit_sweeps() {
+        async fn rows(packets: &[PacketFeatures], batch: Option<usize>) -> Vec<String> {
+            let (tx, mut rx) = mpsc::channel::<RustiFlow>(2 * packets.len());
+            let mut table = FlowTable::new(60, 2, early_export_every(1), tx, 1);
+            if let Some(size) = batch {
+                for chunk in packets.chunks(size) {
+                    table.process_offline_batch(chunk).await;
+                }
+            } else {
+                for packet in packets {
+                    table.process_packet_without_expiration_scan(packet).await;
+                }
+            }
+            table.export_expired_flows(6_000_000).await;
+            table.export_all_flows(6_000_000).await;
+            let mut result = Vec::new();
+            while let Ok(flow) = rx.try_recv() {
+                result.push(flow.dump());
+            }
+            result.sort_unstable();
+            result
+        }
+
+        let reverse = |time| {
+            let mut packet = build_packet(time);
+            std::mem::swap(&mut packet.source_ip, &mut packet.destination_ip);
+            std::mem::swap(&mut packet.source_port, &mut packet.destination_port);
+            packet
+        };
+        let packets = [
+            build_packet(0),
+            reverse(100),
+            // A shard-local sweep here would split the first flow before
+            // its late packet. Offline sweeps arrive as separate messages.
+            PacketFeatures {
+                source_port: 4444,
+                ..build_packet(5_000_000)
+            },
+            PacketFeatures {
+                source_port: 4444,
+                ..build_packet(5_000_001)
+            },
+            build_packet(500_000),
+            reverse(1_000_000),
+            build_packet(1_100_000),
+            PacketFeatures {
+                flags: RST_FLAG,
+                ..reverse(1_200_000)
+            },
+            reverse(1_300_000),
+            build_packet(1_400_000),
+            reverse(1_500_000),
+        ];
+        let expected = rows(&packets, None).await;
+        // An early snapshot, a reset, an idle timeout and a shutdown.
+        assert_eq!(expected.len(), 4);
+        for size in 1..=packets.len() {
+            assert_eq!(
+                rows(&packets, Some(size)).await,
+                expected,
+                "batch size {size}"
+            );
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn offline_and_realtime_early_exports_match() {

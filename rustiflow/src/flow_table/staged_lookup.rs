@@ -1,6 +1,6 @@
 use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
 
-use super::{FlowTable, PacketLookup};
+use super::{FlowTable, PacketLookup, Sweep};
 use crate::{packet_features::PacketFeatures, Flow};
 
 const LOOKAHEAD: usize = 3;
@@ -8,11 +8,6 @@ const LOOKAHEAD: usize = 3;
 // RustiFlow's key and common measurements through interarrival and window
 // statistics on x86-64, leaving the colder tail to demand loads.
 const PREFETCH_BYTES: usize = 11 * 64;
-
-pub(super) enum Sweep {
-    External,
-    PerPacket,
-}
 
 impl<T: Flow> FlowTable<T> {
     fn stage_lookup(&self, packet: &PacketFeatures) -> PacketLookup {

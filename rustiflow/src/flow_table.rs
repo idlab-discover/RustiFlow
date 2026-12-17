@@ -52,6 +52,12 @@ pub(crate) async fn finish_shard_workers(mut workers: JoinSet<u64>) -> anyhow::R
     Ok(processed)
 }
 
+enum Sweep {
+    External,
+    #[cfg(target_os = "linux")]
+    PerPacket,
+}
+
 enum FlowUpdate {
     Active,
     EarlyExport,
@@ -163,16 +169,44 @@ where
         }
     }
 
+    async fn process_runs<'p>(
+        &mut self,
+        mut packets: &'p [PacketFeatures],
+        sweep: Sweep,
+    ) -> &'p [PacketFeatures] {
+        // A queue dominated by one flow often delivers long runs of
+        // adjacent packets for the same key. Keep their table entry live
+        // until a key change, export or scheduled sweep.
+        while let [first, second, ..] = packets {
+            let lookup = self.packet_lookup(first);
+            if lookup.key != second.flow_key_value().canonical() {
+                break;
+            }
+            match sweep {
+                Sweep::External => {}
+                #[cfg(target_os = "linux")]
+                Sweep::PerPacket => {
+                    self.check_and_export_expired_flows(first.timestamp_us)
+                        .await
+                }
+            }
+            let consumed = self.apply_lookup(first, lookup, &packets[1..]).await;
+            packets = &packets[consumed..];
+        }
+
+        packets
+    }
+
     /// Offline workers receive explicit capture-clock sweeps between batches.
     pub(crate) async fn process_offline_batch(&mut self, packets: &[PacketFeatures]) {
+        let packets = self.process_runs(packets, Sweep::External).await;
         #[cfg(all(
             feature = "staged-flow-lookup",
             target_os = "linux",
             target_arch = "x86_64"
         ))]
         if self.staged_lookup {
-            self.process_staged_batch(packets, staged_lookup::Sweep::External)
-                .await;
+            self.process_staged_batch(packets, Sweep::External).await;
             return;
         }
         for packet in packets {
@@ -187,24 +221,10 @@ where
         packets: &[PacketFeatures],
         canonicalizer: &mut BatchCanonicalizer,
     ) {
-        // A queue dominated by one flow often delivers long runs of
-        // adjacent packets for the same key. Keep their table entry live
-        // until a key change, export or scheduled sweep.
-        let mut packets = packets;
-        while let [first, second, ..] = packets {
-            let lookup = self.packet_lookup(first);
-            if lookup.key != second.flow_key_value().canonical() {
-                break;
-            }
-            self.check_and_export_expired_flows(first.timestamp_us)
-                .await;
-            let consumed = self.apply_lookup(first, lookup, &packets[1..]).await;
-            packets = &packets[consumed..];
-        }
+        let packets = self.process_runs(packets, Sweep::PerPacket).await;
         #[cfg(all(feature = "staged-flow-lookup", target_arch = "x86_64"))]
         if self.staged_lookup {
-            self.process_staged_batch(packets, staged_lookup::Sweep::PerPacket)
-                .await;
+            self.process_staged_batch(packets, Sweep::PerPacket).await;
             return;
         }
         if let Some(orientations) = canonicalizer.prepare(packets) {
@@ -300,9 +320,11 @@ where
                         let Some(next) = following.next() else {
                             break;
                         };
+                        // Offline workers receive explicit sweeps and
+                        // never schedule one from the next packet.
                         if self
                             .next_check_time_us
-                            .is_none_or(|t| next.timestamp_us >= t)
+                            .is_some_and(|t| next.timestamp_us >= t)
                         {
                             break;
                         }
