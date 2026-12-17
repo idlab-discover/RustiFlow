@@ -38,8 +38,8 @@ pub enum FlowExporter<T> {
     },
 }
 
-/// One flow table's output. Parquet projects directly from the owned flow
-/// while it is still hot in the table worker's cache.
+/// One flow table's output. By default Parquet projects fields on the table
+/// worker. A bounded queue can move this work off a busy capture thread.
 pub enum ShardOutput<T> {
     Shared {
         messages: mpsc::Sender<Message<T>>,
@@ -47,6 +47,7 @@ pub enum ShardOutput<T> {
     },
     Channel(mpsc::Sender<T>),
     Parquet(parquet::Shard<T>),
+    QueuedParquet(parquet::Queued<T>),
 }
 
 impl<T> From<mpsc::Sender<T>> for ShardOutput<T> {
@@ -64,6 +65,7 @@ impl<T: Flow> ShardOutput<T> {
                 }
             }
             Self::Parquet(shard) => shard.export(&flow).await,
+            Self::QueuedParquet(queue) => queue.export(flow).await,
             Self::Shared { messages, .. } => {
                 if messages.send(Message::Flow(flow)).await.is_err() {
                     error!("Failed to send flow: export channel is closed");
@@ -88,8 +90,10 @@ impl<T: Flow> ShardOutput<T> {
     }
 
     pub async fn flush(&mut self) {
-        if let Self::Parquet(shard) = self {
-            shard.flush().await;
+        match self {
+            Self::Parquet(shard) => shard.flush().await,
+            Self::QueuedParquet(queue) => queue.flush().await,
+            Self::Shared { .. } | Self::Channel(_) => {}
         }
     }
 }
@@ -120,7 +124,7 @@ impl<T: Flow> FlowSink<T> for FlowExporter<T> {
                     offline_shard: None,
                 }
             }
-            Self::Parquet(exporter) => return ShardOutput::Parquet(exporter.shard()),
+            Self::Parquet(exporter) => return exporter.output(),
             Self::Csv {
                 clean,
                 chunks,
@@ -209,20 +213,24 @@ pub fn spawn_output_writer<T: Flow>(
     Ok((FlowExporter::Shared(sender), task))
 }
 
-fn text_queue_capacity() -> Result<usize> {
-    let value = match std::env::var("RUSTIFLOW_TEXT_QUEUE_CAPACITY") {
+fn queue_capacity(key: &str) -> Result<Option<usize>> {
+    let value = match std::env::var(key) {
         Ok(value) => value,
-        Err(std::env::VarError::NotPresent) => return Ok(SHARD_FLOW_QUEUE_CAPACITY),
+        Err(std::env::VarError::NotPresent) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     let capacity = value
         .parse::<usize>()
-        .context("invalid RUSTIFLOW_TEXT_QUEUE_CAPACITY")?;
+        .with_context(|| format!("invalid {key}"))?;
     ensure!(
         (1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&capacity),
-        "RUSTIFLOW_TEXT_QUEUE_CAPACITY outside channel limits"
+        "{key} outside channel limits"
     );
-    Ok(capacity)
+    Ok(Some(capacity))
+}
+
+fn text_queue_capacity() -> Result<usize> {
+    Ok(queue_capacity("RUSTIFLOW_TEXT_QUEUE_CAPACITY")?.unwrap_or(SHARD_FLOW_QUEUE_CAPACITY))
 }
 
 fn spawn_writer<T: Flow>(
@@ -238,13 +246,14 @@ fn spawn_writer<T: Flow>(
         |path: &str| File::create(path).with_context(|| format!("creating output file {path}"));
     let (destination, queue_capacity): (Box<dyn Write + Send>, _) = match output.output {
         ExportMethodType::Parquet => {
+            let capacity = queue_capacity("RUSTIFLOW_PARQUET_QUEUE_CAPACITY")?;
             let file = match output.export_path.as_deref() {
                 Some(path) => open(path)?,
                 None => File::create_new("output.parquet").context(
                     "creating output.parquet (set --export-path to choose a destination)",
                 )?,
             };
-            return parquet::spawn::<T>(file, &headers, clean);
+            return parquet::spawn::<T>(file, &headers, clean, capacity);
         }
         ExportMethodType::Csv => {
             // Validate before creating or truncating the destination file.

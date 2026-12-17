@@ -217,6 +217,7 @@ It keeps the full RustiFlow schema.
 | --- | --- |
 | `RUSTIFLOW_EBPF_DIR` | Directory holding the eBPF objects |
 | `RUSTIFLOW_TEXT_QUEUE_CAPACITY` | Pending flows per CSV or stdout encoder. Defaults to 256. Larger queues absorb simultaneous expirations at the cost of more memory. |
+| `RUSTIFLOW_PARQUET_QUEUE_CAPACITY` | Set a positive number of pending flows per shard to move Parquet field projection to a separate task. By default the flow table projects each row directly. A full queue blocks the producer. Budget memory for the queued flows on every shard. |
 | `RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE` | Shard batch capacity in packets for realtime capture and replay (default: 512) |
 | `RUSTIFLOW_REALTIME_SHARD_QUEUE_CAPACITY`, `RUSTIFLOW_REALTIME_SOURCE_DISPATCH_QUEUE_CAPACITY` | Pipeline queue capacities |
 | `RUSTIFLOW_REALTIME_STATS=1` | Per-source drain and dispatch timing, plus sampled feature update latency in live capture |

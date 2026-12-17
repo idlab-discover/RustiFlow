@@ -22,9 +22,12 @@ use parquet::{
     },
     schema::types::ColumnDescPtr,
 };
-use tokio::{sync::mpsc, task::JoinHandle};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::JoinHandle,
+};
 
-use super::{project, FlowExporter};
+use super::{project, FlowExporter, ShardOutput};
 use crate::{
     export_profile,
     flow_key::write_address,
@@ -138,6 +141,10 @@ struct Encoder {
 }
 
 impl Encoder {
+    fn interrupt(&self) {
+        self.interrupted.store(true, Ordering::Relaxed);
+    }
+
     fn columns(&self, capacity: usize) -> Vec<Column> {
         self.descriptors
             .iter()
@@ -176,18 +183,85 @@ type GroupJob = JoinHandle<Result<EncodedGroup>>;
 
 #[derive(Clone)]
 pub struct Exporter<T> {
+    projection_capacity: Option<usize>,
     encoder: Arc<Encoder>,
     jobs: mpsc::Sender<GroupJob>,
     project: fn(&T, &mut BatchRow<'_>),
 }
 
 impl<T: Flow> Exporter<T> {
-    pub(super) fn shard(&self) -> Shard<T> {
-        Shard {
+    pub(super) fn output(&self) -> ShardOutput<T> {
+        let mut shard = Shard {
             exporter: self.clone(),
             columns: self.encoder.columns(FIRST_GROUP_ROWS),
             capacity: FIRST_GROUP_ROWS,
             rows: 0,
+        };
+        let Some(capacity) = self.projection_capacity else {
+            return ShardOutput::Parquet(shard);
+        };
+
+        // One FIFO per table preserves row order and bounds the extra flows
+        // in memory. The shard holds the writer open until the queue drains.
+        let (input, mut queue) = mpsc::channel(capacity);
+        tokio::spawn(async move {
+            while let Some(work) = queue.recv().await {
+                match work {
+                    Projection::Row(flow) => shard.export(&flow).await,
+                    Projection::Flush(ack) => {
+                        shard.flush().await;
+                        let _ = ack.send(());
+                    }
+                }
+            }
+        });
+        ShardOutput::QueuedParquet(Queued {
+            input,
+            exporter: self.clone(),
+            pending: false,
+        })
+    }
+}
+
+enum Projection<T> {
+    Row(T),
+    Flush(oneshot::Sender<()>),
+}
+
+pub struct Queued<T> {
+    input: mpsc::Sender<Projection<T>>,
+    // Keep the writer from finalizing before this producer reports failure.
+    exporter: Exporter<T>,
+    pending: bool,
+}
+
+impl<T> Queued<T> {
+    pub(super) async fn export(&mut self, flow: T) {
+        self.pending = true;
+        if self.input.send(Projection::Row(flow)).await.is_err() {
+            self.exporter.encoder.interrupt();
+        }
+    }
+
+    pub(super) async fn flush(&mut self) {
+        if !self.pending {
+            return;
+        }
+        // Acknowledge once every preceding row has reached the group writer.
+        // Cancellation must leave the producer marked as incomplete.
+        let (ack, done) = oneshot::channel();
+        if self.input.send(Projection::Flush(ack)).await.is_ok() && done.await.is_ok() {
+            self.pending = false;
+        } else {
+            self.exporter.encoder.interrupt();
+        }
+    }
+}
+
+impl<T> Drop for Queued<T> {
+    fn drop(&mut self) {
+        if self.pending {
+            self.exporter.encoder.interrupt();
         }
     }
 }
@@ -243,10 +317,7 @@ impl<T: Flow> Shard<T> {
 impl<T> Drop for Shard<T> {
     fn drop(&mut self) {
         if self.rows != 0 || std::thread::panicking() {
-            self.exporter
-                .encoder
-                .interrupted
-                .store(true, Ordering::Relaxed);
+            self.exporter.encoder.interrupt();
         }
     }
 }
@@ -282,6 +353,7 @@ pub(super) fn spawn<T: Flow>(
     file: File,
     headers: &str,
     clean: bool,
+    projection_capacity: Option<usize>,
 ) -> Result<(FlowExporter<T>, JoinHandle<Result<()>>)> {
     let mut layout = Layout::default();
     let ip = Ipv4Addr::UNSPECIFIED.into();
@@ -335,6 +407,7 @@ pub(super) fn spawn<T: Flow>(
         tokio::task::spawn_blocking(move || write_groups(file, receiver, encoder))
     };
     let exporter = Exporter::<T> {
+        projection_capacity,
         encoder,
         jobs,
         project: if clean {
@@ -357,6 +430,7 @@ mod tests {
             tempfile::tempfile().unwrap(),
             &BasicFlow::get_features(),
             false,
+            None,
         )
         .unwrap();
         let mut shard = exporter.shard_output();
@@ -367,5 +441,70 @@ mod tests {
         drop(shard);
         drop(exporter);
         assert!(writer.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn bounded_queue_preserves_order_across_flushes() {
+        use arrow_array::{Array, TimestampMicrosecondArray};
+        use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+        let file = tempfile::tempfile().unwrap();
+        let (exporter, writer) = spawn::<BasicFlow>(
+            file.try_clone().unwrap(),
+            &BasicFlow::get_features(),
+            false,
+            Some(1),
+        )
+        .unwrap();
+        let mut shard = exporter.shard_output();
+        let ip = Ipv4Addr::LOCALHOST.into();
+        for i in 0..1_731 {
+            shard
+                .export(BasicFlow::new(None, ip, 9, ip, 13, 17, i))
+                .await;
+            if i == 623 {
+                shard.flush().await;
+            }
+        }
+        shard.flush().await;
+        shard.flush().await;
+        drop(shard);
+        drop(exporter);
+        writer.await.unwrap().unwrap();
+
+        let mut times = Vec::new();
+        let reader = ParquetRecordBatchReaderBuilder::try_new(file).unwrap();
+        for batch in reader.build().unwrap() {
+            let batch = batch.unwrap();
+            let timestamps = batch
+                .column_by_name("first_timestamp")
+                .unwrap()
+                .as_any()
+                .downcast_ref::<TimestampMicrosecondArray>()
+                .unwrap();
+            times.extend_from_slice(timestamps.values());
+        }
+        assert_eq!(times, (0..1_731).collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn dropping_unacknowledged_rows_fails_even_for_an_exact_group() {
+        let (exporter, writer) = spawn::<BasicFlow>(
+            tempfile::tempfile().unwrap(),
+            &BasicFlow::get_features(),
+            false,
+            Some(1),
+        )
+        .unwrap();
+        let mut shard = exporter.shard_output();
+        let ip = Ipv4Addr::LOCALHOST.into();
+        for i in 0..FIRST_GROUP_ROWS {
+            shard
+                .export(BasicFlow::new(None, ip, 9, ip, 13, 17, i as i64))
+                .await;
+        }
+        drop(shard);
+        drop(exporter);
+        let error = writer.await.unwrap().unwrap_err();
+        assert!(error.to_string().contains("final flush"));
     }
 }
