@@ -1,4 +1,5 @@
 use crate::flows::row::Record;
+use common::ip_protocol;
 use std::net::IpAddr;
 
 use crate::{
@@ -33,9 +34,9 @@ pub struct RustiFlow {
     pub packet_len_stats: PacketLengthStats,
     pub header_len_stats: HeaderLengthStats,
     pub payload_len_stats: PayloadLengthStats,
-    pub window_size_stats: WindowSizeStats,
     pub iat_stats: IATStats,
     pub subflow_stats: SubflowStats,
+    pub window_size_stats: WindowSizeStats,
     pub tcp_flags_stats: TcpFlagStats,
     pub tcp_quality_stats: TcpQualityStats,
     pub retransmission_stats: RetransmissionStats,
@@ -85,7 +86,6 @@ impl Flow for RustiFlow {
 
         self.packet_len_stats.update(packet, fwd, last_timestamp_us);
         self.iat_stats.update(packet, fwd, last_timestamp_us);
-        self.tcp_flags_stats.update(packet, fwd, last_timestamp_us);
         self.header_len_stats.update(packet, fwd, last_timestamp_us);
         self.payload_len_stats
             .update(packet, fwd, last_timestamp_us);
@@ -93,14 +93,19 @@ impl Flow for RustiFlow {
         self.subflow_stats.update(packet, fwd, last_timestamp_us);
         self.active_idle_stats
             .update(packet, fwd, last_timestamp_us);
-        self.icmp_stats.update(packet, fwd, last_timestamp_us);
-        self.retransmission_stats
-            .update(packet, fwd, last_timestamp_us);
-        self.tcp_quality_stats
-            .update(packet, fwd, last_timestamp_us);
-        self.window_size_stats
-            .update(packet, fwd, last_timestamp_us);
-
+        // Protocol is part of the flow key. Non-TCP packets carry no TCP
+        // state, and an empty window summary exports the same zeros.
+        if packet.protocol == ip_protocol::TCP {
+            self.tcp_flags_stats.update(packet, fwd, last_timestamp_us);
+            self.retransmission_stats
+                .update(packet, fwd, last_timestamp_us);
+            self.tcp_quality_stats
+                .update(packet, fwd, last_timestamp_us);
+            self.window_size_stats
+                .update(packet, fwd, last_timestamp_us);
+        } else {
+            self.icmp_stats.update(packet, fwd, last_timestamp_us);
+        }
         is_terminated
     }
 

@@ -55,6 +55,47 @@ mod tests {
     }
 
     #[test]
+    fn non_tcp_flows_export_zero_windows_and_keep_icmp_measurements() {
+        use common::ip_protocol;
+
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        for protocol in [ip_protocol::UDP, ip_protocol::ICMP] {
+            let mut flow = RustiFlow::new("test".into(), ip, 0, ip, 0, protocol, 0);
+            let is_icmp = protocol == ip_protocol::ICMP;
+            for forward in [true, false] {
+                let packet = PacketFeatures {
+                    protocol,
+                    icmp_type: is_icmp.then_some(if forward { 8 } else { 0 }),
+                    icmp_code: is_icmp.then_some(0),
+                    ..Default::default()
+                };
+                flow.update_flow(&packet, forward);
+            }
+            assert_eq!(
+                (
+                    flow.icmp_stats.echo_request_count,
+                    flow.icmp_stats.echo_reply_count
+                ),
+                (u32::from(is_icmp), u32::from(is_icmp))
+            );
+            for (headers, row) in [
+                (RustiFlow::get_features(), flow.dump()),
+                (
+                    RustiFlow::get_features_without_contamination(),
+                    flow.dump_without_contamination(),
+                ),
+            ] {
+                let windows: Vec<_> = headers
+                    .split(',')
+                    .zip(row.split(','))
+                    .filter_map(|(name, value)| name.contains("window_size").then_some(value))
+                    .collect();
+                assert_eq!(windows, ["0"; 17]);
+            }
+        }
+    }
+
+    #[test]
     fn cic_keeps_the_first_window_and_smallest_header_in_each_direction() {
         use crate::flows::cic_flow::CicFlow;
 
