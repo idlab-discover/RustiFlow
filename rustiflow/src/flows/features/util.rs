@@ -141,6 +141,11 @@ impl<T: Copy + PartialOrd + Into<f64>> FeatureStats<T> {
         self.count += 1;
 
         let delta = value - self.mean;
+        // A sample at the mean changes neither the mean nor the second
+        // moment. Count it even when the entire prefix was constant.
+        if delta == 0.0 {
+            return;
+        }
         self.mean += delta / self.count as f64;
         let delta2 = value - self.mean;
         self.m2 += delta * delta2;
@@ -182,6 +187,25 @@ pub fn safe_per_second_rate(value: f64, duration_usec: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::flows::features::packet_stats::PacketLengthStats;
+
+    #[test]
+    fn samples_at_the_current_mean_still_weight_later_updates() {
+        let mut stats = FeatureStats::for_u16();
+        for value in [0, 4, 2, 2, 12] {
+            stats.add_value(value);
+        }
+        assert_eq!(
+            (
+                stats.count,
+                stats.total,
+                stats.min,
+                stats.max,
+                stats.mean,
+                stats.m2
+            ),
+            (5, 20.0, 0, 12, 4.0, 88.0)
+        );
+    }
 
     #[test]
     fn packet_counts_cross_the_32_bit_boundary() {
