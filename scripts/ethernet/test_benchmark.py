@@ -5,7 +5,7 @@ import json
 import sys
 import tempfile
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import MagicMock, call, patch
 
 from benchmark import (age_summary, campaign, latency_summary, ordering_summary, parse_args, place_receiver, prepare,
                        synchronized_senders, trial)
@@ -358,6 +358,37 @@ class BenchmarkTest(unittest.TestCase):
                                                  for h in ("a", "b")])
         self.assertEqual(results, [dict(sent=100), dict(sent=101)])
         self.assertGreater(elapsed, 0)
+
+    @patch("benchmark.select.select", return_value=([1], [], []))
+    @patch("benchmark.subprocess.Popen")
+    @patch("benchmark.synchronized_senders")
+    @patch("benchmark.summarize")
+    def test_duplex_stops_both_receivers_before_waiting_for_either_export(self, summarize, sync, popen, _):
+        case = dict(duplex=True, prime=None, sender="a", receiver="b", tx="eth1", rx="eth2",
+                    tx_mac="m1", rx_mac="m2", tx_mbps=200000, rx_mbps=200000,
+                    seconds=300, workdir="bench")
+        peers = [MagicMock(), MagicMock()]
+
+        def finish(*, timeout):
+            for peer in peers:
+                peer.stdin.write.assert_called_once_with("\n")
+                peer.stdin.flush.assert_called_once_with()
+            self.assertEqual(timeout, 600)
+            return "{}", None
+
+        for peer in peers:
+            peer.__enter__.return_value = peer
+            peer.returncode = 0
+            peer.stdout.readline.return_value = "ready\n"
+            peer.communicate.side_effect = finish
+        popen.side_effect = peers
+        sync.return_value = ([dict(seconds=300, counters=dict(rx_packets_phy=1, rx_bytes_phy=64))] * 2, 300)
+        summarize.return_value = dict(qualified=True, reconciled=True, complete=True)
+        with patch("builtins.print"):
+            result = trial(case, self.args.out, live=True)
+        self.assertTrue(result["complete"])
+        for peer in peers:
+            peer.communicate.assert_called_once()
 
     @patch("benchmark.capture")
     @patch("benchmark.synchronized_senders")

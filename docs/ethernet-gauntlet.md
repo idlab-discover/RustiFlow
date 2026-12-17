@@ -351,7 +351,11 @@ signal. The controller measures the time from the first release through
 both completion acknowledgments, including SSH overhead. The aggregate
 uses the sum of physical RX wire bytes over this interval. Subtracting
 the interval from the sum of sender durations gives a conservative bound
-on overlap, without comparing host clocks.
+on overlap, without comparing host clocks. After collecting the port
+counters the controller signals both receivers to stop before waiting for
+either export to finish. It allows each receiver at least 150 seconds
+or twice the requested duration, whichever is longer, for finalization
+and reading the flow file back.
 
 Inspect `forward/` and `reverse/` under both baseline and capture. Both
 directions must qualify independently and overlap by at least 95% of the

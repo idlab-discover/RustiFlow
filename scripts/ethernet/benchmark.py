@@ -377,18 +377,26 @@ def csv_summary(path, flows, profile="udp", active_timeout=None):
 
 
 @contextmanager
-def capture(case):
+def capture(case, stop_together=None):
     worker = str(Path(case["workdir"]) / "benchmark.py")
     cmd = ssh(case["receiver"], "sudo", "-n", "python3", "-B", worker, "--receive", json.dumps(case))
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
         try:
             if not select.select([proc.stdout], [], [], 40)[0] or proc.stdout.readline() != "ready\n":
                 raise RuntimeError("receiver failed to start")
+            if stop_together is not None:
+                # Tell both receivers to stop before waiting for either CSV
+                # readback. A large export can take longer than the trial.
+                @stop_together.callback
+                def request_stop():
+                    proc.stdin.write("\n")
+                    proc.stdin.flush()
+
             metrics = {}
             yield metrics
         finally:
             try:
-                result, _ = proc.communicate(timeout=150)
+                result, _ = proc.communicate(timeout=max(150, 2 * case["seconds"]))
             except subprocess.TimeoutExpired:
                 proc.kill()
                 raise
@@ -492,8 +500,8 @@ def duplex_trial(case, out, live):
                    tx=case["rx"], rx=case["tx"], tx_mac=case["rx_mac"], rx_mac=case["tx_mac"],
                    tx_mbps=case["rx_mbps"], rx_mbps=case["tx_mbps"], prime=None)
     cases = [case, reverse]
-    with ExitStack() as stack:
-        captures = [stack.enter_context(capture(c)) if live else None for c in cases]
+    with ExitStack() as stack, ExitStack() as stops:
+        captures = [stack.enter_context(capture(c, stops)) if live else None for c in cases]
         transmitters, elapsed = synchronized_senders(cases)
         directions = [out / "forward", out / "reverse"]
         for i, path in enumerate(directions):
