@@ -1,5 +1,5 @@
 use crate::flows::row::Record;
-use std::{collections::BTreeMap, ops::Range};
+use std::{collections::VecDeque, ops::Range};
 
 use common::ip_protocol;
 
@@ -26,7 +26,63 @@ struct SequenceHistory {
     // The highest range is inline and serves as the unwrap reference.
     // An empty latest range means this direction has seen no sequence space.
     latest: Range<i64>,
-    earlier: BTreeMap<i64, i64>,
+    earlier: Option<Box<EarlierRanges>>,
+}
+
+// Keep the in-order flow small. Only gaps and late data need this
+// sorted history, which never holds more than 1023 disjoint ranges.
+#[derive(Clone, Default)]
+struct EarlierRanges {
+    ranges: VecDeque<Range<i64>>,
+}
+
+impl EarlierRanges {
+    fn append(&mut self, range: Range<i64>) {
+        if self.ranges.len() == MAX_SEQUENCE_RANGES - 1 {
+            self.ranges.pop_front();
+        }
+        self.ranges.push_back(range);
+    }
+
+    fn merge(&mut self, mut start: i64, mut end: i64, latest: &mut Range<i64>) -> bool {
+        let ranges = &mut self.ranges;
+        // Late packets often touch the latest few gaps. Limit the backward
+        // scan and use binary search for more distant sequence numbers.
+        let mut first = ranges.len();
+        let limit = first.saturating_sub(8);
+        while first > limit && ranges[first - 1].end >= start {
+            first -= 1;
+        }
+        if first == limit && first != 0 {
+            first = ranges.partition_point(|range| range.end < start);
+        }
+
+        // Adjoining ranges merge, but only shared bytes count as a repeat.
+        let mut overlaps = end > latest.start;
+        let mut last = first;
+        while last < ranges.len() && ranges[last].start <= end {
+            let range = &ranges[last];
+            overlaps |= range.start < end && range.end > start;
+            start = start.min(range.start);
+            end = end.max(range.end);
+            last += 1;
+        }
+        if end >= latest.start {
+            ranges.truncate(first);
+            *latest = start..latest.end.max(end);
+        } else if last != first {
+            ranges[first] = start..end;
+            ranges.drain(first + 1..last);
+        } else if ranges.len() < MAX_SEQUENCE_RANGES - 1 {
+            ranges.insert(first, start..end);
+        } else if first > 0 {
+            // Evict the lowest range first. At position zero the new
+            // range itself would be evicted, so leave a full deque alone.
+            ranges.pop_front();
+            ranges.insert(first - 1, start..end);
+        }
+        overlaps
+    }
 }
 
 impl SequenceHistory {
@@ -53,11 +109,11 @@ impl SequenceHistory {
         // Choose the nearest sequence epoch. As with TCP serial comparisons,
         // a jump of half the sequence space or more is ambiguous.
         let reference = self.latest.end;
-        let mut start = reference + i64::from(sequence.wrapping_sub(reference as u32) as i32);
-        let mut end = start + length;
+        let start = reference + i64::from(sequence.wrapping_sub(reference as u32) as i32);
+        let end = start + length;
         if start > self.latest.end {
             let previous = std::mem::replace(&mut self.latest, start..end);
-            self.insert_earlier(previous.start, previous.end);
+            self.earlier.get_or_insert_default().append(previous);
             return false;
         }
         if start >= self.latest.start {
@@ -65,36 +121,9 @@ impl SequenceHistory {
             return true;
         }
 
-        let overlaps = end > self.latest.start
-            || self
-                .earlier
-                .range(..end)
-                .next_back()
-                .is_some_and(|(_, &seen_end)| seen_end > start);
-        if let Some((&previous_start, &previous_end)) = self.earlier.range(..=start).next_back() {
-            if previous_end >= start {
-                self.earlier.remove(&previous_start);
-                start = previous_start;
-                end = end.max(previous_end);
-            }
-        }
-        while let Some((&next_start, &next_end)) = self.earlier.range(start..=end).next() {
-            self.earlier.remove(&next_start);
-            end = end.max(next_end);
-        }
-        if end >= self.latest.start {
-            self.latest = start..self.latest.end.max(end);
-        } else {
-            self.insert_earlier(start, end);
-        }
-        overlaps
-    }
-
-    fn insert_earlier(&mut self, start: i64, end: i64) {
-        self.earlier.insert(start, end);
-        if self.earlier.len() == MAX_SEQUENCE_RANGES {
-            self.earlier.pop_first();
-        }
+        self.earlier
+            .get_or_insert_default()
+            .merge(start, end, &mut self.latest)
     }
 }
 
@@ -167,6 +196,14 @@ impl FlowFeature for RetransmissionStats {
 mod tests {
     use super::{SequenceHistory, MAX_SEQUENCE_RANGES};
 
+    impl SequenceHistory {
+        fn earlier_len(&self) -> usize {
+            self.earlier
+                .as_ref()
+                .map_or(0, |history| history.ranges.len())
+        }
+    }
+
     #[test]
     fn range_tracking_matches_byte_coverage_across_wrap() {
         let mut history = SequenceHistory::default();
@@ -213,7 +250,7 @@ mod tests {
         ] {
             assert_eq!(history.observe(sequence, length), overlaps, "{sequence}");
         }
-        assert!(history.earlier.is_empty());
+        assert_eq!(history.earlier_len(), 0);
     }
 
     #[test]
@@ -221,14 +258,49 @@ mod tests {
         let mut history = SequenceHistory::default();
         for index in 0..40_000 {
             assert!(!history.observe(index * 200, 100));
-            assert!(history.earlier.len() < MAX_SEQUENCE_RANGES);
+            assert!(history.earlier_len() < MAX_SEQUENCE_RANGES);
         }
-        assert_eq!(history.earlier.len() + 1, MAX_SEQUENCE_RANGES);
+        assert_eq!(history.earlier_len() + 1, MAX_SEQUENCE_RANGES);
         assert!(!history.observe(0, 100));
         assert!(!history.observe(0, 100));
         assert!(!history.observe(39_998 * 200 + 100, 100));
-        assert_eq!(history.earlier.len() + 1, MAX_SEQUENCE_RANGES - 1);
+        assert_eq!(history.earlier_len() + 1, MAX_SEQUENCE_RANGES - 1);
         assert!(history.observe(39_998 * 200 + 50, 200));
-        assert_eq!(history.earlier.len() + 1, MAX_SEQUENCE_RANGES - 1);
+        assert_eq!(history.earlier_len() + 1, MAX_SEQUENCE_RANGES - 1);
+    }
+
+    #[test]
+    fn late_segments_match_retained_coverage_after_wrap_and_eviction() {
+        let mut history = SequenceHistory::default();
+        let mut expected = Vec::<std::ops::Range<i64>>::new();
+        let mut seed = 97_u32;
+        let base = i64::from(u32::MAX) - 41_000;
+        for i in 0..6_000_i64 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let back = if i < 3000 || i % 2 == 0 {
+                0
+            } else {
+                i64::from(seed % 45_000)
+            };
+            let start = base + 16 * i - back;
+            let length = 1 + (seed >> 16) % 12;
+            let end = start + i64::from(length);
+            let overlaps = expected.iter().any(|r| r.start < end && r.end > start);
+            assert_eq!(history.observe(start as u32, length), overlaps, "step {i}");
+
+            let first = expected.partition_point(|r| r.end < start);
+            let last = expected.partition_point(|r| r.start <= end);
+            let merged = expected
+                .drain(first..last)
+                .fold(start..end, |a, b| a.start.min(b.start)..a.end.max(b.end));
+            expected.insert(first, merged);
+            if expected.len() > MAX_SEQUENCE_RANGES {
+                expected.remove(0);
+            }
+            assert_eq!(history.earlier_len() + 1, expected.len());
+        }
+        let mut actual = Vec::from(history.earlier.unwrap().ranges);
+        actual.push(history.latest);
+        assert_eq!(actual, expected);
     }
 }
