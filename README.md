@@ -366,7 +366,7 @@ logs.
 ### Large offline captures
 
 On Linux x86-64 and AArch64, the optional `io-uring-prefetch` feature requests
-up to two 4 MiB ranges in advance for regular pcap and pcapng files of at least
+up to sixteen 512 KiB ranges in advance for regular pcap and pcapng files of at least
 256 MiB. The parser still reads the file in order and continues with ordinary
 reads if the hints fail.
 
@@ -374,9 +374,9 @@ reads if the hints fail.
 cargo build --locked --release -p rustiflow --features io-uring-prefetch
 ```
 
-Benchmark on your storage before enabling it. This helped cold reads on the
-test machine with Btrfs and slowed them on a second machine. The default
-build uses the operating system's normal read-ahead.
+Benchmark on your storage before enabling it. These hints helped cold reads
+on both test machines. Larger requests slowed one of them. The default build
+uses the operating system's normal read-ahead.
 
 ### Replay benchmark
 

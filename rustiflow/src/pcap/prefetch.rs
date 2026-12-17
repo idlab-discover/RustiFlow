@@ -8,8 +8,10 @@ use std::{
 
 use io_uring::{opcode, squeue, types, IoUring};
 
-const CHUNK: u64 = 4 << 20;
-const DEPTH: u32 = 2;
+// In the 8 MiB window, 512 KiB hints improved cold reads on both test
+// machines. Two 4 MiB requests slowed one of them.
+const CHUNK: u64 = 512 << 10;
+const DEPTH: u32 = 16;
 const MIN_FILE_BYTES: u64 = 256 << 20;
 
 pub(super) struct Reader {
