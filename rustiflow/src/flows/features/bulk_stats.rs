@@ -93,7 +93,7 @@ impl BulkStats {
     }
 
     /// Restore a single open forward bulk before its first boundary.
-    #[cfg(feature = "compact-flow")]
+    #[cfg(all(feature = "compact-flow", not(feature = "compact-biflow")))]
     pub(in crate::flows) fn start_forward(
         &mut self,
         start_time: i64,

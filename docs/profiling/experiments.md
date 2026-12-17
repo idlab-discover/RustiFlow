@@ -53,6 +53,29 @@ statistics for the rest of that flow.
 The smaller inline entry trades extra allocation on expanded flows
 for better locality on streams. Test the actual protocol and direction mix.
 
+### Two-way streams
+
+Build with `--features compact-biflow` to try an alternative for busy
+bidirectional UDP flows. This enables `compact-flow` and selects
+the two-way layout in its place. Only the RustiFlow exporter uses that
+layout. Compare each build with the same input and thread placement.
+
+The flow keeps relative timestamps in microseconds, directional counts
+and both packet and payload distributions inline. It updates the same
+floating-point moments in the same order as the regular implementation.
+
+A timestamp regression, a gap beyond the subflow limit, a change in
+header layout or a change in the frame-to-payload length difference
+switches to the general record. So does exceeding 4,294,967,295 packets
+or 4,294,967,295 µs of elapsed time. The switch restores prior
+measurements before applying
+the triggering packet once. Snapshots and closed flows use the ordinary
+full or contamination-free schema.
+
+The two-way entry takes more space than the one-way UDP entry. Measure
+both layouts for predominantly one-way traffic. Other protocols still
+use the general record.
+
 ## Results
 
 1. **AVX2 flow keys.** Basic replay gains depended on long bursts. Full-feature

@@ -51,6 +51,18 @@ impl Moments {
         let delta2 = value - self.mean;
         self.m2 += delta * delta2;
     }
+
+    #[cfg(feature = "compact-biflow")]
+    pub(super) fn summary<T>(self, count: u32, total: f64, min: T, max: T) -> FeatureStats<T> {
+        debug_assert_ne!(count, 0);
+        FeatureStats {
+            count: i64::from(count),
+            total,
+            min,
+            max,
+            moments: self,
+        }
+    }
 }
 
 /// Store extrema at the precision of the input. Accumulation and export always

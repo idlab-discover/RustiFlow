@@ -1,7 +1,9 @@
 pub mod active_idle_stats;
 pub(crate) mod application;
+#[cfg(feature = "compact-biflow")]
+pub(in crate::flows) mod biflow;
 pub mod bulk_stats;
-#[cfg(feature = "compact-flow")]
+#[cfg(all(feature = "compact-flow", not(feature = "compact-biflow")))]
 pub(crate) mod compact_lengths;
 pub(crate) mod connection_history;
 mod directional_stats;

@@ -1,4 +1,8 @@
-#[cfg(feature = "compact-flow")]
+#[cfg(feature = "compact-biflow")]
+pub(crate) mod biflow;
+#[cfg(feature = "compact-biflow")]
+pub(crate) use biflow as compact;
+#[cfg(all(feature = "compact-flow", not(feature = "compact-biflow")))]
 pub(crate) mod compact;
 
 use crate::flows::row::Record;
