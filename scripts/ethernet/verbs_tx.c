@@ -1,14 +1,10 @@
-// Tier 2 fixed-frame IPv4 source for an isolated test cable.
-// One independent random flow selection per packet, batched doorbells.
+// Tier 2 Ethernet source for an isolated test cable.
+// Randomized flows with batched doorbells. Stream TX assigns each flow to one worker.
 #define _GNU_SOURCE
-#include <arpa/inet.h>
+#include "stream_packet.h"
 #include <errno.h>
 #include <inttypes.h>
 #include <infiniband/verbs.h>
-#include <net/ethernet.h>
-#include <netinet/ip.h>
-#include <netinet/tcp.h>
-#include <netinet/udp.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdint.h>
@@ -17,7 +13,7 @@
 #include <string.h>
 #include <time.h>
 
-enum { BATCH = 32, DEPTH = 1024, MAX_WORKERS = 32, PORTS = 55535 };
+enum { BATCH = 32, DEPTH = 1024, MAX_WORKERS = 32 };
 struct worker {
     struct ibv_cq *cq;
     struct ibv_qp *qp;
@@ -30,7 +26,10 @@ struct worker {
 static struct worker workers[MAX_WORKERS];
 static struct ibv_mr *mr;
 static unsigned size, stride, flows, templates, nworkers, seconds;
-static enum { UDP, TCP_PAIRS, MIXED_PAIRS } profile;
+static enum packet_profile profile;
+static struct ether_header eth;
+static uint64_t *payloads;
+static unsigned mix[100];
 static uint64_t pps, start;
 static pthread_barrier_t ready;
 
@@ -55,46 +54,34 @@ static unsigned number(const char *text, unsigned min, unsigned max) {
     return val;
 }
 
-static uint16_t checksum(const void *data, size_t length, uint32_t sum) {
-    const uint8_t *bytes = data;
-    for (size_t i = 0; i < length; i += 2)
-        sum += (bytes[i] << 8) | bytes[i + 1];
-    while (sum >> 16)
-        sum = (sum & 0xffff) + (sum >> 16);
-    return htons(~sum);
+// Parse the controller's Ethernet lengths including FCS and packet shares.
+static void parse_mix(char *text) {
+    unsigned used = 0;
+    for (char *item = strtok(text, ","); item; item = strtok(NULL, ",")) {
+        char *weight = strchr(item, 'x');
+        if (!weight || used >= 100) {
+            fprintf(stderr, "expected frame_bytes x packet_percent\n");
+            exit(1);
+        }
+        *weight++ = 0;
+        // The largest header is Ethernet + IPv6 + TCP. Include one data byte.
+        unsigned len = number(item, 79, 9018) - 4;
+        unsigned n = number(weight, 1, 100 - used);
+        if (len > size) size = len;
+        while (n--) mix[used++] = len;
+    }
+    if (used != 100) {
+        fprintf(stderr, "frame percentages must sum to 100\n");
+        exit(1);
+    }
 }
 
-static void template(uint8_t *frame, const struct ether_header *eth, unsigned index) {
-    unsigned id = index % flows;
-    int reverse = index >= flows;
-    int tcp = profile == TCP_PAIRS || (profile == MIXED_PAIRS && (id & 1));
-    uint32_t a = 0xc6120001 + id / PORTS, b = 0xc6130001;
-    uint16_t port = 10000 + id % PORTS;
-    uint16_t src = htons(reverse ? port : 9), dst = htons(reverse ? 9 : port);
-    struct iphdr ip = {.version = 4,
-                       .ihl = 5,
-                       .tot_len = htons(size - sizeof(*eth)),
-                       .ttl = 64,
-                       .protocol = tcp ? IPPROTO_TCP : IPPROTO_UDP,
-                       .saddr = htonl(reverse ? b : a),
-                       .daddr = htonl(reverse ? a : b)};
-    ip.check = checksum(&ip, sizeof(ip), 0);
-    memcpy(frame, eth, sizeof(*eth));
-    memcpy(frame + sizeof(*eth), &ip, sizeof(ip));
-    uint8_t *body = frame + sizeof(*eth) + sizeof(ip);
-    unsigned length = size - sizeof(*eth) - sizeof(ip);
-    if (tcp) {
-        // Repeat one data segment per direction. The all-zero payload
-        // contributes zero to the checksum even with an odd byte count.
-        struct tcphdr segment = {.source = src, .dest = dst, .seq = htonl(1), .ack_seq = htonl(1),
-                                 .doff = 5, .ack = 1, .window = htons(8192)};
-        uint32_t pseudo = (a >> 16) + (a & 0xffff) + (b >> 16) + (b & 0xffff) + IPPROTO_TCP + length;
-        segment.check = checksum(&segment, sizeof(segment), pseudo);
-        memcpy(body, &segment, sizeof(segment));
-    } else {
-        struct udphdr udp = {.source = src, .dest = dst, .len = htons(length)};
-        memcpy(body, &udp, sizeof(udp));
-    }
+static inline uint32_t random_value(uint32_t *state) {
+    uint32_t x = *state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return *state = x;
 }
 
 static void setup(struct worker *w, struct ibv_pd *pd) {
@@ -156,6 +143,9 @@ static void *send_loop(void *arg) {
     // The last signaled WR in each ordered batch retires the preceding ones.
     unsigned outstanding = 0;
     uint32_t x = w->rng;
+    unsigned worker = w - workers;
+    unsigned first = flows * worker / nworkers;
+    unsigned owned = flows * (worker + 1) / nworkers - first;
     for (;;) {
         uint64_t target = start + ((__uint128_t)w->sent * nworkers * 1000000000) / pps;
         while (outstanding >= DEPTH)
@@ -165,13 +155,28 @@ static void *send_loop(void *arg) {
         }
         if (t >= end) break;
         for (unsigned i = 0; i < BATCH; i++) {
-            // Xorshift32 with a distinct non-zero seed on each CPU.
-            x ^= x << 13;
-            x ^= x >> 17;
-            x ^= x << 5;
-            unsigned id = ((uint64_t)x * templates) >> 32;
-            w->counts[id]++;
-            scatter[i].addr = (uintptr_t)mr->addr + (size_t)stride * id;
+            uint64_t choice = random_value(&x);
+            if (profile == MIXED_STREAMS) {
+                unsigned pick = (choice * (2 * owned)) >> 32;
+                unsigned id = first + pick / 2, reverse = pick & 1;
+                unsigned index = id + reverse * flows;
+                unsigned peer = id + (1 - reverse) * flows;
+                unsigned bytes = mix[((uint64_t)random_value(&x) * 100) >> 32];
+                // At most DEPTH sends can be outstanding, retired in BATCH
+                // order. A slot is never rewritten before its completion.
+                unsigned slot = worker * DEPTH + (w->sent + i) % DEPTH;
+                uint8_t *frame = (uint8_t *)mr->addr + (size_t)stride * slot;
+                unsigned data = build_frame(frame, eth, bytes, profile, id, reverse,
+                                            payloads[index], payloads[peer]);
+                payloads[index] += data;
+                w->counts[index]++;
+                scatter[i].length = bytes;
+                scatter[i].addr = (uintptr_t)frame;
+            } else {
+                unsigned id = (choice * templates) >> 32;
+                w->counts[id]++;
+                scatter[i].addr = (uintptr_t)mr->addr + (size_t)stride * id;
+            }
         }
         if (ibv_post_send(w->qp, wr, &bad)) die("post send");
         w->sent += BATCH;
@@ -194,22 +199,26 @@ static void mac(const char *text, uint8_t *dest) {
 
 int main(int argc, char **argv) {
     if (argc < 9 || argc > 9 + MAX_WORKERS) {
-        fprintf(stderr, "verbs_tx DEVICE SRC_MAC DST_MAC FRAME_BYTES FLOWS PPS SECONDS [tcp-pairs|mixed-pairs] CPU...\n");
+        fprintf(stderr, "verbs_tx DEVICE SRC_MAC DST_MAC FRAME_BYTES FLOWS PPS SECONDS [tcp-pairs|mixed-pairs|mixed-streams] CPU...\n");
         return 2;
     }
-    struct ether_header eth = {.ether_type = htons(ETHERTYPE_IP)};
     mac(argv[2], eth.ether_shost);
     mac(argv[3], eth.ether_dhost);
-    size = number(argv[4], 64, 9018) - 4;
-    stride = (size + 63) & ~63u;
     flows = number(argv[5], 1, 300000);
     pps = number(argv[6], 1, 1200000000);
     seconds = number(argv[7], 1, 300);
     if (!strcmp(argv[8], "tcp-pairs")) profile = TCP_PAIRS;
     if (!strcmp(argv[8], "mixed-pairs")) profile = MIXED_PAIRS;
+    if (!strcmp(argv[8], "mixed-streams")) profile = MIXED_STREAMS;
+    if (profile == MIXED_STREAMS)
+        parse_mix(argv[4]);
+    else
+        size = number(argv[4], 64, 9018) - 4;
+    stride = (size + 63) & ~63u;
     unsigned first_cpu = profile == UDP ? 8 : 9;
     nworkers = argc - first_cpu;
-    if (!nworkers || nworkers > MAX_WORKERS) return 2;
+    if (!nworkers || nworkers > MAX_WORKERS || (profile == MIXED_STREAMS && nworkers > flows))
+        return 2;
     templates = flows * (profile == UDP ? 1 : 2);
     struct ibv_device **devices = ibv_get_device_list(NULL);
     if (!devices) die("device list");
@@ -224,11 +233,17 @@ int main(int argc, char **argv) {
     ibv_free_device_list(devices);
     struct ibv_pd *pd = ibv_alloc_pd(ctx);
     if (!pd) die("pd");
-    size_t bytes = (size_t)templates * stride;
+    size_t slots = profile == MIXED_STREAMS ? nworkers * DEPTH : templates;
+    size_t bytes = slots * stride;
     uint8_t *buffer = calloc(1, bytes);
     if (!buffer) die("packets");
-    for (unsigned i = 0; i < templates; i++)
-        template(buffer + i * (size_t)stride, &eth, i);
+    if (profile == MIXED_STREAMS) {
+        payloads = calloc(templates, sizeof(uint64_t));
+        if (!payloads) die("payload counters");
+    } else {
+        for (unsigned i = 0; i < templates; i++)
+            build_frame(buffer + i * (size_t)stride, eth, size, profile, i % flows, i >= flows, 0, 0);
+    }
     mr = ibv_reg_mr(pd, buffer, bytes, 0);
     if (!mr) die("register packets");
     int err = pthread_barrier_init(&ready, NULL, nworkers + 1);
@@ -276,6 +291,12 @@ int main(int argc, char **argv) {
            sent, (finish - start) * 1e-9, BATCH);
     for (unsigned j = 0; j < templates; j++)
         printf("%s%" PRIu64, j ? "," : "", workers[0].counts[j]);
+    if (payloads) {
+        printf("],\"payload_bytes\":[");
+        for (unsigned i = 0; i < templates; i++)
+            printf("%s%" PRIu64, i ? "," : "", payloads[i]);
+        free(payloads);
+    }
     puts("]}");
     for (unsigned i = 0; i < nworkers; i++)
         free(workers[i].counts);

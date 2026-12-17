@@ -457,6 +457,9 @@ The [optional verbs sender](docs/ethernet-gauntlet.md#optional-randomized-fixed-
 uses `--verbs-flows N` to randomize fixed-size traffic and check finalized
 packet totals for each tuple. Use `--verbs-profile tcp-pairs` or
 `mixed-pairs` to check two-way IP conversations on one ingress port.
+For variable sizes and advancing TCP sequences, use `--verbs-profile
+mixed-streams --size caida-b`. It checks per-direction packet and payload
+totals for both IPv4 and IPv6.
 Add `--duplex` with explicit sender CPUs to
 measure simultaneous traffic on both hosts. Report each direction and the
 shared-interval aggregate separately.

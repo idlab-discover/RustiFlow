@@ -118,9 +118,11 @@ def send_verbs(case):
     if port.read_text().strip() != case["tx"]:
         raise ValueError("unexpected verbs port")
     exe = Path(__file__).resolve().with_name("verbs_tx")
-    frame = SIZES[case["size"]][0][0]
+    sizes = SIZES[case["size"]]
     profile = case.get("verbs_profile", "udp")
-    cmd = [str(exe), device.name, case["tx_mac"], case["rx_mac"], str(frame),
+    frame = (",".join(f"{size}x{percent}" for size, percent in sizes)
+             if profile == "mixed-streams" else str(sizes[0][0]))
+    cmd = [str(exe), device.name, case["tx_mac"], case["rx_mac"], frame,
            str(case["verbs_flows"]), str(target_pps(case["rate"], case["size"])),
            str(case["seconds"])]
     if profile != "udp":
@@ -155,6 +157,12 @@ def send_verbs(case):
     if len(counts) != directions * case["verbs_flows"] or sum(counts) != result["sent"]:
         raise ValueError("inconsistent verbs packet totals")
     result["counts_sha256"] = tuple_digest(counts)
+    if profile == "mixed-streams":
+        payloads = result.pop("payload_bytes")
+        if len(payloads) != len(counts) or any(b < n for b, n in zip(payloads, counts)):
+            raise ValueError("inconsistent stream payload totals")
+        result["payload_bytes"] = sum(payloads)
+        result["payload_sha256"] = tuple_digest(payloads)
     result["generator_sha256"] = hashlib.sha256(exe.read_bytes()).hexdigest()
     return result
 

@@ -54,6 +54,8 @@ def prepare(args):
     if args.cpus is None:
         case["cpus"] = json.loads(query(args.sender, "python3", "-B", case["worker"],
                                         "--cpus", args.tx))
+        if args.verbs_profile == "mixed-streams":
+            case["cpus"] = case["cpus"][:args.verbs_flows]
     return case
 
 
@@ -136,7 +138,11 @@ def csv_summary(path, flows, profile="udp", active_timeout=None):
     test_rows = active_rows = active_packets = 0
     paired = profile != "udp"
     counts = [0] * ((flows or 0) * (2 if paired else 1))
-    tcp_packets = retransmissions = invalid_rows = 0
+    streams = profile == "mixed-streams"
+    payloads = [0] * len(counts) if streams else []
+    peers = {"198.19.0.1", "2001:db8:19::1"} if streams else {"198.19.0.1"}
+    first_v6 = int(ipaddress.IPv6Address("2001:db8:18::1"))
+    tcp_packets = retransmissions = invalid_rows = ipv6_packets = 0
     with path.open() as stream:
         rows = csv.reader(stream)
         header = next(rows)
@@ -149,21 +155,31 @@ def csv_summary(path, flows, profile="udp", active_timeout=None):
             fwd, bwd, ack, retx = [header.index(k) for k in (
                 "fwd_packet_count", "bwd_packet_count", "total_ack_flag_count",
                 "flow_retransmission_count")]
+        if streams:
+            fwd_bytes, bwd_bytes, data, headers, lengths = [header.index(k) for k in (
+                "fwd_payload_len_total", "bwd_payload_len_total", "payload_len_total",
+                "header_len_total", "packet_len_total")]
         for row in rows:
             packets = int(row[count])
             total += packets
             # RustiFlow takes the orientation of the first data packet.
-            reverse = paired and row[src] == "198.19.0.1"
+            reverse = paired and row[src] in peers
             a, b, p, q = (dst, src, dport, sport) if reverse else (src, dst, sport, dport)
-            if (row[b], row[p]) != ("198.19.0.1", "9"):
+            if row[b] not in peers or row[p] != "9":
                 continue
             if not paired and row[proto] != "17":
                 continue
             if counts:
-                address = int(ipaddress.IPv4Address(row[a])) - 0xc6120001
                 port = int(row[q]) - 10000
-                index = address * 55535 + port
-                if not 0 <= port < 55535 or not 0 <= index < flows:
+                v6 = row[b] == "2001:db8:19::1"
+                if v6:
+                    index = int(ipaddress.IPv6Address(row[a])) - first_v6
+                    ipv6_packets += packets
+                else:
+                    address = int(ipaddress.IPv4Address(row[a])) - 0xc6120001
+                    index = address * 55535 + port
+                if (not 0 <= index < flows or port != index % 55535
+                        or (streams and v6 != bool(index & 2))):
                     raise ValueError("unexpected test tuple")
                 if paired:
                     tcp = profile == "tcp-pairs" or index % 2 == 1
@@ -172,9 +188,24 @@ def csv_summary(path, flows, profile="udp", active_timeout=None):
                         forward, backward = backward, forward
                     counts[index] += forward
                     counts[flows + index] += backward
-                    # Each direction repeats one data-bearing TCP segment.
-                    repeats = packets - bool(forward) - bool(backward)
-                    if (row[proto] != ("6" if tcp else "17") or forward + backward != packets
+                    # Paired templates repeat one TCP segment. Streams
+                    # advance the sequence space on every data packet.
+                    repeats = 0 if streams else packets - bool(forward) - bool(backward)
+                    bad_lengths = False
+                    if streams:
+                        fb, bb = float(row[fwd_bytes]), float(row[bwd_bytes])
+                        if not fb.is_integer() or not bb.is_integer():
+                            raise ValueError("non-integer payload total")
+                        fb, bb = int(fb), int(bb)
+                        if reverse:
+                            fb, bb = bb, fb
+                        payloads[index] += fb
+                        payloads[flows + index] += bb
+                        transport = packets * (20 if tcp else 8)
+                        expected = fb + bb + transport + packets * (40 if v6 else 20)
+                        bad_lengths = (fb < forward or bb < backward or float(row[data]) != fb + bb
+                                       or float(row[headers]) != transport or float(row[lengths]) != expected)
+                    if (bad_lengths or row[proto] != ("6" if tcp else "17") or forward + backward != packets
                             or int(row[ack]) != (packets if tcp else 0)
                             or int(row[retx]) != (repeats if tcp else 0)):
                         invalid_rows += 1
@@ -195,6 +226,9 @@ def csv_summary(path, flows, profile="udp", active_timeout=None):
         summary.update(test_rows=test_rows, active_rows=active_rows, active_packets=active_packets)
     if counts:
         summary["counts_sha256"] = tuple_digest(counts)
+        if streams:
+            summary.update(payload_bytes=sum(payloads), payload_sha256=tuple_digest(payloads),
+                           ipv6_packets=ipv6_packets)
         if paired:
             active = sum(bool(counts[i] or counts[flows + i]) for i in range(flows))
             summary.update(active_tuples=active, tcp_packets=tcp_packets,
@@ -266,6 +300,9 @@ def summarize(case, out, tx, rx, metrics):
                                metrics["exported"] == tx["sent"])
         if case.get("verbs_flows"):
             summary["per_flow_match"] = metrics["counts_sha256"] == tx["counts_sha256"]
+            if case.get("verbs_profile") == "mixed-streams":
+                summary["payload_match"] = metrics["payload_sha256"] == tx["payload_sha256"]
+                summary["per_flow_match"] &= summary["payload_match"]
             summary["complete"] &= summary["per_flow_match"] and not metrics.get("invalid_rows")
     write_json(out / "summary.json", summary)
     print(out, json.dumps(summary), flush=True)
@@ -371,7 +408,7 @@ def parse_args(argv):
     parser.add_argument("--binary", default="rustiflow", help="executable in the receiver workdir")
     parser.add_argument("--duplex", action="store_true", help="send concurrently in both directions")
     parser.add_argument("--verbs-flows", type=int, help="use verbs TX with N randomized tuples")
-    parser.add_argument("--verbs-profile", choices=("udp", "tcp-pairs", "mixed-pairs"),
+    parser.add_argument("--verbs-profile", choices=("udp", "tcp-pairs", "mixed-pairs", "mixed-streams"),
                         default="udp", help="generate one-way UDP or both IP directions of each tuple")
     parser.add_argument("--verbs-queues", type=int, choices=(1, 2, 4, 8, 16, 32),
                         help="divert unicast IP traffic to hardware queues on an isolated receiver")
@@ -392,10 +429,15 @@ def parse_args(argv):
         parser.error("--duplex requires --verbs-flows and explicit --cpus on both machines")
     if args.verbs_profile != "udp" and not args.verbs_flows:
         parser.error("paired profiles require --verbs-flows")
-    if args.verbs_flows is not None and (not 1 <= args.verbs_flows <= 300000 or
-                                        (args.cpus and len(args.cpus) > 32) or
-                                        args.burst != 1 or len(SIZES[args.size]) != 1):
-        parser.error("verbs TX requires at most 32 CPUs, 1–300000 tuples, fixed frames and --burst 1")
+    if args.verbs_flows is not None:
+        if (not 1 <= args.verbs_flows <= 300000 or (args.cpus and len(args.cpus) > 32)
+                or args.burst != 1):
+            parser.error("verbs TX requires at most 32 CPUs, 1–300000 tuples and --burst 1")
+        if args.verbs_profile == "mixed-streams":
+            if min(n for n, _ in SIZES[args.size]) < 79 or (args.cpus and len(args.cpus) > args.verbs_flows):
+                parser.error("mixed-streams needs frames of at least 79 bytes and one or more flows per CPU")
+        elif len(SIZES[args.size]) != 1:
+            parser.error("variable frame sizes with verbs TX require --verbs-profile mixed-streams")
     if args.reserve_per_queue is not None and (args.reserve_per_queue < 0 or not args.verbs_queues):
         parser.error("--reserve-per-queue requires --verbs-queues and nonnegative capacity")
     if args.csv_queue_capacity is not None and args.csv_queue_capacity < 1:

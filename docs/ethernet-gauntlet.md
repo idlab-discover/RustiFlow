@@ -138,7 +138,8 @@ depend on actual transmission timing and are excluded from this comparison.
 If single-packet pktgen cannot sustain the target, run the supplied
 libibverbs helper on an isolated mlx5 port. It needs the same development
 headers as the direct receiver. Build on the sender in the benchmark
-directory after copying `scripts/ethernet/verbs_tx.c` there.
+directory after copying `scripts/ethernet/verbs_tx.c` and
+`scripts/ethernet/stream_packet.h` there.
 
 ```bash
 cc -O3 -march=native -Wall -Wextra -Werror -pthread verbs_tx.c -libverbs -o verbs_tx
@@ -181,6 +182,41 @@ must have one ACK per packet and one retransmission for every segment
 after the first in each observed direction. UDP rows must have zero of
 both. Review `tcp_packets`, `retransmissions` and `invalid_rows`. Any
 invalid row disqualifies a complete capture.
+
+### Variable lengths and advancing TCP sequences
+
+Use the following options with the same sender and controller to exercise
+both IP versions, two transport protocols and changing sizes in one run.
+
+```bash
+--verbs-flows 55535 --verbs-profile mixed-streams --size caida-b \
+  --cpus "$(seq -s, 0 15)" --verbs-queues 16 --rate 200 --seconds 60 \
+  --latency --wire-samples
+```
+
+In `mixed-streams`, groups of four consecutive tuples use IPv4 UDP, IPv4
+TCP, IPv6 UDP and IPv6 TCP. IPv6 uses a distinct address pair per tuple,
+with sources starting at `2001:db8:18::1` plus the zero-based tuple index,
+and peer `2001:db8:19::1`. Both versions use the same test port convention.
+Each worker owns a disjoint, nearly equal share of the tuples. Within
+that share it chooses a tuple and direction at random, then draws a
+frame size from the selected profile. Fixed sizes also work. The minimum
+frame is 79 B to fit IPv6, TCP and one payload byte. Use at least one
+tuple per TX worker.
+
+The sender updates transport checksums and generates contiguous TCP
+sequence numbers and acknowledgments from cumulative payload bytes in
+each direction. These are synthetic data streams with zero-filled
+payloads, without connection setup, congestion control or application
+logic. Both IP directions travel to a single receiver MAC. The CAIDA
+profiles supply only a length distribution.
+
+The controller compares ordered digests of packet counts and payload
+bytes per tuple and direction. It checks lengths, ACK counts and the
+absence of TCP retransmissions. Inspect `ipv6_packets`, `tcp_packets`,
+`payload_bytes`, `payload_match`, `per_flow_match` and `invalid_rows`.
+The tests in `scripts/ethernet/test_streams.py` decode generated headers
+and check their checksums without a verbs device.
 
 ### Simultaneous traffic in both directions
 
