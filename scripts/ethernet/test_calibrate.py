@@ -105,6 +105,17 @@ class CalibrationTest(unittest.TestCase):
                          rx_1024_to_1518_bytes_phy=40)
         self.assertTrue(check_histogram("caida-b", histogram))
 
+    def test_variable_packet_rate_probe_matches_fixed_mean_across_five_buckets(self):
+        histogram = dict(rx_packets_phy=100, rx_65_to_127_bytes_phy=50,
+                         rx_128_to_255_bytes_phy=20, rx_256_to_511_bytes_phy=10,
+                         rx_512_to_1023_bytes_phy=10, rx_1024_to_1518_bytes_phy=10)
+        self.assertEqual(target_pps(200, "mix-364"), target_pps(200, "364"))
+        self.assertTrue(check_histogram("mix-364", histogram))
+        self.assertFalse(check_histogram("364", histogram))
+        fixed = {name: 0 for name in histogram}
+        fixed.update(rx_packets_phy=100, rx_256_to_511_bytes_phy=100)
+        self.assertFalse(check_histogram("mix-364", fixed))
+
     def test_packet_rate_and_jumbo_profiles(self):
         from gauntlet import target_pps
         self.assertEqual(target_pps(200, "364"), 65_104_167)

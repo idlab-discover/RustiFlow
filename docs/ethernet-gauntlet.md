@@ -51,6 +51,7 @@ The sender selects up to 32 CPUs from its affinity set, one per available TX que
 | mtu | 1518 × 100% |
 | 512 | 512 × 100% |
 | 364 | 364 × 100% |
+| mix-364 | 100 × 50%, 250 × 20%, 500 × 10%, 622 × 10%, 1518 × 10% |
 | 256 | 256 × 100% |
 | min | 64 × 100% |
 
@@ -63,6 +64,12 @@ shorter. Deploy the same versions of `gauntlet.py`, `calibrate.py` and
 `benchmark.py` on both hosts before using custom sizes.
 
 At 200 Gb/s, `--size 364` targets 65.104 Mpps. This slightly exceeds the 65.020 Mpps needed at 800 Gb/s with 1518-byte frames. It exercises the packet rate only. The physical, PCIe and memory byte rates still reflect a 200 Gb/s link. Record burst size alongside packet rate.
+
+Repeat with `--size mix-364` to exercise five distinct physical RX size
+buckets at the same mean data-frame length. This synthetic mix makes
+length statistics vary within a flow. With `mixed-sessions`, short TCP
+control frames replace some data frames and raise the actual packet rate.
+The benchmark adjusts its expected mean and histogram using their counts.
 
 [CAIDA-derived mixes](backbone-packet-size-research.md) approximate frame sizes only. Tier 2 generates IPv4 UDP from 198.18.0.1 port 9 to 198.19.0.1 with randomized destination ports in the 10000–65535 range. Each frame occupies 20 additional byte-times for preamble and gap. Keep the same traffic settings, direction, offloads and capture configuration across builds.
 

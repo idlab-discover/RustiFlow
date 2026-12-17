@@ -458,7 +458,8 @@ negotiated link determines the available range up to 800 Gb/s. Add
 `--latency` to the Tier 2 runner to measure sampled feature-update age
 and count updates during shutdown. Tier 2 accepts named size profiles and
 exact Ethernet lengths from 64 to 9018 bytes including FCS. For example,
-`--size 230 --rate 200` targets 100 Mpps. Use
+`--size 230 --rate 200` targets 100 Mpps. Compare `--size 364` and
+`--size mix-364` for constant and varying lengths at the same mean. Use
 `--verbs-queues 16` only with the dedicated direct receiver described above.
 On that receiver, `--age-bound` enables sampling and conservative bounds
 for every packet processed during the trial. Use `--verbs-striding 1048576x64`
