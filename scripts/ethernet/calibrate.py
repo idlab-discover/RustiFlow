@@ -96,7 +96,26 @@ def send_verbs(case):
            str(case["seconds"]), *map(str, case["cpus"])]
     stats = ["ethtool", "-S", case["tx"]]
     before = counters(subprocess.check_output(stats, text=True))
-    result = json.loads(subprocess.check_output(cmd, timeout=case["seconds"] + 20))
+    timeout = case["seconds"] + 20
+    if case.get("duplex"):
+        # The child inherits the SSH input stream. Only the controller can
+        # release its barrier after both machines report readiness.
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True,
+                              env={**os.environ, "RUSTIFLOW_TX_SYNC": "1"}) as proc:
+            if proc.stdout.readline() != "ready\n":
+                raise RuntimeError("sender failed to become ready")
+            print("ready", flush=True)
+            try:
+                output, _ = proc.communicate(timeout=timeout + 40)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                raise
+            if proc.returncode:
+                raise RuntimeError("duplex sender failed")
+            print("done", flush=True)
+            result = json.loads(output)
+    else:
+        result = json.loads(subprocess.check_output(cmd, timeout=timeout))
     time.sleep(.5)
     result["counters"] = delta(before, counters(subprocess.check_output(stats, text=True)))
     counts = result.pop("counts")

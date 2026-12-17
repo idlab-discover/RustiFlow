@@ -114,3 +114,28 @@ for these runs. This detects compensating losses across tuples, but cannot
 detect an omission and a duplicate within the same tuple. Sender duration
 starts at a common monotonic deadline and includes draining all outstanding
 send completions. A completion error aborts the trial.
+
+### Simultaneous traffic in both directions
+
+Install the same receiver, sender and scripts in the workdir on **both**
+machines. Keep both data ports isolated. On hosts with 16 physical cores
+numbered 0–15, try these additional options for 200 Gb/s per direction.
+
+```bash
+--duplex --rate 200 --seconds 60 --size mtu --verbs-flows 55535 \
+  --verbs-queues 8 --cpus "$(seq -s, 8 15)" --latency
+```
+
+The first eight allowed CPUs poll RX. The explicit CPU list runs TX on
+each host. Both generators finish initialization before a shared start
+signal. The controller measures the time from the first release through
+both completion acknowledgments, including SSH overhead. The aggregate
+uses the sum of physical RX wire bytes over this interval. Subtracting
+the interval from the sum of sender durations gives a conservative bound
+on overlap, without comparing host clocks.
+
+Inspect `forward/` and `reverse/` under both baseline and capture. Both
+directions must qualify independently and overlap by at least 95% of the
+requested duration. Both must pass the delivery and per-tuple checks for
+the aggregate to be complete. A simultaneous 200 Gb/s in each direction
+exercises **two receivers**, each at 200 Gb/s.

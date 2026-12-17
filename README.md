@@ -447,4 +447,6 @@ high packet rate profiles and a jumbo profile for links with MTU 9000. Use
 
 The [optional verbs sender](docs/ethernet-gauntlet.md#optional-randomized-fixed-frame-sender)
 uses `--verbs-flows N` to randomize fixed-size traffic and check finalized
-packet totals for each tuple.
+packet totals for each tuple. Add `--duplex` with explicit sender CPUs to
+measure simultaneous traffic on both hosts. Report each direction and the
+shared-interval aggregate separately.

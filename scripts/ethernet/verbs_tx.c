@@ -222,6 +222,12 @@ int main(int argc, char **argv) {
         }
     }
     pthread_barrier_wait(&ready);
+    // Both peers must finish registering buffers before a duplex run.
+    if (getenv("RUSTIFLOW_TX_SYNC")) {
+        puts("ready");
+        fflush(stdout);
+        if (getchar() != '\n') return 1;
+    }
     start = now() + 10000000;
     pthread_barrier_wait(&ready);
     uint64_t finish = 0, sent = 0;

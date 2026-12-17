@@ -1,11 +1,13 @@
 """Offline checks for Tier 2 selection and measurement sequencing."""
 from pathlib import Path
 from contextlib import nullcontext
+import json
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from benchmark import campaign, latency_summary, parse_args, prepare, trial
+from benchmark import campaign, latency_summary, parse_args, prepare, synchronized_senders, trial
 
 
 class BenchmarkTest(unittest.TestCase):
@@ -146,3 +148,43 @@ class BenchmarkTest(unittest.TestCase):
             result = trial(case, self.args.out, live=True)
         self.assertEqual((result["coverage"], result["reconciled"], result["per_flow_match"],
                           result["complete"]), (1, True, False, False))
+
+    @patch("benchmark.ssh")
+    def test_duplex_barrier_keeps_result_after_done(self, ssh):
+        helper = ('import sys; print("ready", flush=True); input(); '
+                  'print("done"); print(sys.argv[1])')
+        ssh.side_effect = [[sys.executable, "-c", helper, json.dumps(dict(sent=n))]
+                           for n in (100, 101)]
+        results, elapsed = synchronized_senders([dict(sender=h, worker="w", seconds=1)
+                                                 for h in ("a", "b")])
+        self.assertEqual(results, [dict(sent=100), dict(sent=101)])
+        self.assertGreater(elapsed, 0)
+
+    @patch("benchmark.capture")
+    @patch("benchmark.synchronized_senders")
+    def test_duplex_uses_peer_receiver_and_one_interval(self, sync, capture):
+        case = dict(duplex=True, prime=None, sender="a", receiver="b", tx="eth1", rx="eth2",
+                    tx_mac="m1", rx_mac="m2", tx_mbps=200000, rx_mbps=200000,
+                    seconds=10, rate=1, size="min", verbs_flows=1)
+        a, b = 14810000, 14945000
+        tx = [dict(sent=n, counts_sha256=str(n), seconds=10, errors=0,
+                   counters=dict(tx_packets_phy=n, rx_packets_phy=m, rx_bytes_phy=64 * m,
+                                 rx_64_bytes_phy=m, rx_packets=m, rx_out_of_buffer=0))
+              for n, m in [(a, b), (b, a)]]
+        for elapsed, miss, qualified, complete in [(10.1, 0, True, True),
+                                                    (11, 0, False, False),
+                                                    (10.2, 1, True, False)]:
+            sync.return_value = (tx, elapsed)
+            capture.side_effect = [nullcontext(dict(exported=n, csv_packets=n, processed_packets=n,
+                                                     received_frames=n, port_buffer_misses=loss,
+                                                     counts_sha256=str(n)))
+                                   for n, loss in [(a, 0), (b, miss)]]
+            with patch("builtins.print"):
+                result = trial(case, self.args.out.with_name(str(elapsed)), live=True)
+            reverse = sync.call_args.args[0][1]
+            self.assertEqual([reverse[k] for k in ("sender", "receiver", "tx", "rx",
+                                                   "tx_mac", "rx_mac")],
+                             ["b", "a", "eth2", "eth1", "m2", "m1"])
+            self.assertEqual((result["qualified"], result["complete"]), (qualified, complete))
+            self.assertAlmostEqual(result["aggregate_gbps"], (a + b) * 84 * 8e-9 / elapsed)
+            self.assertAlmostEqual(result["overlap_lower_bound_s"], 20 - elapsed)

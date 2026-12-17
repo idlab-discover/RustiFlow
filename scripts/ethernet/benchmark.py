@@ -14,6 +14,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 
 from calibrate import assess, counters, delta, tuple_digest
 from gauntlet import NET, SIZES, capture_summary, export_path, start_capture, write_json
@@ -161,6 +162,8 @@ def trial(case, out, *, live):
     write_json(out / "case.json", dict(case, capture=live))
     if case["prime"]:
         query(case["receiver"], "ping", "-6", "-I", case["rx"], "-c1", "-W2", case["prime"])
+    if case.get("duplex"):
+        return duplex_trial(case, out, live)
     stats = ("sudo", "-n", "ethtool", "-S", case["rx"])
     with capture(case) if live else nullcontext() as metrics:
         before = counters(query(case["receiver"], *stats))
@@ -169,8 +172,12 @@ def trial(case, out, *, live):
         write_json(out / "tx.json", tx)
         rx = delta(before, counters(query(case["receiver"], *stats)))
         write_json(out / "rx.json", rx)
+    return summarize(case, out, tx, rx, metrics)
+
+
+def summarize(case, out, tx, rx, metrics):
     summary = assess(case, tx, rx)
-    if live:
+    if metrics is not None:
         summary.update(metrics, sent=tx["sent"], coverage=metrics["exported"] / tx["sent"])
         if "received_frames" in metrics:
             # Raw receive queues bypass the kernel netdev counters.
@@ -189,6 +196,71 @@ def trial(case, out, *, live):
         if case.get("verbs_flows"):
             summary["per_flow_match"] = metrics["counts_sha256"] == tx["counts_sha256"]
             summary["complete"] &= summary["per_flow_match"]
+    write_json(out / "summary.json", summary)
+    print(out, json.dumps(summary), flush=True)
+    return summary
+
+
+def synchronized_senders(cases):
+    with ExitStack() as stack:
+        senders = []
+        for case in cases:
+            cmd = ssh(case["sender"], "sudo", "-n", "python3", "-B", case["worker"],
+                      "--send", json.dumps(case))
+            # Keep protocol lines unbuffered. A TextIOWrapper can read ahead
+            # into the JSON result that communicate() must still collect.
+            proc = stack.enter_context(subprocess.Popen(
+                cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0))
+            senders.append(proc)
+        for proc in senders:
+            if not select.select([proc.stdout], [], [], 40)[0] or proc.stdout.readline() != b"ready\n":
+                raise RuntimeError("duplex sender failed to start")
+        start = time.monotonic()
+        for proc in senders:
+            proc.stdin.write(b"\n")
+            proc.stdin.flush()
+        for proc in senders:
+            if (not select.select([proc.stdout], [], [], cases[0]["seconds"] + 30)[0] or
+                    proc.stdout.readline() != b"done\n"):
+                raise RuntimeError("duplex sender failed to finish")
+        elapsed = time.monotonic() - start
+        results = []
+        for proc in senders:
+            output, _ = proc.communicate(timeout=20)
+            if proc.returncode:
+                raise RuntimeError("invalid duplex result")
+            results.append(json.loads(output))
+        return results, elapsed
+
+
+def duplex_trial(case, out, live):
+    reverse = dict(case, sender=case["receiver"], receiver=case["sender"],
+                   tx=case["rx"], rx=case["tx"], tx_mac=case["rx_mac"], rx_mac=case["tx_mac"],
+                   tx_mbps=case["rx_mbps"], rx_mbps=case["tx_mbps"], prime=None)
+    cases = [case, reverse]
+    with ExitStack() as stack:
+        captures = [stack.enter_context(capture(c)) if live else None for c in cases]
+        transmitters, elapsed = synchronized_senders(cases)
+        directions = [out / "forward", out / "reverse"]
+        for i, path in enumerate(directions):
+            path.mkdir()
+            write_json(path / "case.json", dict(cases[i], capture=live))
+            write_json(path / "tx.json", transmitters[i])
+            write_json(path / "rx.json", transmitters[1 - i]["counters"])
+    results = [summarize(cases[i], path, transmitters[i],
+                         transmitters[1 - i]["counters"], captures[i])
+               for i, path in enumerate(directions)]
+    # Use one controller clock around both runs. This includes SSH latency
+    # and makes no assumption that the remote clocks are synchronized.
+    wire_bytes = sum(tx["counters"]["rx_bytes_phy"] + 20 * tx["counters"]["rx_packets_phy"]
+                     for tx in transmitters)
+    overlap = max(0, sum(tx["seconds"] for tx in transmitters) - elapsed)
+    summary = dict(aggregate_gbps=wire_bytes * 8e-9 / elapsed, elapsed=elapsed,
+                   overlap_lower_bound_s=overlap,
+                   qualified=overlap >= .95 * case["seconds"] and all(r["qualified"] for r in results))
+    if live:
+        summary["reconciled"] = all(r["reconciled"] for r in results)
+        summary["complete"] = summary["qualified"] and all(r["complete"] for r in results)
     write_json(out / "summary.json", summary)
     print(out, json.dumps(summary), flush=True)
     return summary
@@ -224,6 +296,7 @@ def parse_args(argv):
     parser.add_argument("--seconds", type=int, default=5)
     parser.add_argument("--prime", help="sender link-local IPv6 to ping from RX before sampling")
     parser.add_argument("--binary", default="rustiflow", help="executable in the receiver workdir")
+    parser.add_argument("--duplex", action="store_true", help="send concurrently in both directions")
     parser.add_argument("--verbs-flows", type=int, help="use verbs TX with N randomized tuples")
     parser.add_argument("--verbs-queues", type=int, choices=(1, 2, 4, 8, 16, 32),
                         help="divert unicast IP traffic to hardware queues on an isolated receiver")
@@ -235,6 +308,8 @@ def parse_args(argv):
     args = parser.parse_args(argv)
     if not 1 <= args.seconds <= 300 or not 1 <= args.rate <= 800:
         parser.error("use 1–300 seconds and 1–800 Gb/s")
+    if args.duplex and (not args.verbs_flows or args.cpus is None):
+        parser.error("--duplex requires --verbs-flows and explicit --cpus on both machines")
     if args.verbs_flows is not None and (not 1 <= args.verbs_flows <= 300000 or
                                         (args.cpus and len(args.cpus) > 32) or
                                         args.burst != 1 or len(SIZES[args.size]) != 1):
