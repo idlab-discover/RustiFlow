@@ -430,4 +430,6 @@ end-to-end capture and reprocesses it with the local checkout.
 Use Tier 2 whenever the hardware is available. The default runner pairs a
 capture-off Linux pktgen calibration with a full-feature RustiFlow capture.
 Report the measured wire rate, packet rate and loss at each stage. The
-negotiated link determines the available range up to 800 Gb/s.
+negotiated link determines the available range up to 800 Gb/s. Add
+`--latency` to the Tier 2 runner to measure sampled feature-update age
+and count updates during shutdown.

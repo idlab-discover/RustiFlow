@@ -1,10 +1,11 @@
 """Offline checks for Tier 2 selection and measurement sequencing."""
 from pathlib import Path
+from contextlib import nullcontext
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from benchmark import campaign, parse_args, prepare
+from benchmark import campaign, latency_summary, parse_args, prepare, trial
 
 
 class BenchmarkTest(unittest.TestCase):
@@ -46,3 +47,34 @@ class BenchmarkTest(unittest.TestCase):
         self.args.repeat = 1
         trial.side_effect = [dict(qualified=True), dict(qualified=True, reconciled=False)]
         self.assertEqual(campaign(self.args), 3)
+
+    def test_feature_update_counts_and_age_histogram(self):
+        log = ("[INFO] Realtime feature updates before_detach=3100 during_shutdown=5 "
+               "stride=1021 samples=3 max_age_us=6 age_us_log2=[0, 1, 2]\n")
+        self.assertEqual(latency_summary(log),
+                         dict(before_detach=3100, during_shutdown=5, stride=1021,
+                              samples=3, max_age_us=6, age_us_log2=[0, 1, 2]))
+        for bad in ["", log.replace("samples=3", "samples=4")]:
+            with self.assertRaises(RuntimeError):
+                latency_summary(bad)
+
+    @patch("benchmark.assess")
+    @patch("benchmark.query")
+    @patch("benchmark.capture")
+    def test_complete_requires_delivery_even_if_reconciled(self, capture, query, assess):
+        case = dict(prime=None, receiver="r", sender="s", rx="eth1", worker="helper",
+                    seconds=1)
+        for sent, missed, dropped, qualified, expected in [
+            (100, 0, 0, True, True), (101, 0, 0, True, False), (100, 1, 0, True, False),
+            (100, 0, 1, True, False), (100, 0, 0, False, False),
+        ]:
+            with self.subTest(sent=sent, missed=missed, dropped=dropped, qualified=qualified):
+                query.side_effect = ["", f'{{"sent": {sent}}}', ""]
+                capture.return_value = nullcontext(dict(exported=100, csv_packets=102,
+                                                        matched=102 + dropped, submitted=102,
+                                                        ring_dropped=dropped))
+                assess.return_value = dict(qualified=qualified, buffer_misses=missed)
+                with patch("builtins.print"):
+                    result = trial(case, self.args.out.with_name(f"{sent}-{missed}-{dropped}-{qualified}"), live=True)
+                self.assertTrue(result["reconciled"])
+                self.assertEqual(result["complete"], expected)

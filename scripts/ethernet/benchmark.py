@@ -52,9 +52,25 @@ def prepare(args):
     return case
 
 
+def latency_summary(log):
+    match = re.search(
+        r"Realtime feature updates before_detach=(\d+) during_shutdown=(\d+) "
+        r"stride=(\d+) samples=(\d+) max_age_us=(\d+) age_us_log2=(\[[0-9, ]+\])", log)
+    if not match:
+        raise RuntimeError("missing realtime latency statistics")
+    before, during, stride, samples, maximum = map(int, match.groups()[:5])
+    bins = json.loads(match[6])
+    if sum(bins) != samples:
+        raise RuntimeError("inconsistent latency sample count")
+    return dict(before_detach=before, during_shutdown=during, stride=stride, samples=samples,
+                max_age_us=maximum, age_us_log2=bins)
+
+
 def receive(case):
     work = Path(__file__).resolve().parent
     os.environ["RUSTIFLOW_EBPF_DIR"] = str(work)
+    if case.get("latency"):
+        os.environ["RUSTIFLOW_REALTIME_STATS"] = "latency"
     args = argparse.Namespace(binary=str(work / case["binary"]), rx=case["rx"],
                               export="full-csv", out=Path(tempfile.mkdtemp(dir=work, prefix="trial-")))
     print(f"Receiver artifacts: {args.out}", file=sys.stderr)
@@ -65,6 +81,11 @@ def receive(case):
             raise TimeoutError("controller stopped responding")
         sys.stdin.readline()
     summary = capture_summary(args)
+    if case.get("latency"):
+        latency = latency_summary((args.out / "capture.log").read_text(errors="replace"))
+        if latency["before_detach"] + latency["during_shutdown"] != summary["submitted"]:
+            raise RuntimeError("feature update counts differ from submissions")
+        summary["latency"] = latency
     total = test = 0
     with export_path(args).open() as stream:
         rows = csv.reader(stream)
@@ -120,6 +141,9 @@ def trial(case, out, *, live):
         summary.update(metrics, sent=tx["sent"], coverage=metrics["exported"] / tx["sent"])
         summary["reconciled"] = (metrics["csv_packets"] == metrics["submitted"] and
                                  metrics["matched"] == metrics["submitted"] + metrics["ring_dropped"])
+        summary["complete"] = (summary["qualified"] and summary["reconciled"] and
+                               not summary["buffer_misses"] and not metrics["ring_dropped"] and
+                               metrics["exported"] == tx["sent"])
     write_json(out / "summary.json", summary)
     print(out, json.dumps(summary), flush=True)
     return summary
@@ -155,6 +179,7 @@ def parse_args(argv):
     parser.add_argument("--seconds", type=int, default=5)
     parser.add_argument("--prime", help="sender link-local IPv6 to ping from RX before sampling")
     parser.add_argument("--binary", default="rustiflow", help="executable in the receiver workdir")
+    parser.add_argument("--latency", action="store_true", help="sample live feature update age")
     parser.add_argument("--calibrate-only", action="store_true")
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--out", type=Path, required=True)
