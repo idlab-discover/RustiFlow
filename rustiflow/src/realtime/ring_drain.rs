@@ -8,7 +8,7 @@ use tokio::{io::unix::AsyncFd, task::yield_now};
 use super::{
     read_clock_us,
     source_reactors::{Shutdown, SourceControl},
-    DecodeEvent, PacketGraphState, SourceBatcher, PACKET_GRAPH_RECORD_BATCH,
+    BatchProgress, DecodeEvent, PacketGraphState, SourceBatcher, PACKET_GRAPH_RECORD_BATCH,
 };
 use anyhow::Context;
 
@@ -121,27 +121,29 @@ impl RingDrain {
                     stats.sample_ring_age(&event);
                 }
                 let size = event.len();
-                if self
-                    .batcher
-                    .push_event(|| {
-                        let packet = (self.decode)(&event, self.realtime_offset_us);
-                        // Release the slot before an enqueue can block.
-                        drop(event);
-                        packet
-                    })
-                    .await
-                {
+                let progress = self.batcher.push_event(|| {
+                    let packet = (self.decode)(&event, self.realtime_offset_us);
+                    // Release the ring slot before dispatch can block.
+                    drop(event);
+                    packet
+                });
+                if let BatchProgress::Invalid = progress {
+                    if !self.warned_invalid_size {
+                        log::warn!(
+                            "Skipping incorrectly sized realtime ring records (first size: {size} bytes)"
+                        );
+                        self.warned_invalid_size = true;
+                    }
+                } else {
+                    if let BatchProgress::Full(dispatch) = progress {
+                        dispatch.await;
+                    }
                     packets += 1;
                     if packets % PACKET_GRAPH_RECORD_BATCH == 0 {
                         if let Some(graph) = &self.graph {
                             graph.record_packets(PACKET_GRAPH_RECORD_BATCH);
                         }
                     }
-                } else if !self.warned_invalid_size {
-                    log::warn!(
-                        "Skipping incorrectly sized realtime ring records (first size: {size} bytes)"
-                    );
-                    self.warned_invalid_size = true;
                 }
                 records += 1;
                 if BUDGETED {

@@ -21,8 +21,8 @@ use zerocopy::{Immutable, IntoBytes};
 use super::{
     compute_realtime_offset_us, decode_ipv4_event, decode_ipv6_event, finish_shard_workers,
     log_source_stats, queue_label, read_clock_us, source_reactors::finish_sources,
-    spawn_shard_workers, DecodeEvent, FlowTableSettings, PipelineMode, PipelineSettings,
-    RealtimeSourceStats, Shutdown, SourceBatcher,
+    spawn_shard_workers, BatchProgress, DecodeEvent, FlowTableSettings, PipelineMode,
+    PipelineSettings, RealtimeSourceStats, Shutdown, SourceBatcher,
 };
 use crate::{
     args::{ExportConfig, ReplayBenchArgs},
@@ -190,10 +190,11 @@ async fn replay_source<E: IntoBytes + Immutable + Send + Sync + 'static>(
 ) -> anyhow::Result<()> {
     for burst in events.chunks(drain_burst.get()) {
         for event in burst {
-            let decoded = batcher
-                .push_event(|| decode(event.as_bytes(), realtime_offset_us))
-                .await;
-            debug_assert!(decoded, "replay events match the ring record layout");
+            match batcher.push_event(|| decode(event.as_bytes(), realtime_offset_us)) {
+                BatchProgress::Invalid => anyhow::bail!("invalid replay event"),
+                BatchProgress::Buffered => (),
+                BatchProgress::Full(dispatch) => dispatch.await,
+            }
         }
         batcher.flush().await;
         // A live source waits for ring readiness between drains.

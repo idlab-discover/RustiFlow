@@ -293,6 +293,13 @@ struct PendingShardBatch {
     batch_pool: Option<Arc<BatchPool>>,
 }
 
+#[must_use]
+enum BatchProgress<F> {
+    Invalid,
+    Buffered,
+    Full(F),
+}
+
 impl SourceBatcher {
     /// Creates the batcher and spawns its dispatcher into `handle_set`.
     fn new(
@@ -326,12 +333,14 @@ impl SourceBatcher {
         }
     }
 
-    /// Decodes one event and queues it for its shard, dispatching the shard's
-    /// batch once it is full.
-    async fn push_event(&mut self, decode: impl FnOnce() -> Option<PacketFeatures>) -> bool {
+    /// Decode and queue one event synchronously. Only a full batch can block.
+    fn push_event(
+        &mut self,
+        decode: impl FnOnce() -> Option<PacketFeatures>,
+    ) -> BatchProgress<impl std::future::Future<Output = ()> + '_> {
         let event_start = self.stats.is_some().then(Instant::now);
         let Some(packet_features) = decode() else {
-            return false;
+            return BatchProgress::Invalid;
         };
         let shard_index = self.shard_selector.shard_index(&packet_features);
         if let (Some(stats), Some(event_start)) = (&self.stats, event_start) {
@@ -341,20 +350,28 @@ impl SourceBatcher {
         let pending_batch = &mut self.pending_batches[shard_index];
         pending_batch.packets.push(packet_features);
         if pending_batch.packets.len() >= self.shard_batch_size {
-            enqueue_shard_batch(
-                &self.dispatch_sender,
-                pending_batch,
-                self.stats.as_ref(),
-                shard_index,
-            )
-            .await;
+            return BatchProgress::Full(self.dispatch_full(shard_index, event_start));
         }
+        self.record_event(event_start);
+        BatchProgress::Buffered
+    }
 
+    async fn dispatch_full(&mut self, shard_index: usize, event_start: Option<Instant>) {
+        enqueue_shard_batch(
+            &self.dispatch_sender,
+            &mut self.pending_batches[shard_index],
+            self.stats.as_ref(),
+            shard_index,
+        )
+        .await;
+        self.record_event(event_start);
+    }
+
+    fn record_event(&self, event_start: Option<Instant>) {
         if let (Some(stats), Some(event_start)) = (&self.stats, event_start) {
             stats.increment_events();
             stats.add_total_event_ns(elapsed_ns(event_start));
         }
-        true
     }
 
     /// Dispatches every partial batch, as a source does when its ring runs empty.
@@ -723,24 +740,35 @@ mod tests {
         );
         drop(output);
         let mut sources = JoinSet::new();
+        let stats = Arc::new(RealtimeSourceStats::default());
         let mut batcher = SourceBatcher::new(
             &mut sources,
             &senders,
             &ShardSelector::new(count),
             &settings,
-            None,
+            Some(stats.clone()),
         );
         drop(senders);
         for timestamp_us in 1..=5 {
-            assert!(
-                batcher
-                    .push_event(|| Some(PacketFeatures {
-                        timestamp_us,
-                        protocol: 17,
-                        ..Default::default()
-                    }))
-                    .await
-            );
+            assert!(matches!(
+                batcher.push_event(|| None),
+                BatchProgress::Invalid
+            ));
+            match batcher.push_event(|| {
+                Some(PacketFeatures {
+                    timestamp_us,
+                    protocol: 17,
+                    ..Default::default()
+                })
+            }) {
+                BatchProgress::Invalid => panic!("valid packet rejected"),
+                BatchProgress::Buffered => assert_eq!(timestamp_us % 2, 1),
+                BatchProgress::Full(dispatch) => {
+                    assert_eq!(timestamp_us % 2, 0);
+                    dispatch.await;
+                }
+            }
+            assert_eq!(stats.events.load(Ordering::Relaxed), timestamp_us as u64);
         }
         batcher.flush().await;
         drop(batcher);
