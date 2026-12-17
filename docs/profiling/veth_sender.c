@@ -107,7 +107,7 @@ static void *send_frames(void *arg) {
         int size = short_replies && reverse ? max_header : frame_bytes;
         iov[count][1] = (struct iovec){zeros, size - prefix_bytes};
         count++;
-        int ipv6 = i % 2, offset = ipv6 ? 54 : 34;
+        int ipv6 = frame[12] == 0x86, offset = ipv6 ? 54 : 34;
         if (frame[ipv6 ? 20 : 23] == IPPROTO_TCP) {
             check(frame_bytes > offset + 20, "TCP payload");
             unsigned payload = frame_bytes - offset - 20;

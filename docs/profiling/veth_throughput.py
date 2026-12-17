@@ -14,6 +14,7 @@ from generate_pcap import packet
 
 # Also the sender's stored prefix. Covers Ethernet, IPv6 and TCP.
 HEADER_BYTES = 14 + 40 + 20
+SINGLE_UDP_PER_PASS = 200_000
 
 
 # Only the Parquet file goes to stdout. Capture and clock readings go to stderr.
@@ -50,15 +51,28 @@ cat /tmp/result.parquet
 """
 
 
-def check_export(path, args, reply_bytes):
+def check_export(path, args, reply_bytes, packets):
     flows, passes, frame_bytes = args.flows, args.passes, args.frame_bytes
     rows = duckdb.read_parquet(str(path))
+    if args.single_udp:
+        # A continuous one-way transfer should close as one bulk. Bulk
+        # bytes count the IP packet including its headers.
+        ip_bytes = packets * (frame_bytes - 14)
+        payload = packets * (frame_bytes - 42)
+        expected = (17, packets, packets, 0, packets, ip_bytes, payload, 1, packets, ip_bytes)
+        values = rows.project(
+            "protocol, packet_count, fwd_packet_count, bwd_packet_count, "
+            "fwd_non_zero_payload_packets, packet_len_total, payload_len_total, "
+            "fwd_bulk_count, fwd_bulk_packets_total, fwd_bulk_bytes_total"
+        ).limit(2).fetchall()
+        if len(rows.columns) != 203 or values != [expected]:
+            raise ValueError(f"unexpected single-flow export: {values}")
+        return
     totals = rows.aggregate(
         "count(*), count(distinct flow_id), sum(packet_count), "
         "min(fwd_packet_count), max(fwd_packet_count), "
         "min(bwd_packet_count), max(bwd_packet_count), sum(packet_len_total)"
     ).fetchall()[0]
-    packets = 2 * flows * passes
     replies = packets // 2
     # IPv4 ACKs have 20 bytes of Ethernet padding beyond the IP datagram.
     padding = replies // 4 * 20 if args.ack_replies else 0
@@ -85,6 +99,25 @@ def check_export(path, args, reply_bytes):
         raise ValueError(f"unexpected transport measurements: {transport}")
 
 
+def write_frames(path, args, seeds, reply_bytes):
+    with path.open("wb") as out:
+        prefix = min(args.frame_bytes, HEADER_BYTES)
+        if args.single_udp:
+            frame = packet(0, False, args.frame_bytes)
+            out.write(frame[:prefix] * SINGLE_UDP_PER_PASS)
+            return
+        for reverse in (False, True):
+            for flow in range(seeds):
+                # Alternate which family carries TCP in adjacent flow pairs.
+                tcp = args.mixed and flow % 4 in (1, 2)
+                # The sender supplies the remaining zero bytes. Keep
+                # Ethernet, IPv6 and TCP headers even in the longest case.
+                size = reply_bytes if reverse and not tcp else args.frame_bytes
+                frame = packet(flow, reverse, size, tcp=tcp,
+                               ack_only=tcp and reverse and args.ack_replies)
+                out.write(frame[:prefix].ljust(prefix, b"\0"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="new Parquet file")
@@ -95,9 +128,12 @@ def main():
     parser.add_argument("--ack-replies", action="store_true",
                         help="use mixed traffic with 74-byte TCP ACK and UDP replies")
     parser.add_argument("--both-hooks", action="store_true", help="send reverse traffic through TC egress")
-    parser.add_argument("--flows", type=int, default=10_000, help="bidirectional flow count")
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--flows", type=int, default=10_000, help="bidirectional flow count")
+    profile.add_argument("--single-udp", action="store_true",
+                         help="send 200000 one-way IPv4 UDP packets per pass on a single flow")
     parser.add_argument("--fanout", type=int, default=1, help="distinct port pairs per seed frame")
-    parser.add_argument("--passes", type=int, default=500, help="two packets per flow per pass")
+    parser.add_argument("--passes", type=int, default=500, help="passes over the generated frames")
     parser.add_argument("--senders", type=int, default=8, help="number of pinned senders")
     parser.add_argument("--sender-cpus", help="taskset CPU list for senders (default: start at CPU 0)")
     parser.add_argument("--capture-cpus", default="8-15,24-31")
@@ -111,10 +147,16 @@ def main():
         parser.error("mixed traffic needs at least 75 bytes for IPv6 with TCP data")
     if not 1 <= args.fanout <= 128:
         parser.error("fanout must be between 1 and 128")
-    seeds, remainder = divmod(args.flows, args.fanout)
-    if remainder or seeds % 4 or seeds < 2 * args.senders or args.flows > 300_000:
-        parser.error("flows must be at most 300000 and a multiple of 4 × fanout, "
-                     "with at least two seed flows per sender")
+    if args.single_udp and (args.mixed or args.both_hooks or args.fanout != 1):
+        parser.error("--single-udp requires ingress only, no TCP and no fanout")
+    if args.single_udp:
+        # Fill both halves of the sender's frame array with the same datagram.
+        seeds = SINGLE_UDP_PER_PASS // 2
+    else:
+        seeds, remainder = divmod(args.flows, args.fanout)
+        if remainder or seeds % 4 or seeds < 2 * args.senders or args.flows > 300_000:
+            parser.error("flows must be at most 300000 and a multiple of 4 × fanout, "
+                         "with at least two seed flows per sender")
     if args.output.exists():
         parser.error(f"output already exists: {args.output}")
     binary = args.binary.resolve(strict=True)
@@ -128,18 +170,7 @@ def main():
             subprocess.run(["clang", "-O2", "-g", "-target", "bpf", f"-DFANOUT={args.fanout}",
                             "-c", generator, "-o", work / "fanout.o"], check=True)
             subprocess.run(["cc", "-O2", "-Wall", generator, "-lbpf", "-o", work / "attach"], check=True)
-        with (work / "frames").open("wb") as out:
-            prefix = min(args.frame_bytes, HEADER_BYTES)
-            for reverse in (False, True):
-                for flow in range(seeds):
-                    # Alternate which family carries TCP in adjacent flow pairs.
-                    tcp = args.mixed and flow % 4 in (1, 2)
-                    # The sender supplies the remaining zero bytes. Keep
-                    # Ethernet, IPv6 and TCP headers even in the longest case.
-                    size = reply_bytes if reverse and not tcp else args.frame_bytes
-                    frame = packet(flow, reverse, size, tcp=tcp,
-                                   ack_only=tcp and reverse and args.ack_replies)
-                    out.write(frame[:prefix].ljust(prefix, b"\0"))
+        write_frames(work / "frames", args, seeds, reply_bytes)
         command = [
             "docker", "run", "--rm", "--network", "none", "--ulimit", "memlock=-1",
             "--cap-add", "NET_ADMIN", "--cap-add", "BPF", "--cap-add", "PERFMON",
@@ -160,7 +191,7 @@ def main():
         print(trial.stderr, end="")
         trial.check_returncode()
         counters = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", trial.stderr)}
-        packets = args.passes * args.flows * 2
+        packets = args.passes * seeds * args.fanout * 2
         if counters["sent"] * args.fanout != packets:
             raise ValueError("sender count disagrees with requested total")
         tx = packets // 2 if args.both_hooks else 0
@@ -172,16 +203,20 @@ def main():
             if counters[f"{side}_packets"] != count or counters[f"{side}_bytes"] != expected_bytes:
                 raise ValueError(f"unexpected veth {side} counters")
             if count:
-                for family in ("ipv4", "ipv6"):
-                    expected = (f"{hook}-{family}: matched_packets={count // 2}, "
-                                f"submitted_events={count // 2}, dropped_packets=0")
+                v4 = count if args.single_udp else count // 2
+                for family, n in (("ipv4", v4), ("ipv6", count - v4)):
+                    expected = (f"{hook}-{family}: matched_packets={n}, "
+                                f"submitted_events={n}, dropped_packets=0")
                     if expected not in trial.stderr:
                         raise ValueError(f"missing or incorrect TC accounting for {hook}-{family}")
-        check_export(result, args, reply_bytes)
+        check_export(result, args, reply_bytes, packets)
         with result.open("rb") as src, args.output.open("xb") as dst:
             shutil.copyfileobj(src, dst)
     byte_count = counters["rx_bytes"] + counters["tx_bytes"]
-    print(f"{args.flows} flows, {packets} frames, {args.fanout} port pairs per seed")
+    if args.single_udp:
+        print(f"One IPv4 UDP flow, {packets} frames")
+    else:
+        print(f"{args.flows} flows, {packets} frames, {args.fanout} port pairs per seed")
     directions = "RX + TX" if args.both_hooks else "RX"
     for label, key in [("delivery", "end_ns"), ("through writer close", "close_ns")]:
         ns = counters[key] - counters["start_ns"]

@@ -142,6 +142,27 @@ and do not exercise NIC DMA, RSS, or the memory bandwidth of receiving
 independently allocated packets. Report fanout, packet rate, frame size
 and flow count with the result. Use the default fanout of one as a control.
 
+### One long UDP flow
+
+`--single-udp` sends 200,000 copies of one IPv4 datagram per pass through
+ingress. Every copy is sent individually. The runner expects one row and
+one uninterrupted forward bulk. It checks the packet counts, IP and
+payload bytes, and bulk totals. At 1,514 bytes per frame, 16 passes are
+enough to expose a 32-bit bulk-byte counter. Use 21,475 passes to cross
+the packet counter boundary as well.
+
+```bash
+uv run --no-project --with duckdb python -B docs/profiling/veth_throughput.py \
+  --single-udp --passes 16 --frame-bytes 1514 target/one-bulk.parquet
+uv run --no-project --with duckdb python -B docs/profiling/veth_throughput.py \
+  --single-udp --passes 21475 --frame-bytes 1514 target/long-flow.parquet
+```
+
+The longer test sends 4,295,000,000 frames. Keep it below the one-hour
+active timeout and avoid pauses over one second, which would split the
+bulk. All packets go to one ring and one shard, so this measures counter
+integrity under sustained load, independently of multi-flow scaling.
+
 ## Baseline workflow
 
 Run from the repository root. Pin timings to one set of physical cores (on nuccore, CPUs 0–5 are its six P-cores). Use the same Rust toolchains, packet counts, flow counts, worker counts, and output destination for before/after comparisons. The scripts are Bash and take an output directory and a pcap path.
