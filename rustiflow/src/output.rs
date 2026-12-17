@@ -9,7 +9,7 @@ use crate::{
         row::{CsvRow, Record},
     },
 };
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use connection_order::Message;
 use log::error;
 use std::{
@@ -34,6 +34,7 @@ pub enum FlowExporter<T> {
     Csv {
         clean: bool,
         chunks: mpsc::Sender<String>,
+        queue_capacity: usize,
     },
 }
 
@@ -112,7 +113,7 @@ impl<T: Flow> FlowSink<T> for mpsc::Sender<T> {
 
 impl<T: Flow> FlowSink<T> for FlowExporter<T> {
     fn shard_output(&self) -> ShardOutput<T> {
-        let (clean, chunk_sender) = match self {
+        let (clean, chunk_sender, capacity) = match self {
             Self::Shared(messages) => {
                 return ShardOutput::Shared {
                     messages: messages.clone(),
@@ -120,9 +121,13 @@ impl<T: Flow> FlowSink<T> for FlowExporter<T> {
                 }
             }
             Self::Parquet(exporter) => return ShardOutput::Parquet(exporter.shard()),
-            Self::Csv { clean, chunks } => (*clean, chunks.clone()),
+            Self::Csv {
+                clean,
+                chunks,
+                queue_capacity,
+            } => (*clean, chunks.clone(), *queue_capacity),
         };
-        let (flow_sender, mut flow_receiver) = mpsc::channel::<T>(SHARD_FLOW_QUEUE_CAPACITY);
+        let (flow_sender, mut flow_receiver) = mpsc::channel::<T>(capacity);
 
         tokio::spawn(async move {
             let mut flows = Vec::with_capacity(ENCODER_FLOW_BATCH);
@@ -204,6 +209,22 @@ pub fn spawn_output_writer<T: Flow>(
     Ok((FlowExporter::Shared(sender), task))
 }
 
+fn text_queue_capacity() -> Result<usize> {
+    let value = match std::env::var("RUSTIFLOW_TEXT_QUEUE_CAPACITY") {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => return Ok(SHARD_FLOW_QUEUE_CAPACITY),
+        Err(error) => return Err(error.into()),
+    };
+    let capacity = value
+        .parse::<usize>()
+        .context("invalid RUSTIFLOW_TEXT_QUEUE_CAPACITY")?;
+    ensure!(
+        (1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&capacity),
+        "RUSTIFLOW_TEXT_QUEUE_CAPACITY outside channel limits"
+    );
+    Ok(capacity)
+}
+
 fn spawn_writer<T: Flow>(
     output: OutputConfig,
 ) -> Result<(FlowExporter<T>, JoinHandle<Result<()>>)> {
@@ -215,7 +236,7 @@ fn spawn_writer<T: Flow>(
     };
     let open =
         |path: &str| File::create(path).with_context(|| format!("creating output file {path}"));
-    let destination: Box<dyn Write + Send> = match output.output {
+    let (destination, queue_capacity): (Box<dyn Write + Send>, _) = match output.output {
         ExportMethodType::Parquet => {
             let file = match output.export_path.as_deref() {
                 Some(path) => open(path)?,
@@ -225,13 +246,16 @@ fn spawn_writer<T: Flow>(
             };
             return parquet::spawn::<T>(file, &headers, clean);
         }
-        ExportMethodType::Csv => Box::new(open(
-            output
+        ExportMethodType::Csv => {
+            // Validate before creating or truncating the destination file.
+            let capacity = text_queue_capacity()?;
+            let path = output
                 .export_path
                 .as_deref()
-                .context("CSV output requires an export path")?,
-        )?),
-        ExportMethodType::Print => Box::new(std::io::stdout()),
+                .context("CSV output requires an export path")?;
+            (Box::new(open(path)?), capacity)
+        }
+        ExportMethodType::Print => (Box::new(std::io::stdout()), text_queue_capacity()?),
     };
     let mut writer = BufWriter::new(destination);
     if output.header {
@@ -247,5 +271,12 @@ fn spawn_writer<T: Flow>(
         writer.flush()?;
         Ok(())
     });
-    Ok((FlowExporter::Csv { clean, chunks }, task))
+    Ok((
+        FlowExporter::Csv {
+            clean,
+            chunks,
+            queue_capacity,
+        },
+        task,
+    ))
 }

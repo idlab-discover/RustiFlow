@@ -25,6 +25,18 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual((case["cpus"], case["size"], case["burst"], case["repeat"]),
                          ([2, 4], "caida-b", 1, 3))
         self.assertFalse(case["calibrate_only"])
+        self.assertIsNone(case["csv_queue_capacity"])
+
+    def test_csv_encoder_queue_bound(self):
+        from contextlib import redirect_stderr
+        import io
+        args = ["--sender", "sender", "--receiver", "receiver", "--tx", "eth1", "--rx", "eth2",
+                "--workdir", "lab", "--out", str(self.args.out), "--rate", "200", "--csv-queue-capacity"]
+        self.assertEqual(parse_args([*args, "4096"]).csv_queue_capacity, 4096)
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit):
+            parse_args([*args, "0"])
+        self.assertIn("--csv-queue-capacity must be positive", err.getvalue())
 
     @patch("benchmark.query")
     def test_rejects_slower_receiver_before_sending(self, query):

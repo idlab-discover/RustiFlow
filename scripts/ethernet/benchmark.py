@@ -80,6 +80,8 @@ def receive(case):
         os.environ["RUSTIFLOW_EXPERIMENT_INGRESS"] = "verbs"
     if case.get("reserve_per_queue") is not None:
         os.environ["RUSTIFLOW_VERBS_RESERVE_PER_QUEUE"] = str(case["reserve_per_queue"])
+    if case.get("csv_queue_capacity") is not None:
+        os.environ["RUSTIFLOW_TEXT_QUEUE_CAPACITY"] = str(case["csv_queue_capacity"])
     args = argparse.Namespace(verbs_queues=case.get("verbs_queues"), binary=str(work / case["binary"]),
                               active_timeout=case.get("active_timeout"),
                               rx=case["rx"], export="full-csv",
@@ -374,6 +376,7 @@ def parse_args(argv):
     parser.add_argument("--verbs-queues", type=int, choices=(1, 2, 4, 8, 16, 32),
                         help="divert unicast IP traffic to hardware queues on an isolated receiver")
     parser.add_argument("--reserve-per-queue", type=int, help="initial flow capacity per verbs queue")
+    parser.add_argument("--csv-queue-capacity", type=int, help="pending CSV records per encoder")
     parser.add_argument("--latency", action="store_true", help="sample live feature update age")
     parser.add_argument("--wire-samples", action="store_true",
                         help="record approximately one-second physical RX intervals during capture")
@@ -395,6 +398,8 @@ def parse_args(argv):
         parser.error("verbs TX requires at most 32 CPUs, 1–300000 tuples, fixed frames and --burst 1")
     if args.reserve_per_queue is not None and (args.reserve_per_queue < 0 or not args.verbs_queues):
         parser.error("--reserve-per-queue requires --verbs-queues and nonnegative capacity")
+    if args.csv_queue_capacity is not None and args.csv_queue_capacity < 1:
+        parser.error("--csv-queue-capacity must be positive")
     if args.cpus is not None and (len(set(args.cpus)) != len(args.cpus) or min(args.cpus) < 0):
         parser.error("select distinct nonnegative CPUs")
     if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", args.binary):

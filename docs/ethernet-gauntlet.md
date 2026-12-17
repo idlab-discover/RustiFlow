@@ -90,6 +90,11 @@ The workstation saves a manifest, TX reports, RX deltas and summary JSON in each
   incidental flows. `bytes_before_stop` is sampled just before Ctrl-C.
   The sender starts later than the receiver and ends before this final
   sample. Buffered writes can delay visible growth.
+- Set `--csv-queue-capacity N` to change `RUSTIFLOW_TEXT_QUEUE_CAPACITY`
+  on the receiver. The default is 256 pending records per encoder. For
+  synchronized expiration, try room for one active set per queue and
+  compare peak RSS, live file growth, update latency and misses. A deeper
+  queue cannot correct a sustained deficit in writing throughput.
 - Exit 2 flags an unqualified load. Exit 3 flags failed reconciliation. A failed baseline skips that repetition's capture. Keep all trials and report measured Gb/s, Mpps, loss and duration. Short trials establish neither sustained performance nor per-second pacing stability.
 
 ## Optional direct receiver

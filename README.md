@@ -208,6 +208,7 @@ one-way UDP streams. It keeps the full RustiFlow schema.
 | Variable | Effect |
 | --- | --- |
 | `RUSTIFLOW_EBPF_DIR` | Directory holding the eBPF objects |
+| `RUSTIFLOW_TEXT_QUEUE_CAPACITY` | Pending flows per CSV or stdout encoder. Defaults to 256. Larger queues absorb simultaneous expirations at the cost of more memory. |
 | `RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE` | Shard batch capacity in packets for realtime capture and replay (default: 512) |
 | `RUSTIFLOW_REALTIME_SHARD_QUEUE_CAPACITY`, `RUSTIFLOW_REALTIME_SOURCE_DISPATCH_QUEUE_CAPACITY` | Pipeline queue capacities |
 | `RUSTIFLOW_REALTIME_STATS=1` | Per-source drain and dispatch timing, plus sampled feature update latency in live capture |
