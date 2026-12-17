@@ -7,7 +7,7 @@ const MIN_BULK_PACKETS: i64 = 4;
 pub(in crate::flows) const BULK_IDLE_US: i64 = 1_000_000;
 
 #[derive(Clone)]
-struct BulkState {
+pub(in crate::flows) struct BulkState {
     forward: bool,
     // Timestamps retain integer microseconds from PacketFeatures.
     start_time: i64,
@@ -17,6 +17,32 @@ struct BulkState {
 }
 
 impl BulkState {
+    /// Return the previous bulk only if changing direction or timing out
+    /// closed a run long enough to contribute to the distributions.
+    pub(in crate::flows) fn observe(
+        current: &mut Option<BulkState>,
+        packet: &PacketFeatures,
+        is_forward: bool,
+    ) -> Option<Self> {
+        if packet.length == 0 {
+            return None;
+        }
+
+        if let Some(bulk) = current {
+            if bulk.forward == is_forward
+                && packet.timestamp_us.saturating_sub(bulk.last_time) <= BULK_IDLE_US
+            {
+                bulk.update(packet.length, packet.timestamp_us);
+                return None;
+            }
+        }
+
+        let next = Self::new(packet.timestamp_us, packet.length, is_forward);
+        current
+            .replace(next)
+            .filter(|bulk| bulk.packet_count >= MIN_BULK_PACKETS)
+    }
+
     fn new(start_time: i64, packet_len: u16, forward: bool) -> Self {
         Self {
             forward,
@@ -39,7 +65,7 @@ impl BulkState {
 #[derive(Clone)]
 pub struct BulkStats {
     // A direction change ends the previous bulk, so at most one is open.
-    current: Option<BulkState>,
+    pub(in crate::flows) current: Option<BulkState>,
 
     pub fwd_bulk_payload_size: FeatureStats,
     pub fwd_bulk_packets: FeatureStats,
@@ -104,7 +130,7 @@ impl BulkStats {
 
     /// Finalize a BulkState (if it meets the minimum packet threshold),
     /// adding its stats to the appropriate FeatureStats.
-    fn finalize_bulk(&mut self, bulk: BulkState) {
+    pub(in crate::flows) fn finalize_bulk(&mut self, bulk: BulkState) {
         if bulk.packet_count >= MIN_BULK_PACKETS {
             let duration_ms = (bulk.last_time - bulk.start_time) as f64 / 1_000.0;
 
@@ -123,21 +149,7 @@ impl BulkStats {
 
 impl FlowFeature for BulkStats {
     fn update(&mut self, packet: &PacketFeatures, is_forward: bool, _last_timestamp: i64) {
-        if packet.length == 0 {
-            return;
-        }
-
-        if let Some(bulk) = &mut self.current {
-            if bulk.forward == is_forward
-                && packet.timestamp_us.saturating_sub(bulk.last_time) <= BULK_IDLE_US
-            {
-                bulk.update(packet.length, packet.timestamp_us);
-                return;
-            }
-        }
-
-        let next = BulkState::new(packet.timestamp_us, packet.length, is_forward);
-        if let Some(previous) = self.current.replace(next) {
+        if let Some(previous) = BulkState::observe(&mut self.current, packet, is_forward) {
             self.finalize_bulk(previous);
         }
     }
