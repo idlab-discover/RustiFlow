@@ -328,10 +328,17 @@ where
                         {
                             break;
                         }
-                        let (key, direction) = next.flow_key_value().canonicalize();
-                        if key != biflow_key {
+                        // The occupied entry is already canonical. A match
+                        // in either direction saves sorting the endpoints.
+                        // Equal endpoints always take the first branch.
+                        let key = next.flow_key_value();
+                        let direction = if key == biflow_key {
+                            KeyOrientation::Canonical
+                        } else if key.reverse() == biflow_key {
+                            KeyOrientation::Reversed
+                        } else {
                             break;
-                        }
+                        };
                         packet = next;
                         lookup.orientation = direction;
                         consumed += 1;

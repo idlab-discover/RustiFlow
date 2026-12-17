@@ -254,18 +254,15 @@ mod tests {
     async fn equal_endpoint_packets_are_all_forward() {
         let (tx, mut rx) = mpsc::channel::<CiddsFlow>(4);
         let mut flow_table = FlowTable::new(3600, 120, None, tx, 60);
-        let loopback = PacketFeatures {
+        let loopback = |time| PacketFeatures {
             destination_ip: build_packet(0).source_ip,
             destination_port: build_packet(0).source_port,
-            ..build_packet(1_000_000)
+            ..build_packet(time)
         };
 
-        flow_table.process_packet(&loopback).await;
+        flow_table.process_packet(&loopback(1_000_000)).await;
         flow_table
-            .process_packet(&PacketFeatures {
-                timestamp_us: 1_000_100,
-                ..loopback
-            })
+            .process_offline_batch(&[loopback(1_000_100), loopback(1_000_200)])
             .await;
         flow_table.export_all_flows(2_000_000).await;
 
@@ -275,7 +272,7 @@ mod tests {
                 exported_flow.packet_stats.fwd_packet_len.get_count(),
                 exported_flow.packet_stats.bwd_packet_len.get_count(),
             ),
-            (2, 0)
+            (3, 0)
         );
     }
 
