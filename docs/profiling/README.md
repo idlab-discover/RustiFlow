@@ -3,7 +3,9 @@
 Scripts and workloads for measuring RustiFlow's CPU, allocation, and live
 capture costs. [Experiments](experiments.md) summarizes the ten 2026-11
 optimization experiments and their opt-in switches. Dated results are in the
-[engineering notes](../engineering-notes.md).
+[engineering notes](../engineering-notes.md). The [full-feature throughput
+report](throughput.md) includes measured rates, overload cases and replay
+and storage data for the December 2026 runs.
 
 ## Hardware inventory and capture accounting
 

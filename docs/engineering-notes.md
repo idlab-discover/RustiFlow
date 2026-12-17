@@ -4,6 +4,22 @@ This file keeps short-lived design choices and execution notes that would make
 `AGENTS.md` too long. Newest entries come first. Older entries are condensed to
 the decisions and results that still describe the current code.
 
+## 2026-12-17. Full-feature capture, replay and file throughput
+
+The [Linux throughput report](profiling/throughput.md) separates live veth
+trials from userspace replay and offline files. With 100,000 active keys
+and 1,514-byte frames, the Ryzen processed 800 million frames through
+Parquet close at 149.4 Gbit/s. A variable-size mix with the same key
+count reached 78.7 Gbit/s with staged lookup. These are software-path
+measurements. Physical NIC throughput remains unverified.
+
+The changes retain sharded flow tables and full exports. They reduce
+packet decoding, lookup and export work, compact common feature state,
+and read consecutive capture records from borrowed windows. Bulk bytes
+and packet counters now survive a single flow crossing 32-bit limits.
+Capture and replay reconcile processed batches on shutdown. Optional
+latency samples expose how many packets are still pending at detach.
+
 ## 2026-11-25. Realtime shutdown and classifier cost on nuccore
 
 A paused capture had 250,000 mixed IPv4/IPv6 UDP events queued when it
