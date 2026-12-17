@@ -1,4 +1,4 @@
-use crate::flow_key::FlowKey;
+use crate::flow_key::{write_address, FlowKey};
 use chrono::{DateTime, Utc};
 use std::{fmt::Write, net::IpAddr};
 
@@ -74,8 +74,8 @@ impl Record for CsvRow<'_> {
             Value::Integer(n) => push_i64_digits(self.chunk, n),
             Value::Float(n) => append_float(self.chunk, n),
             Value::Text(s) => self.chunk.push_str(s),
-            Value::FlowKey(key) => write!(self.chunk, "{key}").expect("writing to String"),
-            Value::Address(ip) => write!(self.chunk, "{ip}").expect("writing to String"),
+            Value::FlowKey(key) => key.write_to(self.chunk).expect("writing to String"),
+            Value::Address(ip) => write_address(self.chunk, ip).expect("writing to String"),
             Value::Timestamp(ts) => write!(self.chunk, "{ts}").expect("writing to String"),
         }
     }

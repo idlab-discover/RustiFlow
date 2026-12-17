@@ -47,6 +47,22 @@ mod tests {
     }
 
     #[test]
+    fn formatted_flow_keys_match_standard_endpoint_display() {
+        for octet in 0..=u8::MAX {
+            let ip = Ipv4Addr::new(octet, 255 - octet, 0, 100);
+            let mapped = ip.to_ipv6_mapped();
+            let packet = build_packet(ip.into(), 0, mapped.into(), u16::MAX);
+            let mut key = packet.flow_key_value();
+            key.protocol = octet;
+            assert_eq!(key.to_string(), format!("{ip}:0-{mapped}:65535-{octet}"));
+            assert_eq!(
+                key.reverse().to_string(),
+                format!("{mapped}:65535-{ip}:0-{octet}")
+            );
+        }
+    }
+
+    #[test]
     fn both_directions_select_the_same_shard_even_when_addresses_match() {
         let addresses = [
             IpAddr::V4(Ipv4Addr::UNSPECIFIED),

@@ -66,17 +66,40 @@ pub enum KeyOrientation {
     Reversed,
 }
 
+/// Write the common decimal IPv4 form directly into the row buffer.
+/// Let std handle IPv6 compression and mapped addresses.
+pub(crate) fn write_address(output: &mut impl fmt::Write, ip: IpAddr) -> fmt::Result {
+    match ip {
+        IpAddr::V4(addr) => {
+            let [first, rest @ ..] = addr.octets();
+            let mut digits = itoa::Buffer::new();
+            output.write_str(digits.format(first))?;
+            for octet in rest {
+                output.write_char('.')?;
+                output.write_str(digits.format(octet))?;
+            }
+            Ok(())
+        }
+        IpAddr::V6(addr) => write!(output, "{addr}"),
+    }
+}
+
+impl FlowKey {
+    pub(crate) fn write_to(&self, output: &mut impl fmt::Write) -> fmt::Result {
+        let mut digits = itoa::Buffer::new();
+        for endpoint in [self.source, self.destination] {
+            write_address(output, endpoint.ip)?;
+            output.write_char(':')?;
+            output.write_str(digits.format(endpoint.port))?;
+            output.write_char('-')?;
+        }
+        output.write_str(digits.format(self.protocol))
+    }
+}
+
 impl fmt::Display for FlowKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{}:{}-{}:{}-{}",
-            self.source.ip,
-            self.source.port,
-            self.destination.ip,
-            self.destination.port,
-            self.protocol
-        )
+        self.write_to(f)
     }
 }
 

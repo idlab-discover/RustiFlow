@@ -1646,6 +1646,7 @@ dependencies = [
  "hashbrown",
  "httparse",
  "io-uring",
+ "itoa",
  "libc",
  "log",
  "num_cpus",

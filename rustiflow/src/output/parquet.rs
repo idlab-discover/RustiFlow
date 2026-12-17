@@ -1,5 +1,4 @@
 use std::{
-    fmt::Write as _,
     fs::File,
     net::Ipv4Addr,
     sync::{
@@ -28,6 +27,7 @@ use tokio::{sync::mpsc, task::JoinHandle};
 use super::{project, FlowExporter};
 use crate::{
     export_profile,
+    flow_key::write_address,
     flows::{
         flow::Flow,
         row::{Record, Value},
@@ -118,11 +118,12 @@ impl Record for BatchRow<'_> {
                 b.ends.push(b.data.len());
             }
             (Some(Column::Text(b)), Value::FlowKey(key)) => {
-                write!(b.data, "{key}").expect("writing flow key to string");
+                key.write_to(&mut b.data)
+                    .expect("writing flow key to string");
                 b.ends.push(b.data.len());
             }
             (Some(Column::Text(b)), Value::Address(ip)) => {
-                write!(b.data, "{ip}").expect("writing address to string");
+                write_address(&mut b.data, ip).expect("writing address to string");
                 b.ends.push(b.data.len());
             }
             _ => unreachable!("flow projection must match its schema"),
