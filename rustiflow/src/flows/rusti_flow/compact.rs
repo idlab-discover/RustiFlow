@@ -1,13 +1,16 @@
 //! An uninterrupted forward UDP stream has one timing range, one open
-//! bulk and one subflow. Its forward and total IAT and payload samples
-//! are identical. Keep one live copy and expand at the first divergence.
+//! bulk and one subflow. Keep one live copy of identical measurements.
+//! Even after a reply, fixed sizes can share two directional counts.
 use super::{
     ip_protocol, ActiveIdleStats, BasicFlow, Flow, FlowExpireCause, IpAddr, PacketFeatures, Record,
     RustiFlow,
 };
 use crate::flows::features::{
-    active_idle_stats::ACTIVE_IDLE_TIMEOUT_US, bulk_stats::BULK_IDLE_US,
-    forward_lengths::ForwardLengths, subflow_stats::SUBFLOW_TIMEOUT, util::FeatureStats,
+    active_idle_stats::ACTIVE_IDLE_TIMEOUT_US,
+    bulk_stats::BULK_IDLE_US,
+    compact_lengths::{ConstantLengths, ForwardLengths},
+    subflow_stats::SUBFLOW_TIMEOUT,
+    util::FeatureStats,
 };
 
 // Keep the measurements and the beginning of BasicFlow (timestamps and
@@ -80,26 +83,74 @@ impl ForwardStream {
     }
 }
 
+/// Keep the same TCP, timing, bulk and lifecycle implementations when a
+/// stream is bidirectional. Only the length prefix can still be shared.
+#[derive(Clone)]
+#[repr(C)]
+pub(crate) struct FullFlow {
+    lengths: Option<ConstantLengths>,
+    state: RustiFlow,
+}
+
+impl FullFlow {
+    fn restore_lengths(&mut self) {
+        if let Some(prefix) = self.lengths.take() {
+            prefix.restore(
+                &mut self.state.packet_len_stats,
+                &mut self.state.header_len_stats,
+                &mut self.state.payload_len_stats,
+            );
+        }
+    }
+
+    fn observe(&mut self, packet: &PacketFeatures, fwd: bool) -> bool {
+        if let Some(lengths) = &mut self.lengths {
+            if lengths.observe(packet, fwd) {
+                let terminated = self.state.update_without_lengths(packet, fwd);
+                if terminated {
+                    self.restore_lengths();
+                }
+                return terminated;
+            }
+            self.restore_lengths();
+        }
+        self.state.update_flow(packet, fwd)
+    }
+
+    fn record(&self) -> std::borrow::Cow<'_, RustiFlow> {
+        if self.lengths.is_some() {
+            let mut record = self.clone();
+            record.restore_lengths();
+            std::borrow::Cow::Owned(record.state)
+        } else {
+            std::borrow::Cow::Borrowed(&self.state)
+        }
+    }
+}
+
 // Storing the common case inline avoids an allocation and an extra
 // pointer chase on every packet. A full record is several times larger.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
 pub(crate) enum CompactFlow {
     Stream(ForwardStream),
-    Full(Box<RustiFlow>),
+    Full(Box<FullFlow>),
 }
 
 impl CompactFlow {
     fn basic(&self) -> &BasicFlow {
         match self {
             Self::Stream(stream) => &stream.basic,
-            Self::Full(flow) => &flow.basic_flow,
+            Self::Full(flow) => &flow.state.basic_flow,
         }
     }
 
-    fn expand(&mut self) -> &mut RustiFlow {
+    fn expand(&mut self) -> &mut FullFlow {
         if let Self::Stream(stream) = self {
-            *self = Self::Full(Box::new(stream.expand()));
+            *self = Self::Full(Box::new(FullFlow {
+                lengths: stream.lengths.constant(),
+                state: stream.expand(),
+            }));
         }
         let Self::Full(flow) = self else {
             unreachable!()
@@ -127,7 +178,10 @@ impl Flow for CompactFlow {
                 closed_at: None,
             })
         } else {
-            Self::Full(Box::new(RustiFlow::from_basic(basic)))
+            Self::Full(Box::new(FullFlow {
+                lengths: Some(ConstantLengths::default()),
+                state: RustiFlow::from_basic(basic),
+            }))
         }
     }
 
@@ -137,7 +191,7 @@ impl Flow for CompactFlow {
                 return false;
             }
         }
-        self.expand().update_flow(packet, fwd)
+        self.expand().observe(packet, fwd)
     }
 
     fn close_flow(&mut self, timestamp_us: i64, cause: FlowExpireCause) {
@@ -151,20 +205,22 @@ impl Flow for CompactFlow {
                 return;
             }
         }
-        self.expand().close_flow(timestamp_us, cause);
+        let full = self.expand();
+        full.restore_lengths();
+        full.state.close_flow(timestamp_us, cause);
     }
 
     fn write_fields(&self, output: &mut impl Record) {
         match self {
             Self::Stream(stream) => stream.expand().write_fields(output),
-            Self::Full(flow) => flow.write_fields(output),
+            Self::Full(flow) => flow.record().write_fields(output),
         }
     }
 
     fn write_clean_fields(&self, output: &mut impl Record) {
         match self {
             Self::Stream(stream) => stream.expand().write_clean_fields(output),
-            Self::Full(flow) => flow.write_clean_fields(output),
+            Self::Full(flow) => flow.record().write_clean_fields(output),
         }
     }
 
@@ -310,6 +366,47 @@ mod tests {
             reference.close_flow(6_000_000, FlowExpireCause::ExporterShutdown);
             compact.close_flow(6_000_000, FlowExpireCause::ExporterShutdown);
             assert_equivalent(&reference, &compact);
+        }
+    }
+
+    #[test]
+    fn bidirectional_prefix_preserves_each_direction_and_the_first_changed_packet() {
+        for protocol in [ip_protocol::UDP, ip_protocol::TCP] {
+            let initial = (20, 380, 420);
+            for changed in [initial, (24, 380, 420), (20, 0, 420), (20, 380, 1420)] {
+                let mut reference = flow::<RustiFlow>(protocol);
+                let mut compact = flow::<CompactFlow>(protocol);
+                for i in 0..28 {
+                    let fwd = i % 4 != 2;
+                    let (header_length, data_length, length) =
+                        if i == 18 { changed } else { initial };
+                    let packet = PacketFeatures {
+                        protocol,
+                        timestamp_us: 1_000_000 + i * 1234,
+                        length,
+                        data_length,
+                        header_length,
+                        sequence_number: i as u32 * 380,
+                        flags: if protocol == ip_protocol::TCP { 16 } else { 0 },
+                        ..PacketFeatures::default()
+                    };
+                    assert_eq!(
+                        compact.update_flow(&packet, fwd),
+                        reference.update_flow(&packet, fwd)
+                    );
+                    if i >= 2 {
+                        let CompactFlow::Full(full) = &compact else {
+                            panic!("bidirectional flow must track both directions");
+                        };
+                        assert_eq!(full.lengths.is_some(), i < 18 || changed == initial);
+                    }
+                    assert_equivalent(&reference, &compact);
+                    let (mut a, mut b) = (reference.clone(), compact.clone());
+                    a.close_flow(packet.timestamp_us + 3, FlowExpireCause::None);
+                    b.close_flow(packet.timestamp_us + 3, FlowExpireCause::None);
+                    assert_equivalent(&a, &b);
+                }
+            }
         }
     }
 

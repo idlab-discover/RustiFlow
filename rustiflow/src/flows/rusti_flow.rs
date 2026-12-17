@@ -68,6 +68,31 @@ impl RustiFlow {
         }
     }
 
+    fn update_without_lengths(&mut self, packet: &PacketFeatures, fwd: bool) -> bool {
+        let last_timestamp_us = self.basic_flow.last_timestamp_us;
+        let is_terminated = self.basic_flow.update_flow(packet, fwd);
+
+        self.iat_stats.update(packet, fwd, last_timestamp_us);
+        self.bulk_stats.update(packet, fwd, last_timestamp_us);
+        self.subflow_stats.update(packet, fwd, last_timestamp_us);
+        self.active_idle_stats
+            .update(packet, fwd, last_timestamp_us);
+        // Protocol is part of the flow key. Non-TCP packets carry no TCP
+        // state, and an empty window summary exports the same zeros.
+        if packet.protocol == ip_protocol::TCP {
+            self.tcp_flags_stats.update(packet, fwd, last_timestamp_us);
+            self.retransmission_stats
+                .update(packet, fwd, last_timestamp_us);
+            self.tcp_quality_stats
+                .update(packet, fwd, last_timestamp_us);
+            self.window_size_stats
+                .update(packet, fwd, last_timestamp_us);
+        } else {
+            self.icmp_stats.update(packet, fwd, last_timestamp_us);
+        }
+        is_terminated
+    }
+
     fn close_features(&mut self, timestamp_us: i64, cause: FlowExpireCause) {
         self.packet_len_stats.close(timestamp_us, cause);
         self.iat_stats.close(timestamp_us, cause);
@@ -106,32 +131,11 @@ impl Flow for RustiFlow {
     }
 
     fn update_flow(&mut self, packet: &PacketFeatures, fwd: bool) -> bool {
-        let last_timestamp_us = self.basic_flow.last_timestamp_us;
-        let is_terminated = self.basic_flow.update_flow(packet, fwd);
-
-        self.packet_len_stats.update(packet, fwd, last_timestamp_us);
-        self.iat_stats.update(packet, fwd, last_timestamp_us);
-        self.header_len_stats.update(packet, fwd, last_timestamp_us);
-        self.payload_len_stats
-            .update(packet, fwd, last_timestamp_us);
-        self.bulk_stats.update(packet, fwd, last_timestamp_us);
-        self.subflow_stats.update(packet, fwd, last_timestamp_us);
-        self.active_idle_stats
-            .update(packet, fwd, last_timestamp_us);
-        // Protocol is part of the flow key. Non-TCP packets carry no TCP
-        // state, and an empty window summary exports the same zeros.
-        if packet.protocol == ip_protocol::TCP {
-            self.tcp_flags_stats.update(packet, fwd, last_timestamp_us);
-            self.retransmission_stats
-                .update(packet, fwd, last_timestamp_us);
-            self.tcp_quality_stats
-                .update(packet, fwd, last_timestamp_us);
-            self.window_size_stats
-                .update(packet, fwd, last_timestamp_us);
-        } else {
-            self.icmp_stats.update(packet, fwd, last_timestamp_us);
-        }
-        is_terminated
+        let last = self.basic_flow.last_timestamp_us;
+        self.packet_len_stats.update(packet, fwd, last);
+        self.header_len_stats.update(packet, fwd, last);
+        self.payload_len_stats.update(packet, fwd, last);
+        self.update_without_lengths(packet, fwd)
     }
 
     fn close_flow(&mut self, timestamp_us: i64, cause: FlowExpireCause) {

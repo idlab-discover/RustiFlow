@@ -40,7 +40,16 @@ ordinary state before applying the next packet. `BasicFlow` continues to
 control expiry. Closed streams and early snapshots carry their close time
 through the export queue. The encoder reconstructs and finalizes their
 statistics on the stack, keeping full records off the receive worker's
-heap during a wave of expirations. Other protocols start with full state.
+heap during a wave of expirations.
+
+Bidirectional flows and other protocols use ordinary timing, TCP and
+lifecycle state. While all three sizes stay constant across both
+directions, a pair of counters suffices to reconstruct each distribution.
+The first distinct size restores the accumulated statistics before the
+packet is processed. Snapshots and TCP termination preserve the same
+counts, totals and variances. Once sizes vary, updates use the regular
+statistics for the rest of that flow.
+
 The smaller inline entry trades extra allocation on expanded flows
 for better locality on streams. Test the actual protocol and direction mix.
 

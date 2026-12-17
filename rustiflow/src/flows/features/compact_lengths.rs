@@ -2,6 +2,8 @@
 //! three distributions. Keep exact Welford states once any size changes.
 use super::{
     header_stats::HeaderLengthStats,
+    packet_stats::PacketLengthStats,
+    payload_stats::PayloadLengthStats,
     util::{FeatureStats, FlowFeature},
 };
 use crate::packet_features::PacketFeatures;
@@ -11,6 +13,62 @@ struct Sizes {
     packet: u16,
     payload: u16,
     header: u8,
+}
+
+impl From<&PacketFeatures> for Sizes {
+    fn from(packet: &PacketFeatures) -> Self {
+        Self {
+            packet: packet.length,
+            payload: packet.data_length,
+            header: packet.header_length,
+        }
+    }
+}
+
+/// A constant prefix in both directions needs just two counts. If a
+/// length changes, restore all per-direction and combined statistics
+/// before adding that first distinct sample in its original order.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ConstantLengths {
+    sizes: Sizes,
+    fwd: i64,
+    bwd: i64,
+}
+
+impl ConstantLengths {
+    pub fn observe(&mut self, packet: &PacketFeatures, forward: bool) -> bool {
+        let sample = Sizes::from(packet);
+        let count = self.fwd + self.bwd;
+        if count == 0 {
+            self.sizes = sample;
+        } else if sample != self.sizes || count >= 1 << 37 {
+            return false;
+        }
+        let count = if forward {
+            &mut self.fwd
+        } else {
+            &mut self.bwd
+        };
+        *count += 1;
+        true
+    }
+
+    pub fn restore(
+        self,
+        packets: &mut PacketLengthStats,
+        headers: &mut HeaderLengthStats,
+        payload: &mut PayloadLengthStats,
+    ) {
+        let Self { sizes, fwd, bwd } = self;
+        packets.fwd_packet_len = FeatureStats::repeated(sizes.packet, fwd);
+        packets.bwd_packet_len = FeatureStats::repeated(sizes.packet, bwd);
+        *headers = HeaderLengthStats::constant(sizes.header, fwd, bwd);
+        payload.payload_len = FeatureStats::repeated(sizes.payload, fwd + bwd);
+        payload.fwd_payload_len = FeatureStats::repeated(sizes.payload, fwd);
+        payload.bwd_payload_len = FeatureStats::repeated(sizes.payload, bwd);
+        payload.fwd_non_zero_payload_packets = if sizes.payload == 0 { 0 } else { fwd };
+        payload.bwd_non_zero_payload_packets = if sizes.payload == 0 { 0 } else { bwd };
+    }
 }
 
 #[derive(Clone)]
@@ -26,7 +84,7 @@ impl Summaries {
         Self {
             packets: FeatureStats::repeated(sizes.packet, n),
             payload: FeatureStats::repeated(sizes.payload, n),
-            headers: HeaderLengthStats::forward(sizes.header, n),
+            headers: HeaderLengthStats::constant(sizes.header, n, 0),
             nonempty: if sizes.payload == 0 { 0 } else { n },
         }
     }
@@ -53,6 +111,13 @@ impl ForwardLengths {
         Self(Distribution::Constant(Sizes::default(), 0))
     }
 
+    pub fn constant(&self) -> Option<ConstantLengths> {
+        match self.0 {
+            Distribution::Constant(sizes, fwd) => Some(ConstantLengths { sizes, fwd, bwd: 0 }),
+            Distribution::Varying(_) => None,
+        }
+    }
+
     pub fn count(&self) -> i64 {
         match &self.0 {
             Distribution::Constant(_, n) => *n,
@@ -63,11 +128,7 @@ impl ForwardLengths {
     pub fn observe(&mut self, packet: &PacketFeatures, previous: i64) {
         match &mut self.0 {
             Distribution::Constant(sizes, n) => {
-                let sample = Sizes {
-                    packet: packet.length,
-                    payload: packet.data_length,
-                    header: packet.header_length,
-                };
+                let sample = Sizes::from(packet);
                 if *n == 0 || *sizes == sample {
                     *sizes = sample;
                     *n += 1;
