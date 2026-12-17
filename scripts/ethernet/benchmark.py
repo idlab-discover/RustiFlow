@@ -76,6 +76,34 @@ def latency_summary(log):
                 max_age_us=maximum, age_us_log2=bins)
 
 
+def age_summary(log, queues, expected):
+    """Validate packet-weighted group bounds, including any empty queues."""
+    counts = [0] * 32
+    groups = maximum = 0
+    workers = set()
+    for row in re.findall(
+            r"Verbs age queue=(\d+) packets=(\d+) groups=(\d+) upper_us=(\d+) "
+            r"packets_by_bound=(\[[0-9, ]+\])", log):
+        queue, packets, n, bound = map(int, row[:4])
+        buckets = json.loads(row[4])
+        if (queue in workers or not 0 <= queue < queues or len(buckets) != len(counts)
+                or sum(buckets) != packets or n > packets or bool(n) != bool(packets)
+                or bool(bound) != bool(packets)):
+            raise RuntimeError("invalid feature age bounds")
+        if packets:
+            highest = min(bound.bit_length() - 1, len(counts) - 1)
+            if not buckets[highest] or any(buckets[highest + 1:]):
+                raise RuntimeError("maximum inconsistent with age bounds")
+        workers.add(queue)
+        groups += n
+        maximum = max(maximum, bound)
+        for i, count in enumerate(buckets):
+            counts[i] += count
+    if len(workers) != queues or sum(counts) != expected:
+        raise RuntimeError("incomplete coverage of feature age bounds")
+    return dict(packets=expected, groups=groups, upper_us=maximum, packets_by_bound=counts)
+
+
 def ordering_summary(log, queues, window_ns):
     rows = sorted(tuple(map(int, row)) for row in re.findall(
         r"Verbs ordering queue=(\d+) window_ns=(\d+) late=(\d+) forced=(\d+) remaining=(\d+)", log))
@@ -135,7 +163,7 @@ def receive(case):
     if case.get("staged_lookup"):
         os.environ["RUSTIFLOW_EXPERIMENT_STAGED_FLOW_LOOKUP"] = "1"
     if case.get("latency"):
-        os.environ["RUSTIFLOW_REALTIME_STATS"] = "latency"
+        os.environ["RUSTIFLOW_REALTIME_STATS"] = "bounded" if case.get("age_bound") else "latency"
     if case.get("verbs_queues"):
         os.environ["RUSTIFLOW_EXPERIMENT_INGRESS"] = "verbs"
         os.environ["RUSTIFLOW_VERBS_REORDER_NS"] = str(case.get("reorder_ns", 0))
@@ -199,6 +227,11 @@ def receive(case):
         if latency["before_detach"] + latency["during_shutdown"] != expected:
             raise RuntimeError("feature update counts differ from capture totals")
         summary["latency"] = latency
+        if case.get("age_bound"):
+            bounds = age_summary(log, args.verbs_queues, expected)
+            if bounds["upper_us"] < latency["max_age_us"]:
+                raise RuntimeError("group bound below observed sample")
+            summary["age_bounds"] = bounds
     summary.update(csv_summary(export_path(args), case.get("verbs_flows"),
                                case.get("verbs_profile", "udp"), args.active_timeout))
     summary.update(remote_dir=str(args.out),
@@ -540,6 +573,8 @@ def parse_args(argv):
                         help="request prefetch on a staged-flow-lookup build")
     parser.add_argument("--csv-queue-capacity", type=int, help="pending CSV records per encoder")
     parser.add_argument("--latency", action="store_true", help="sample live feature update age")
+    parser.add_argument("--age-bound", action="store_true",
+                        help="also bound the feature age of every update group on verbs ingress")
     parser.add_argument("--wire-samples", action="store_true",
                         help="record approximately one-second physical RX intervals during capture")
     parser.add_argument("--calibrate-only", action="store_true")
@@ -573,6 +608,10 @@ def parse_args(argv):
         parser.error("--reserve-per-queue requires --verbs-queues and nonnegative capacity")
     if args.reorder_ns and (not args.verbs_queues or not 1 <= args.reorder_ns <= 1_000_000):
         parser.error("--reorder-ns requires --verbs-queues and a window from 0 to 1000000 ns")
+    if args.age_bound:
+        if not args.verbs_queues:
+            parser.error("--age-bound requires --verbs-queues")
+        args.latency = True
     if (args.rx_cpus or args.separate_aux) and not args.verbs_queues:
         parser.error("receiver CPU selection requires --verbs-queues")
     if args.poll_nice is not None and (not args.verbs_queues or not -20 <= args.poll_nice <= 19):

@@ -97,6 +97,13 @@ The workstation saves a manifest, TX reports, RX deltas and summary JSON in each
   attempt and repeat in a fresh directory. The runner never assumes a
   decrease is a wrap or adds an inferred number of missing packets.
 - Add `--latency` to sample feature-update age every 1,021 packets per shard. The log2 histogram uses microseconds (bin 0 includes zero). `before_detach` includes the quiet interval between generator stop and capture shutdown. Check the histogram and maximum as well as `during_shutdown` to detect backlog.
+- With `--verbs-queues N`, add `--age-bound` to cover every parsed packet.
+  It enables `--latency` and reports `age_bounds` in `summary.json`.
+  `upper_us` is the maximum of the [group bounds](profiling/verbs.md#feature-age-bounds).
+  `packets_by_bound` is a log2 histogram weighted by packets. The runner
+  checks coverage across all queues and rejects a bound below an observed
+  sample. This measures completion of flow updates, excluding any later
+  wait for flow expiry and CSV output.
 - To exercise live CSV writing, try `--seconds 30 --active-timeout 4`.
   RustiFlow expires an active flow once its age in whole seconds is greater
   than the threshold. Each packet belongs to one finalized record. The

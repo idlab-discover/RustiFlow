@@ -457,6 +457,8 @@ and count updates during shutdown. Tier 2 accepts named size profiles and
 exact Ethernet lengths from 64 to 9018 bytes including FCS. For example,
 `--size 230 --rate 200` targets 100 Mpps. Use
 `--verbs-queues 16` only with the dedicated direct receiver described above.
+On that receiver, `--age-bound` enables sampling and conservative bounds
+for every packet processed during the trial.
 Try `--seconds 30 --active-timeout 4` to exercise live CSV turnover and
 measure how many packets are exported in expired flows. Add `--wire-samples`
 to save physical RX rates for approximately one-second intervals.

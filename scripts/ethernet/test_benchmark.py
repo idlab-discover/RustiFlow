@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import call, patch
 
-from benchmark import (campaign, latency_summary, ordering_summary, parse_args, place_receiver, prepare,
+from benchmark import (age_summary, campaign, latency_summary, ordering_summary, parse_args, place_receiver, prepare,
                        synchronized_senders, trial)
 
 
@@ -50,6 +50,33 @@ class BenchmarkTest(unittest.TestCase):
         for invalid in [["32"], ["-1", *queues], ["1000001", *queues]]:
             with self.subTest(invalid=invalid), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 parse_args([*args, *invalid])
+
+    def test_bounds_imply_sampling_and_require_direct_ingress(self):
+        from contextlib import redirect_stderr
+        import io
+        args = ["--sender", "sender", "--receiver", "receiver", "--tx", "eth1", "--rx", "eth2",
+                "--workdir", "lab", "--out", str(self.args.out), "--rate", "200", "--age-bound"]
+        self.assertFalse(self.args.age_bound)
+        self.assertTrue(parse_args([*args, "--verbs-queues", "2"]).latency)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parse_args(args)
+
+    def test_bounds_cover_every_update_exactly_once(self):
+        def log(queue, packets, groups, maximum, counts):
+            return (f"Verbs age queue={queue} packets={packets} groups={groups} "
+                    f"upper_us={maximum} packets_by_bound={counts}\n")
+        first = log(0, 3, 2, 15, [0, 2, 0, 1] + [0] * 28)
+        last = log(1, 2, 1, 2, [0, 2] + [0] * 30)
+        idle = log(2, 0, 0, 0, [0] * 32)
+        self.assertEqual(age_summary(last + idle + first, 3, 5),
+                         dict(packets=5, groups=3, upper_us=15,
+                              packets_by_bound=[0, 4, 0, 1] + [0] * 28))
+        for bad in [first + last, first + first + idle, (last + first + idle).replace("15", "16"),
+                    first + last + log(2, 0, 1, 0, [0] * 32), first + last + log(2, 0, 0, 0, [0])]:
+            with self.assertRaises(RuntimeError):
+                age_summary(bad, 3, 5)
+        with self.assertRaises(RuntimeError):
+            age_summary(first + last + idle, 3, 6)
 
     def test_ordering_metrics_require_each_drained_queue_once(self):
         one = "Verbs ordering queue=1 window_ns=1024 late=3 forced=2 remaining=0\n"
