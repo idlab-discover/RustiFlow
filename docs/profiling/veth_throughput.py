@@ -30,7 +30,7 @@ if [[ "$7" -gt 1 ]]; then
 fi
 capture=(realtime cap0)
 if [[ "$6" == ingress ]]; then capture+=(--ingress-only); fi
-taskset -c "$1" /rustiflow -f rustiflow --threads 8 --export-path /tmp/result.parquet \
+taskset -c "$1" /rustiflow -f rustiflow --threads "${CAPTURE_WORKERS:-8}" --export-path /tmp/result.parquet \
     "${capture[@]}" >/tmp/capture.log 2>&1 &
 pid=$!
 trap 'cat /tmp/capture.log >&2' EXIT
@@ -40,10 +40,14 @@ for i in {1..300}; do
     sleep 0.02
 done
 grep -q 'Waiting for Ctrl-C' /tmp/capture.log
+read -ra before </proc/"$pid"/stat
 taskset -c "$SENDER_CPUS" /bench/sender "${@:2}" >&2
+read -ra after </proc/"$pid"/stat
 kill -INT "$pid"
+echo "app_ticks=$((after[13]+after[14]-before[13]-before[14]))" >&2
 wait "$pid"
 echo "close_ns=$(/bench/sender)" >&2
+echo "ticks_per_second=$(getconf CLK_TCK)" >&2
 for counter in rx_packets tx_packets rx_bytes tx_bytes; do
     echo "$counter=$(cat /sys/class/net/cap0/statistics/$counter)" >&2
 done
@@ -137,12 +141,15 @@ def main():
     parser.add_argument("--senders", type=int, default=8, help="number of pinned senders")
     parser.add_argument("--sender-cpus", help="taskset CPU list for senders (default: start at CPU 0)")
     parser.add_argument("--capture-cpus", default="8-15,24-31")
+    parser.add_argument("--workers", type=int, default=8, help="requested RustiFlow shard count")
     args = parser.parse_args()
     args.mixed = args.mixed or args.ack_replies
     reply_bytes = HEADER_BYTES if args.ack_replies else args.frame_bytes
     if not (62 <= args.frame_bytes <= 9014 and 1 <= args.passes <= 30_000 and 1 <= args.senders <= 64):
         parser.error("requires 62–9014 bytes, 1–30000 passes and 1–64 senders")
     sender_cpus = args.sender_cpus or f"0-{args.senders - 1}"
+    if not 1 <= args.workers <= 255:
+        parser.error("workers must be between 1 and 255")
     if args.mixed and args.frame_bytes <= HEADER_BYTES:
         parser.error("mixed traffic needs at least 75 bytes for IPv6 with TCP data")
     if not 1 <= args.fanout <= 128:
@@ -178,6 +185,7 @@ def main():
             "-v", f"{work}:/bench:ro", "-v", f"{binary}:/rustiflow:ro", "-v", f"{objects}:/objects:ro",
             "-e", "RUSTIFLOW_EBPF_DIR=/objects", "-e", "RUST_LOG=info",
             "-e", f"SENDER_CPUS={sender_cpus}",
+            "-e", f"CAPTURE_WORKERS={args.workers}",
             "-e", "RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE",
             "-e", "RUSTIFLOW_EXPERIMENT_STAGED_FLOW_LOOKUP",
             "archlinux:base", "bash", "-c", TRIAL, "trial", args.capture_cpus,
@@ -218,6 +226,8 @@ def main():
     else:
         print(f"{args.flows} flows, {packets} frames, {args.fanout} port pairs per seed")
     directions = "RX + TX" if args.both_hooks else "RX"
+    cpu_ns = counters["app_ticks"] * 1e9 / counters["ticks_per_second"]
+    print(f"Capture process CPU during send {cpu_ns / packets:.2f} ns/frame")
     for label, key in [("delivery", "end_ns"), ("through writer close", "close_ns")]:
         ns = counters[key] - counters["start_ns"]
         print(f"{label} {ns / 1e9:.3f} s, {packets * 1000 / ns:.3f} Mpps, "

@@ -91,8 +91,9 @@ At 1,514 bytes forward the mean frame size is 794 bytes. The two hooks
 can be drained in either order, so the trial checks for one TCP direction
 without payload regardless of which direction RustiFlow saw first.
 
-The runner requests eight flow workers, capped by the number of logical CPUs
-available to the capture process. It checks veth frames and bytes separately
+The runner requests eight flow workers by default. Change this with
+`--workers`, subject to the logical CPU count available to the capture
+process. It checks veth frames and bytes separately
 for RX and TX, TC counters by hook and family, schema width, distinct flows,
 direction counts, IP and payload bytes, protocol totals, ACK and PSH counts, advertised
 windows and zero retransmissions.
@@ -102,6 +103,11 @@ after capture shutdown and writer close. Both rates count veth RX bytes (RX
 plus TX with `--both-hooks`), excluding FCS, preamble and interframe gap.
 Traffic generation shares the host with capture. These trials cannot
 validate a physical NIC.
+
+The CPU figure uses the difference in the capture process's user and system
+ticks in `/proc/PID/stat` around the sender command. It includes all capture
+threads and excludes the final drain, the sender and kernel work charged to
+other tasks. Use longer trials to reduce tick rounding and startup effects.
 
 The runner forwards `RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE` from the host.
 For example, prefix the command with `RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE=2048`
