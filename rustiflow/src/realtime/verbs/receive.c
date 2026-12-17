@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { DEPTH = 32768, MAX_QUEUES = 32 };
+enum { DEPTH = 32768, MAX_QUEUES = 32, RSS_SLOTS = 1024 };
 
 struct queue {
     struct ibv_cq_ex *cq;
@@ -122,8 +122,33 @@ static int init_queue(struct receiver *rx, struct queue *q, unsigned stride) {
     return ibv_post_wq_recv(q->wq, q->wr, &bad);
 }
 
+// The indirection table needs a power of two entries. Its queue count can
+// be smaller. Repeat the queues evenly so their weights differ by at most
+// one slot. Keep the original table for power-of-two worker counts.
+static int init_table(struct receiver *rx) {
+    unsigned slots = rx->count;
+    if (slots & (slots - 1)) {
+        struct ibv_device_attr_ex attr = {0};
+        int rc = ibv_query_device_ex(rx->ctx, NULL, &attr);
+        if (rc) return rc;
+        slots = RSS_SLOTS;
+        while (slots > attr.rss_caps.max_rwq_indirection_table_size)
+            slots /= 2;
+        if (slots < rx->count) return EOPNOTSUPP;
+    }
+    struct ibv_wq *wqs[RSS_SLOTS];
+    for (unsigned i = 0; i < slots; i++)
+        wqs[i] = rx->queues[i % rx->count].wq;
+    struct ibv_rwq_ind_table_init_attr ta = {
+        .log_ind_tbl_size = __builtin_ctz(slots),
+        .ind_tbl = wqs,
+    };
+    rx->table = ibv_create_rwq_ind_table(rx->ctx, &ta);
+    return rx->table ? 0 : (errno ? errno : EIO);
+}
+
 struct receiver *rf_open(const char *device, unsigned count, unsigned stride) {
-    if (!count || count > MAX_QUEUES || (count & (count - 1)) || !stride || stride > 16384) {
+    if (!count || count > MAX_QUEUES || !stride || stride > 16384) {
         errno = EINVAL;
         return NULL;
     }
@@ -143,21 +168,18 @@ struct receiver *rf_open(const char *device, unsigned count, unsigned stride) {
     if (!rx->ctx) goto fail;
     rx->pd = ibv_alloc_pd(rx->ctx);
     if (!rx->pd) goto fail;
-    struct ibv_wq *wqs[MAX_QUEUES];
     for (unsigned i = 0; i < count; i++) {
         int rc = init_queue(rx, &rx->queues[i], stride);
         if (rc) {
             errno = rc;
             goto fail;
         }
-        wqs[i] = rx->queues[i].wq;
     }
-    struct ibv_rwq_ind_table_init_attr ta = {
-        .log_ind_tbl_size = __builtin_ctz(count),
-        .ind_tbl = wqs,
-    };
-    rx->table = ibv_create_rwq_ind_table(rx->ctx, &ta);
-    if (!rx->table) goto fail;
+    int rc = init_table(rx);
+    if (rc) {
+        errno = rc;
+        goto fail;
+    }
     // A repeating 16-bit Toeplitz key makes the address and port
     // contributions invariant under exchanging the two endpoints.
     uint8_t key[40];

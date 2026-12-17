@@ -29,7 +29,7 @@ sudo -n env RUSTIFLOW_EXPERIMENT_INGRESS=verbs RUSTIFLOW_REALTIME_STATS=latency 
   --export-path flows.csv realtime "$RX" --ingress-only
 ```
 
-Set `--threads` explicitly to a power of two from 1 to 32. Each worker polls
+Set `--threads` explicitly to a value from 1 to 32. Each worker polls
 one receive queue on one of the first allowed logical CPUs, in ascending
 order. Use `taskset` to choose that set. Busy polling uses those CPUs even
 at idle. Each queue registers 32,768 buffers, each sized to MTU plus 18
@@ -37,6 +37,13 @@ bytes rounded up to 256 bytes. At MTU 1500 this costs 48 MiB per queue
 before descriptors and flow state. `RUSTIFLOW_VERBS_RESERVE_PER_QUEUE`
 reserves initial flow-table entries per queue (4096 by default, 0 to grow
 on demand). This is a capacity hint, not a limit.
+
+With a power-of-two worker count, the receive indirection table contains
+one slot per queue. Otherwise the receiver uses the largest supported
+power of two up to 1024 slots, assigning slots to queues in turn. Each
+queue gets the same number of slots or one extra. This lets you leave
+whole cores free for export. Compare packet counts per queue because
+traffic distribution can still be uneven.
 
 ## Semantics and checks
 

@@ -64,8 +64,8 @@ pub(super) struct Queue {
 
 pub(super) fn open(interface: &str, count: usize) -> anyhow::Result<(Receiver, Vec<Queue>)> {
     ensure!(
-        count.is_power_of_two() && count <= 32,
-        "verbs requires --threads 1, 2, 4, 8, 16 or 32"
+        (1..=32).contains(&count),
+        "verbs requires --threads between 1 and 32"
     );
     ensure!(
         !interface.contains('/') && !matches!(interface, "" | "." | ".."),
@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_queue_counts_before_opening_hardware() {
-        for count in [0, 3, 12, 64, usize::MAX] {
+        for count in [0, 33, 64, usize::MAX] {
             let Err(error) = open("lo", count) else {
                 panic!("unexpected receiver");
             };
@@ -269,8 +269,8 @@ mod tests {
 
     #[test]
     fn rejects_paths_in_place_of_interface_names() {
-        for name in ["/tmp", "a/b", ".", "..", ""] {
-            let Err(error) = open(name, 1) else {
+        for (name, count) in [("/tmp", 1), ("a/b", 3), (".", 12), ("..", 28), ("", 32)] {
+            let Err(error) = open(name, count) else {
                 panic!("unexpected receiver");
             };
             assert_eq!(error.to_string(), "unknown interface");

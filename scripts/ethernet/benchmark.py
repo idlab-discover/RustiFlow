@@ -511,7 +511,7 @@ def parse_args(argv):
     parser.add_argument("--verbs-flows", type=int, help="use verbs TX with N randomized tuples")
     parser.add_argument("--verbs-profile", choices=("udp", "tcp-pairs", "mixed-pairs", *STREAM_PROFILES),
                         default="udp", help="generate one-way UDP or both IP directions of each tuple")
-    parser.add_argument("--verbs-queues", type=int, choices=(1, 2, 4, 8, 16, 32),
+    parser.add_argument("--verbs-queues", type=int, choices=range(1, 33), metavar="N",
                         help="divert unicast IP traffic to hardware queues on an isolated receiver")
     parser.add_argument("--reserve-per-queue", type=int, help="initial flow capacity per verbs queue")
     parser.add_argument("--reorder-ns", type=int, default=0,

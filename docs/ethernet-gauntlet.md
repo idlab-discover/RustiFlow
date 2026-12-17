@@ -122,7 +122,14 @@ with one distinct CPU per queue to compare cache domains, for example
 child's existing masks after startup and changes only its threads before
 traffic begins. `--separate-aux` confines the other receiver threads to
 the remaining CPUs. Record the SMT topology too. Logical CPUs on the same
-core still share execution resources.
+core still share execution resources. On two groups of eight cores with
+SMT siblings 16 IDs apart, the following choice leaves both threads of
+cores 7 and 15 for other receiver work.
+
+```bash
+--verbs-queues 28 --separate-aux \
+  --rx-cpus 0,1,2,3,4,5,6,8,9,10,11,12,13,14,16,17,18,19,20,21,22,24,25,26,27,28,29,30
+```
 
 On a fully occupied receiver, compare the default scheduler settings with
 `--poll-nice -5`. The privileged controller applies and verifies the Linux
