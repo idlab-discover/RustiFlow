@@ -122,8 +122,8 @@ mod tests {
             FlowExpireCause::IdleTimeout
         );
         assert_eq!(
-            exported_flow.flow_key,
-            "192.168.1.1:12345-192.168.1.2:443-6".to_string()
+            exported_flow.flow_key().to_string(),
+            "192.168.1.1:12345-192.168.1.2:443-6"
         );
     }
 
@@ -240,11 +240,11 @@ mod tests {
             let exported_flow = rx.recv().await.expect("expected exported flow");
             assert_eq!(
                 (
-                    exported_flow.basic_flow.flow_key,
+                    exported_flow.basic_flow.flow_key(),
                     exported_flow.packet_stats.fwd_packet_len.get_count(),
                     exported_flow.packet_stats.bwd_packet_len.get_count(),
                 ),
-                (initiator.flow_key_value().to_string(), 2, 1)
+                (initiator.flow_key_value(), 2, 1)
             );
             assert!(rx.try_recv().is_err());
         }

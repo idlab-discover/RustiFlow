@@ -1,3 +1,4 @@
+use crate::flow_key::FlowKey;
 use chrono::{DateTime, Utc};
 use std::{fmt::Write, net::IpAddr};
 
@@ -6,6 +7,7 @@ pub enum Value<'a> {
     Integer(i64),
     Float(f64),
     Text(&'a str),
+    FlowKey(&'a FlowKey),
     Address(IpAddr),
     Timestamp(DateTime<Utc>),
 }
@@ -27,6 +29,11 @@ impl From<f64> for Value<'_> {
 impl<'a> From<&'a str> for Value<'a> {
     fn from(value: &'a str) -> Self {
         Self::Text(value)
+    }
+}
+impl<'a> From<&'a FlowKey> for Value<'a> {
+    fn from(key: &'a FlowKey) -> Self {
+        Self::FlowKey(key)
     }
 }
 impl From<IpAddr> for Value<'_> {
@@ -67,6 +74,7 @@ impl Record for CsvRow<'_> {
             Value::Integer(n) => push_i64_digits(self.chunk, n),
             Value::Float(n) => append_float(self.chunk, n),
             Value::Text(s) => self.chunk.push_str(s),
+            Value::FlowKey(key) => write!(self.chunk, "{key}").expect("writing to String"),
             Value::Address(ip) => write!(self.chunk, "{ip}").expect("writing to String"),
             Value::Timestamp(ts) => write!(self.chunk, "{ts}").expect("writing to String"),
         }

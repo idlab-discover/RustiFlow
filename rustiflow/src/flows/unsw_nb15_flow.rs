@@ -238,7 +238,7 @@ impl Flow for UnswNb15Flow {
     const USES_CONNECTION_HISTORY: bool = true;
 
     fn new(
-        key: String,
+        key: impl Into<Option<String>>,
         source: IpAddr,
         source_port: u16,
         destination: IpAddr,

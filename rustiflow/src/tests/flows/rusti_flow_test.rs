@@ -60,7 +60,7 @@ mod tests {
 
         let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
         for protocol in [ip_protocol::UDP, ip_protocol::ICMP] {
-            let mut flow = RustiFlow::new("test".into(), ip, 0, ip, 0, protocol, 0);
+            let mut flow = RustiFlow::new("test".to_owned(), ip, 0, ip, 0, protocol, 0);
             let is_icmp = protocol == ip_protocol::ICMP;
             for forward in [true, false] {
                 let packet = PacketFeatures {
@@ -100,7 +100,7 @@ mod tests {
         use crate::flows::cic_flow::CicFlow;
 
         let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
-        let mut flow = CicFlow::new("cic".into(), ip, 1234, ip, 80, 6, 0);
+        let mut flow = CicFlow::new("cic".to_owned(), ip, 1234, ip, 80, 6, 0);
         for (forward, header_length, window_size) in
             [(true, 32, 0), (false, 24, 1024), (true, 20, 4096)]
         {

@@ -34,7 +34,7 @@ impl CiddsFlow {
 
 impl Flow for CiddsFlow {
     fn new(
-        flow_id: String,
+        flow_id: impl Into<Option<String>>,
         ipv4_source: IpAddr,
         port_source: u16,
         ipv4_destination: IpAddr,

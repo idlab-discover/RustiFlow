@@ -80,7 +80,10 @@ mod tests {
 
         let established_http_flow = flows
             .iter()
-            .find(|flow| flow.basic_flow.flow_key == "192.168.126.228:54122-192.168.126.224:80-6")
+            .find(|flow| {
+                flow.basic_flow.flow_key().to_string()
+                    == "192.168.126.228:54122-192.168.126.224:80-6"
+            })
             .expect("expected established HTTP flow in fixture");
         assert_eq!(established_http_flow.packet_len_stats.flow_count(), 10);
         assert_eq!(
@@ -108,7 +111,9 @@ mod tests {
 
         let icmp_flow = flows
             .iter()
-            .find(|flow| flow.basic_flow.flow_key == "192.168.126.228:0-192.168.126.224:0-1")
+            .find(|flow| {
+                flow.basic_flow.flow_key().to_string() == "192.168.126.228:0-192.168.126.224:0-1"
+            })
             .expect("expected ICMP flow in fixture");
         assert_eq!(icmp_flow.packet_len_stats.flow_count(), 4);
         assert_eq!(icmp_flow.icmp_stats.get_type(), 8);
@@ -157,7 +162,10 @@ mod tests {
 
         let tcp_port_80_flow = flows
             .iter()
-            .find(|flow| flow.basic_flow.flow_key == "192.168.177.151:48385-192.168.126.204:80-6")
+            .find(|flow| {
+                flow.basic_flow.flow_key().to_string()
+                    == "192.168.177.151:48385-192.168.126.204:80-6"
+            })
             .expect("expected TCP port 80 response flow in fixture");
         assert_eq!(tcp_port_80_flow.packet_len_stats.flow_count(), 2);
         assert_eq!(
@@ -171,7 +179,9 @@ mod tests {
 
         let icmp_flow = flows
             .iter()
-            .find(|flow| flow.basic_flow.flow_key == "192.168.177.151:0-192.168.126.204:0-1")
+            .find(|flow| {
+                flow.basic_flow.flow_key().to_string() == "192.168.177.151:0-192.168.126.204:0-1"
+            })
             .expect("expected ICMP response flow in fixture");
         assert_eq!(icmp_flow.packet_len_stats.flow_count(), 22);
         assert_eq!(icmp_flow.packet_len_stats.fwd_packet_len.get_count(), 2);

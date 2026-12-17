@@ -1,4 +1,4 @@
-use crate::flows::row::Record;
+use crate::{flow_key::FlowKey, flows::row::Record};
 use std::net::IpAddr;
 
 use chrono::{DateTime, Utc};
@@ -80,8 +80,9 @@ pub struct BasicFlow {
     fin_ack_fwd: Option<u32>,
     fin_ack_bwd: Option<u32>,
 
-    /// The unique identifier of the flow.
-    pub flow_key: String,
+    /// Table entries already store the endpoints. Only caller-supplied
+    /// labels need a separate string.
+    flow_id: Option<String>,
     /// The destination IP address of the flow.
     pub ip_destination: IpAddr,
     /// The source IP address of the flow.
@@ -93,6 +94,24 @@ pub struct BasicFlow {
 }
 
 impl BasicFlow {
+    pub fn flow_key(&self) -> FlowKey {
+        FlowKey::new(
+            self.ip_source,
+            self.port_source,
+            self.ip_destination,
+            self.port_destination,
+            self.protocol,
+        )
+    }
+
+    pub(super) fn write_flow_id(&self, output: &mut impl Record) {
+        if let Some(id) = self.flow_id.as_deref() {
+            output.field(id);
+        } else {
+            output.field(&self.flow_key());
+        }
+    }
+
     fn is_tcp(&self) -> bool {
         self.protocol == ip_protocol::TCP
     }
@@ -264,7 +283,7 @@ fn acknowledges(ack: Option<u32>, expected: Option<u32>) -> bool {
 
 impl Flow for BasicFlow {
     fn new(
-        flow_id: String,
+        flow_id: impl Into<Option<String>>,
         ip_source: IpAddr,
         port_source: u16,
         ip_destination: IpAddr,
@@ -273,7 +292,7 @@ impl Flow for BasicFlow {
         first_timestamp_us: i64,
     ) -> Self {
         BasicFlow {
-            flow_key: flow_id,
+            flow_id: flow_id.into(),
             ip_destination,
             ip_source,
             port_destination,
@@ -334,7 +353,7 @@ impl Flow for BasicFlow {
     }
 
     fn write_fields(&self, output: &mut impl Record) {
-        output.field(self.flow_key.as_str());
+        self.write_flow_id(output);
         output.field(self.ip_source);
         output.field(self.port_source);
         output.field(self.ip_destination);

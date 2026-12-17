@@ -59,7 +59,7 @@ pub struct CicFlow {
 
 impl Flow for CicFlow {
     fn new(
-        flow_key: String,
+        flow_key: impl Into<Option<String>>,
         ipv4_source: IpAddr,
         port_source: u16,
         ipv4_destination: IpAddr,
@@ -129,10 +129,10 @@ impl Flow for CicFlow {
     }
 
     fn write_fields(&self, output: &mut impl Record) {
+        self.basic_flow.write_flow_id(output);
         fields!(
             output,
             // Basic Info
-            self.basic_flow.flow_key.as_str(),
             self.basic_flow.ip_source,
             self.basic_flow.port_source,
             self.basic_flow.ip_destination,

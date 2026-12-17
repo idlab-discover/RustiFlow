@@ -47,7 +47,7 @@ pub struct RustiFlow {
 
 impl Flow for RustiFlow {
     fn new(
-        flow_id: String,
+        flow_id: impl Into<Option<String>>,
         ipv4_source: IpAddr,
         port_source: u16,
         ipv4_destination: IpAddr,
@@ -128,7 +128,7 @@ impl Flow for RustiFlow {
 
     fn write_fields(&self, output: &mut impl Record) {
         let duration_us = self.basic_flow.get_flow_duration_usec();
-        output.field(self.basic_flow.flow_key.as_str());
+        self.basic_flow.write_flow_id(output);
         output.field(self.basic_flow.ip_source);
         output.field(self.basic_flow.port_source);
         output.field(self.basic_flow.ip_destination);

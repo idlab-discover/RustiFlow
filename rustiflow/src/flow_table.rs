@@ -361,7 +361,7 @@ where
             forward_key.canonicalize().1
         };
         let new_flow = T::new(
-            forward_key.to_string(),
+            None,
             forward_key.source.ip,
             forward_key.source.port,
             forward_key.destination.ip,

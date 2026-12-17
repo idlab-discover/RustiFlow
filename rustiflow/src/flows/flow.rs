@@ -29,7 +29,8 @@ pub trait Flow: Send + Sync + 'static + Clone {
     ///
     /// ### Arguments
     ///
-    /// * `flow_key` - A unique identifier for the flow.
+    /// * `flow_key` - An explicit identifier or `None` to format the forward
+    ///   endpoints and protocol only when an exporter needs the identifier.
     /// * `ipv4_source` - The source IPv4 address.
     /// * `port_source` - The source port.
     /// * `ipv4_destination` - The destination IPv4 address.
@@ -41,7 +42,7 @@ pub trait Flow: Send + Sync + 'static + Clone {
     ///
     /// Returns a new instance of `Flow`.
     fn new(
-        flow_key: String,
+        flow_key: impl Into<Option<String>>,
         ipv4_source: IpAddr,
         port_source: u16,
         ipv4_destination: IpAddr,

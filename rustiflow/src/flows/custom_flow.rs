@@ -25,7 +25,7 @@ pub struct CustomFlow {
 
 impl Flow for CustomFlow {
     fn new(
-        flow_id: String,
+        flow_id: impl Into<Option<String>>,
         ipv4_source: IpAddr,
         port_source: u16,
         ipv4_destination: IpAddr,
@@ -67,9 +67,9 @@ impl Flow for CustomFlow {
     }
 
     fn write_fields(&self, output: &mut impl Record) {
+        self.basic_flow.write_flow_id(output);
         fields!(
             output,
-            self.basic_flow.flow_key.as_str(),
             self.icmp_stats.get_type(),
             self.icmp_stats.get_code(),
             self.icmp_stats.echo_request_count,

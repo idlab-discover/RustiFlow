@@ -30,6 +30,25 @@ mod tests {
     }
 
     #[test]
+    fn generated_flow_ids_use_the_forward_tuple_and_preserve_explicit_labels() {
+        let client = "2001:db8::2".parse().unwrap();
+        let server = "2001:db8::1".parse().unwrap();
+        let make = |label| BasicFlow::new(label, client, 8080, server, 443, 6, 0);
+        let generated = make(None);
+        for (flow, expected) in [
+            (&generated, "2001:db8::2:8080-2001:db8::1:443-6"),
+            (&make(Some("label".to_owned())), "label"),
+            (&make(Some(String::new())), ""),
+        ] {
+            assert_eq!(flow.dump().split(',').next(), Some(expected));
+            assert_eq!(
+                flow.dump_without_contamination(),
+                generated.dump_without_contamination()
+            );
+        }
+    }
+
+    #[test]
     fn older_timestamps_do_not_expire_a_flow() {
         let mut flow = BasicFlow::new(
             "time-order".to_string(),

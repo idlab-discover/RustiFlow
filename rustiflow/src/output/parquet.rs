@@ -96,7 +96,7 @@ impl Record for Layout {
         self.types.push(match value {
             Value::Integer(_) => DataType::Int64,
             Value::Float(_) => DataType::Float64,
-            Value::Address(_) | Value::Text(_) => DataType::Utf8,
+            Value::Address(_) | Value::Text(_) | Value::FlowKey(_) => DataType::Utf8,
             Value::Timestamp(_) => DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
         });
     }
@@ -115,6 +115,10 @@ impl Record for BatchRow<'_> {
             (Some(Column::Integer(b)), Value::Timestamp(ts)) => b.push(ts.timestamp_micros()),
             (Some(Column::Text(b)), Value::Text(s)) => {
                 b.data.push_str(s);
+                b.ends.push(b.data.len());
+            }
+            (Some(Column::Text(b)), Value::FlowKey(key)) => {
+                write!(b.data, "{key}").expect("writing flow key to string");
                 b.ends.push(b.data.len());
             }
             (Some(Column::Text(b)), Value::Address(ip)) => {

@@ -40,7 +40,7 @@ impl NfFlow {
 
 impl Flow for NfFlow {
     fn new(
-        flow_id: String,
+        flow_id: impl Into<Option<String>>,
         ipv4_source: IpAddr,
         port_source: u16,
         ipv4_destination: IpAddr,
@@ -84,11 +84,11 @@ impl Flow for NfFlow {
     }
 
     fn write_fields(&self, output: &mut impl Record) {
+        self.basic_flow.write_flow_id(output);
         fields!(
             output,
             // NFlow Core Features
             // 6 features are missing: src_mac, src_oui, dst_mac, dst_oui, vlan_id, tunner_id
-            self.basic_flow.flow_key.as_str(),
             self.get_expiration_id(),
             self.basic_flow.ip_source,
             self.basic_flow.port_source,

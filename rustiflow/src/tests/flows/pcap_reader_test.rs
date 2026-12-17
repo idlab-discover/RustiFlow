@@ -126,7 +126,7 @@ mod tests {
         assert!(rx.is_closed(), "a shard outlived the failed capture");
         let mut flow_keys = Vec::new();
         while let Some(flow) = rx.recv().await {
-            flow_keys.push(flow.basic_flow.flow_key);
+            flow_keys.push(flow.basic_flow.flow_key().to_string());
         }
         assert_eq!(flow_keys, ["10.99.0.1:40000-10.99.0.2:53-17"]);
     }
@@ -260,7 +260,10 @@ mod tests {
                 "{error}"
             );
             let flow = rx.recv().await.unwrap();
-            assert_eq!(flow.basic_flow.flow_key, "10.99.0.1:40000-10.99.0.2:53-17");
+            assert_eq!(
+                flow.basic_flow.flow_key().to_string(),
+                "10.99.0.1:40000-10.99.0.2:53-17"
+            );
             assert_eq!(flow.packet_len_stats.flow_count(), 1);
             assert!(rx.recv().await.is_none());
         }
