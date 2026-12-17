@@ -19,9 +19,10 @@ use tokio::task::{JoinHandle, JoinSet};
 use zerocopy::{Immutable, IntoBytes};
 
 use super::{
-    compute_realtime_offset_us, decode_ipv4_event, decode_ipv6_event, log_source_stats,
-    queue_label, read_clock_us, spawn_shard_workers, DecodeEvent, FlowTableSettings, PipelineMode,
-    PipelineSettings, RealtimeSourceStats, SourceBatcher,
+    compute_realtime_offset_us, decode_ipv4_event, decode_ipv6_event, finish_shard_workers,
+    log_source_stats, queue_label, read_clock_us, source_reactors::finish_sources,
+    spawn_shard_workers, DecodeEvent, FlowTableSettings, PipelineMode, PipelineSettings,
+    RealtimeSourceStats, Shutdown, SourceBatcher,
 };
 use crate::{
     args::{ExportConfig, ReplayBenchArgs},
@@ -78,7 +79,7 @@ pub async fn replay_bench<T: Flow>(
     let settings = PipelineSettings::from_env(PipelineMode::Replay(config.features));
     let enable_source_stats = std::env::var_os("RUSTIFLOW_REALTIME_STATS").is_some();
     let shard_selector = ShardSelector::new(shard_count);
-    let shard_senders = spawn_shard_workers(
+    let (shard_senders, workers) = spawn_shard_workers(
         shard_count,
         &settings,
         &FlowTableSettings {
@@ -135,15 +136,16 @@ pub async fn replay_bench<T: Flow>(
     // every source has drained.
     drop(shard_senders);
 
-    while let Some(result) = handle_set.join_next().await {
-        if let Err(err) = result
-            .context("joining replay task")
-            .and_then(|inner| inner)
-        {
-            error!("Replay task failed: {:?}", err);
-        }
-    }
+    let sources = finish_sources(&mut handle_set, Shutdown::Drain).await;
+    let shards = finish_shard_workers(workers).await;
     output_task.await.context("output writer task failed")??;
+    sources?;
+    let processed = shards?;
+    anyhow::ensure!(
+        processed == replay_args.packets.get(),
+        "replay generated {} packets but flow shards processed {processed}",
+        replay_args.packets,
+    );
 
     let wall = wall_start.elapsed();
     let cpu = process_cpu_time()?.saturating_sub(cpu_start);

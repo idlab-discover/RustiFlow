@@ -227,7 +227,10 @@ impl SourceReactors {
     }
 }
 
-async fn finish_sources(tasks: &mut JoinSet<Result<()>>, shutdown: Shutdown) -> Result<()> {
+pub(super) async fn finish_sources(
+    tasks: &mut JoinSet<Result<()>>,
+    shutdown: Shutdown,
+) -> Result<()> {
     if shutdown != Shutdown::Drain {
         tasks.shutdown().await;
         return Ok(());

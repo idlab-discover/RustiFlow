@@ -164,7 +164,8 @@ Realtime capture is Linux-only and needs root or `CAP_BPF`, `CAP_NET_ADMIN` and
 
 Ctrl-C detaches the capture hooks, drains queued events, and finalizes the
 export. A busy capture can take time to finish writing. RustiFlow reports an
-error if the decoded event count differs from the kernel submission count.
+error if a flow worker fails or if the counts of kernel submissions, decoded
+events and packets processed by the flow workers disagree.
 When updating a manual installation, update the executable before replacing
 the eBPF objects.
 
@@ -373,6 +374,8 @@ cargo build --release
 
 - `mpps` covers the first replayed event through writer close, including the
   final export of all open flows, so use far more packets than flows.
+- Replay reports throughput only after all tasks succeed and the number of
+  packets processed by the flow workers matches the number generated.
 - `cpu_ns_per_packet` is whole-process CPU time over that interval. Event
   generation is excluded.
 - Events are spread uniformly over `--flows` flows. Even flows are TCP and odd

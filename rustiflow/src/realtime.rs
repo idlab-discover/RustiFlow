@@ -206,8 +206,9 @@ fn spawn_shard_workers<T: Flow>(
     settings: &PipelineSettings,
     flow_table_settings: &FlowTableSettings,
     exporter: &impl FlowSink<T>,
-) -> Vec<ShardBatchSender> {
+) -> (Vec<ShardBatchSender>, JoinSet<u64>) {
     debug!("Creating {} sharded FlowTables...", shard_count);
+    let mut workers = JoinSet::new();
     let shard_senders = (0..shard_count.get())
         .map(|_| {
             let (sender, mut rx) =
@@ -225,12 +226,14 @@ fn spawn_shard_workers<T: Flow>(
                 flow_table_settings.expiration_check_interval,
             );
 
-            tokio::spawn(async move {
+            workers.spawn(async move {
                 let mut last_timestamp = None;
+                let mut processed = 0;
                 while let Some(packet_batch) = rx.recv().await {
                     flow_table
                         .process_batch(&packet_batch, &mut canonicalizer)
                         .await;
+                    processed += packet_batch.len() as u64;
                     if let Some(packet) = packet_batch.last() {
                         last_timestamp = Some(packet.timestamp_us);
                     }
@@ -243,12 +246,32 @@ fn spawn_shard_workers<T: Flow>(
                 if let Some(timestamp) = last_timestamp {
                     flow_table.export_all_flows(timestamp).await;
                 }
+                processed
             });
             ShardBatchSender { sender, batch_pool }
         })
         .collect();
     debug!("Sharded FlowTables created");
-    shard_senders
+    (shard_senders, workers)
+}
+
+/// Keep draining the remaining shards after a failure so their writers can
+/// finalize. A panic or cancellation must invalidate the packet count.
+async fn finish_shard_workers(mut workers: JoinSet<u64>) -> anyhow::Result<u64> {
+    let mut processed = 0;
+    let mut failure = None;
+    while let Some(result) = workers.join_next().await {
+        match result {
+            Ok(count) => processed += count,
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    if let Some(error) = failure {
+        return Err(error).context("joining flow shard");
+    }
+    Ok(processed)
 }
 
 /// Decodes one raw ring-buffer record into packet features.
@@ -424,7 +447,7 @@ where
         PacketGraphMode::Disabled => (None, None),
     };
 
-    let shard_senders = spawn_shard_workers(
+    let (shard_senders, workers) = spawn_shard_workers(
         shard_count,
         &settings,
         &FlowTableSettings {
@@ -498,6 +521,7 @@ where
         Shutdown::Abort
     };
     let drain_result = reactors.shutdown(shutdown, &mut handle_set).await;
+    let shard_result = finish_shard_workers(workers).await;
     for (label, stats) in &source_stats {
         if let Some(stats) = stats.as_ref() {
             log_source_stats(label, stats);
@@ -507,12 +531,17 @@ where
     capture_result?;
     detach_result?;
     let decoded = drain_result?;
+    let processed = shard_result?;
     let totals = capture.log_totals()?;
     info!("Total dropped packets before exit: {}", totals.dropped);
     anyhow::ensure!(
         decoded == totals.submitted,
         "realtime capture submitted {} events but decoded {decoded}",
         totals.submitted,
+    );
+    anyhow::ensure!(
+        processed == decoded,
+        "realtime capture decoded {decoded} packets but flow shards processed {processed}",
     );
     Ok(totals.dropped)
 }
@@ -686,6 +715,77 @@ fn bump_memlock_rlimit() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flows::rusti_flow::RustiFlow;
+
+    #[tokio::test]
+    async fn shard_accounting_counts_packets_including_the_final_partial_batch() {
+        let (output, mut exports) = mpsc::channel::<RustiFlow>(8);
+        let settings = PipelineSettings {
+            shard_batch_size: 2,
+            shard_queue_capacity: 1,
+            source_dispatch_queue_capacity: 1,
+            recycle_shard_batches: true,
+            simd_keys: false,
+        };
+        let count = NonZeroUsize::new(2).unwrap();
+        let (senders, workers) = spawn_shard_workers(
+            count,
+            &settings,
+            &FlowTableSettings {
+                active_timeout: 60,
+                idle_timeout: 60,
+                early_export: None,
+                expiration_check_interval: 60,
+            },
+            &output,
+        );
+        drop(output);
+        let mut sources = JoinSet::new();
+        let mut batcher = SourceBatcher::new(
+            &mut sources,
+            &senders,
+            &ShardSelector::new(count),
+            &settings,
+            None,
+        );
+        drop(senders);
+        for timestamp_us in 1..=5 {
+            assert!(
+                batcher
+                    .push_event(|| Some(PacketFeatures {
+                        timestamp_us,
+                        protocol: 17,
+                        ..Default::default()
+                    }))
+                    .await
+            );
+        }
+        batcher.flush().await;
+        drop(batcher);
+        source_reactors::finish_sources(&mut sources, Shutdown::Drain)
+            .await
+            .unwrap();
+        assert_eq!(finish_shard_workers(workers).await.unwrap(), 5);
+        assert_eq!(
+            exports.recv().await.unwrap().packet_len_stats.flow_count(),
+            5
+        );
+        assert!(exports.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn cancelled_shard_invalidates_the_result_but_other_shards_finish() {
+        let mut workers = JoinSet::new();
+        workers.spawn(std::future::pending::<u64>()).abort();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        workers.spawn(async move {
+            tokio::task::yield_now().await;
+            sender.send(()).unwrap();
+            7
+        });
+        assert!(finish_shard_workers(workers).await.is_err());
+        receiver.await.unwrap();
+    }
 
     #[test]
     fn ring_decoders_require_exactly_one_packed_record() {
