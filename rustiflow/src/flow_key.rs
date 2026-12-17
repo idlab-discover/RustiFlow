@@ -127,7 +127,7 @@ impl ShardSelector {
     }
 
     /// Canonicalize only the hash input. The table still checks full flow keys.
-    #[inline]
+    #[inline(always)]
     pub fn shard_index(&self, packet: &PacketFeatures) -> usize {
         if self.shard_count.get() == 1 {
             return 0;
