@@ -83,24 +83,30 @@ async fn dispatch_packets(
     let mut decoded = 0;
     let mut next_check_time_us = None;
     let mut last_timestamp_us = None;
-    let result = loop {
-        let packet = match capture.next_packet() {
-            Ok(Some(packet)) => packet,
+    let result = 'read: loop {
+        let window = match capture.next_window() {
+            Ok(Some(window)) => window,
             Ok(None) => break Ok(decoded),
             Err(error) => break Err(error),
         };
-        // CaptureReader validates the timestamp before returning a packet.
-        let timestamp_us = packet.ts_sec * 1_000_000 + packet.ts_usec;
-        last_timestamp_us = Some(timestamp_us);
-        if next_check_time_us.is_none_or(|next_check| timestamp_us >= next_check) {
-            dispatcher.expire(timestamp_us).await?;
-            next_check_time_us = Some(timestamp_us.saturating_add(check_interval_us));
-        }
+        for packet in window {
+            let packet = match packet {
+                Ok(packet) => packet,
+                Err(error) => break 'read Err(error),
+            };
+            // CaptureReader validates the timestamp before returning a packet.
+            let timestamp_us = packet.ts_sec * 1_000_000 + packet.ts_usec;
+            last_timestamp_us = Some(timestamp_us);
+            if next_check_time_us.is_none_or(|next_check| timestamp_us >= next_check) {
+                dispatcher.expire(timestamp_us).await?;
+                next_check_time_us = Some(timestamp_us.saturating_add(check_interval_us));
+            }
 
-        if let Some(features) = decode_frame(packet.data, timestamp_us, capture_tcp_payload) {
-            decoded += 1;
-            if let Some(shard) = dispatcher.push(features) {
-                dispatcher.send_pending(shard).await?;
+            if let Some(features) = decode_frame(packet.data, timestamp_us, capture_tcp_payload) {
+                decoded += 1;
+                if let Some(shard) = dispatcher.push(features) {
+                    dispatcher.send_pending(shard).await?;
+                }
             }
         }
     };
@@ -216,37 +222,12 @@ impl CaptureReader {
         })
     }
 
-    fn next_packet(&mut self) -> anyhow::Result<Option<CapturedPacket<'_>>> {
-        // Walk complete classic records in the current window without advancing
-        // the iterator for every frame. Leave refill, partial records, modified
-        // pcap and pcapng to the normal streaming path.
-        if let CaptureFormat::Pcap {
-            big_endian,
-            modified: false,
-            nanosecond,
-            snaplen,
-        } = self.format
-        {
-            let buffer = &self.blocks.data()[self.cursor..];
-            let parsed = if big_endian {
-                pcap_parser::parse_pcap_frame_be(buffer)
-            } else {
-                pcap_parser::parse_pcap_frame(buffer)
-            };
-            if let Ok((rest, record)) = parsed {
-                let offset = self.blocks.consumed() + self.cursor;
-                self.cursor += buffer.len() - rest.len();
-                // Advance by the entire record, even when snaplen cuts the
-                // returned view short. Reborrow just the frame as below.
-                let start = self.cursor - record.data.len();
-                let packet = legacy_packet(record, nanosecond, snaplen, offset)?;
-                return Ok(Some(CapturedPacket {
-                    ts_sec: packet.ts_sec,
-                    ts_usec: packet.ts_usec,
-                    data: &self.blocks.data()[start..start + packet.data.len()],
-                }));
-            }
-        }
+    /// The streaming parser handles refills, incomplete records and the
+    /// first frame. Borrow the same window for all following complete
+    /// classic pcap records, without calling back into the reader per frame.
+    fn next_window(
+        &mut self,
+    ) -> anyhow::Result<Option<impl Iterator<Item = anyhow::Result<CapturedPacket<'_>>> + '_>> {
         loop {
             // Refill shifts only the incomplete tail. Shifting at half capacity
             // copies the unread half of the buffer on every full read.
@@ -293,11 +274,37 @@ impl CaptureReader {
             };
             let buffer = self.blocks.data();
             assert_eq!(buffer.as_ptr() as usize, buffer_start);
-            return Ok(Some(CapturedPacket {
+            let first = CapturedPacket {
                 ts_sec,
                 ts_usec,
                 data: &buffer[frame],
-            }));
+            };
+            let format = &self.format;
+            let cursor = &mut self.cursor;
+            let tail = std::iter::from_fn(move || {
+                let CaptureFormat::Pcap {
+                    big_endian,
+                    modified: false,
+                    nanosecond,
+                    snaplen,
+                } = *format
+                else {
+                    return None;
+                };
+                let bytes = &buffer[*cursor..];
+                // An incomplete frame must return to the streaming parser.
+                // Keep its bytes intact so refill and errors follow one path.
+                let (rest, record) = if big_endian {
+                    pcap_parser::parse_pcap_frame_be(bytes)
+                } else {
+                    pcap_parser::parse_pcap_frame(bytes)
+                }
+                .ok()?;
+                let record_offset = offset + *cursor;
+                *cursor = buffer.len() - rest.len();
+                Some(legacy_packet(record, nanosecond, snaplen, record_offset))
+            });
+            return Ok(Some(std::iter::once(Ok(first)).chain(tail)));
         }
     }
 }

@@ -237,12 +237,16 @@ mod tests {
             (0xa1b23c4d, 1_000_000_000),
             (0xa1b23c4d, u32::MAX),
         ] {
-            let (mut bytes, offset) = corrupt_record_after_one_packet_pcap();
-            // Replace the corrupt length record with two complete UDP records.
-            let record = bytes[24..offset].to_vec();
-            bytes.truncate(offset);
-            bytes.extend_from_slice(&record);
-            bytes.extend_from_slice(&record);
+            // The streaming parser handles the first packet. The next
+            // packet, the bad timestamp and an otherwise valid tail all
+            // fit in the same borrowed window.
+            let (source, end) = corrupt_record_after_one_packet_pcap();
+            let mut bytes = source[..end].to_vec();
+            let record = &source[24..end];
+            bytes.extend_from_slice(record);
+            let offset = bytes.len();
+            bytes.extend_from_slice(record);
+            bytes.extend_from_slice(record);
             bytes[..4].copy_from_slice(&magic.to_le_bytes());
             bytes[offset + 4..offset + 8].copy_from_slice(&fraction.to_le_bytes());
             let path = temp_pcap_path("invalid-timestamp");
@@ -264,7 +268,7 @@ mod tests {
                 flow.basic_flow.flow_key().to_string(),
                 "10.99.0.1:40000-10.99.0.2:53-17"
             );
-            assert_eq!(flow.packet_len_stats.flow_count(), 1);
+            assert_eq!(flow.packet_len_stats.flow_count(), 2);
             assert!(rx.recv().await.is_none());
         }
     }
