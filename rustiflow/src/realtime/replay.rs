@@ -89,6 +89,7 @@ pub async fn replay_bench<T: Flow>(
             expiration_check_interval: config.expiration_check_interval,
         },
         &exporter,
+        None,
     );
     // The writer closes after the shards finish exporting.
     drop(exporter);

@@ -1,6 +1,7 @@
 mod attachments;
 mod batch_pool;
 mod ebpf_objects;
+mod latency;
 mod promiscuous;
 mod replay;
 mod ring_drain;
@@ -33,6 +34,7 @@ use anyhow::Context;
 use attachments::Capture;
 use batch_pool::BatchPool;
 use common::{EbpfEventIpv4, EbpfEventIpv6};
+use latency::CaptureLatency;
 use log::{error, info};
 use promiscuous::PromiscuousMembership;
 use ring_drain::{DrainPolicy, RingStats};
@@ -209,11 +211,13 @@ fn spawn_shard_workers<T: Flow>(
     settings: &PipelineSettings,
     flow_table_settings: &FlowTableSettings,
     exporter: &impl FlowSink<T>,
+    latency: Option<&Arc<CaptureLatency>>,
 ) -> (Vec<ShardBatchSender>, JoinSet<u64>) {
     debug!("Creating {} sharded FlowTables...", shard_count);
     let mut workers = JoinSet::new();
     let shard_senders = (0..shard_count.get())
-        .map(|_| {
+        .map(|index| {
+            let latency = latency.cloned();
             let (sender, mut rx) =
                 mpsc::channel::<Vec<PacketFeatures>>(settings.shard_queue_capacity);
             let batch_pool = settings
@@ -236,6 +240,9 @@ fn spawn_shard_workers<T: Flow>(
                     flow_table
                         .process_batch(&packet_batch, &mut canonicalizer)
                         .await;
+                    if let Some(stats) = &latency {
+                        stats.record(index, processed, &packet_batch);
+                    }
                     processed += packet_batch.len() as u64;
                     if let Some(packet) = packet_batch.last() {
                         last_timestamp = Some(packet.timestamp_us);
@@ -431,7 +438,11 @@ where
     let mut capture = Capture::attach(interface, ingress_only)?;
     let (event_sources_v4, event_sources_v6) = capture.take_sources();
 
-    let enable_source_stats = std::env::var_os("RUSTIFLOW_REALTIME_STATS").is_some();
+    let stats = std::env::var_os("RUSTIFLOW_REALTIME_STATS");
+    let latency = stats
+        .as_ref()
+        .map(|_| Arc::new(CaptureLatency::new(shard_count.get(), realtime_offset_us)));
+    let enable_source_stats = stats.is_some_and(|mode| mode != "latency");
     let mut handle_set = JoinSet::new();
     let mut graph_tasks = JoinSet::new();
     let (packet_graph, packet_rx) = match packet_graph_mode {
@@ -456,6 +467,7 @@ where
             expiration_check_interval,
         },
         &exporter,
+        latency.as_ref(),
     );
 
     // Spawn a drain task and a dispatcher per event source
@@ -513,6 +525,7 @@ where
             Err(unexpected_source_exit(result))
         }
     };
+    let before_detach = latency.as_ref().map_or(0, |stats| stats.completed());
     graph_tasks.shutdown().await;
 
     // Detach first so the source tasks can finish draining finite rings.
@@ -545,6 +558,9 @@ where
         processed == decoded,
         "realtime capture decoded {decoded} packets but flow shards processed {processed}",
     );
+    if let Some(stats) = latency {
+        stats.log(before_detach);
+    }
     Ok(totals.dropped)
 }
 
@@ -740,6 +756,7 @@ mod tests {
                 expiration_check_interval: 60,
             },
             &output,
+            None,
         );
         drop(output);
         let mut sources = JoinSet::new();

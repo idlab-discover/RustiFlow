@@ -128,6 +128,25 @@ three workers. This can reduce the cost of sending small batches, at the
 expense of fewer workers sharing the load of a busy ring. The default
 distributes flows across all workers. Offline files and replay are unchanged.
 
+### Live feature update latency
+
+Set `RUSTIFLOW_REALTIME_STATS=latency` for the veth runner or a live capture
+with info logging. The final `Realtime feature updates` line reports
+packets processed before the shutdown handler started detaching the
+classifiers and the remainder completed during shutdown. The first count
+is a snapshot across workers. Packets still arriving during detach can
+contribute to the remainder. For a finite test, stop the sender first.
+
+Each worker samples every 1,021st event at the end of the batch that
+updated its flow table. This includes ring, queue and processing time
+since the eBPF timestamp. A flow can still be active and have no exported
+row at this point. Check writer close and the exported counts separately.
+`age_us_log2` bucket zero covers 0–1 µs. Bucket *n* starts at 2ⁿ µs, with
+bucket 31 also including larger values. `max_age_us` is the maximum across
+the samples. A short capture may have no samples. Use the same settings
+for both builds when comparing timing. `RUSTIFLOW_REALTIME_STATS=1` also
+records more expensive per-event source statistics.
+
 ### Generating more distinct flows per send
 
 When the sender limits the veth rate, try `--fanout 32`. This requires
