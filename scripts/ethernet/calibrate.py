@@ -48,20 +48,22 @@ def delta(before, after):
     return result
 
 
-def port_sample(interface, start):
+def port_sample(interface, start, verbs_misses=None):
     before = time.monotonic()
     stats = counters(subprocess.check_output(["ethtool", "-S", interface], text=True, timeout=5))
+    sample = dict(packets=stats["rx_packets_phy"], bytes=stats["rx_bytes_phy"],
+                  pauses=stats["tx_pause_ctrl_phy"], discards=stats["rx_discards_phy"])
+    if verbs_misses is not None:
+        sample["port_buffer_misses"] = int(verbs_misses.read_text())
     after = time.monotonic()
-    return dict(seconds=(before + after) / 2 - start, probe_s=after - before,
-                packets=stats["rx_packets_phy"], bytes=stats["rx_bytes_phy"],
-                pauses=stats["tx_pause_ctrl_phy"], discards=stats["rx_discards_phy"])
+    return dict(seconds=(before + after) / 2 - start, probe_s=after - before, **sample)
 
 
 def wire_intervals(samples):
     intervals = []
     for left, right in zip(samples, samples[1:]):
         period = right["seconds"] - left["seconds"]
-        changes = delta({key: left[key] for key in ("packets", "bytes", "pauses", "discards")}, right)
+        changes = delta({k: v for k, v in left.items() if k not in ("seconds", "probe_s")}, right)
         wire = changes["bytes"] + 20 * changes["packets"]
         intervals.append(dict(end_s=right["seconds"], period_s=period, probe_s=right["probe_s"],
                               gbps=wire * 8e-9 / period, mpps=changes["packets"] / period / 1e6,
@@ -138,12 +140,16 @@ def tuple_digest(counts):
     return hashlib.sha256(json.dumps(counts, separators=(",", ":")).encode()).hexdigest()
 
 
-def send_verbs(case):
-    nic = NET / case["tx"]
-    device, = (nic / "device/infiniband").iterdir()
+def verbs_device(interface):
+    device, = (NET / interface / "device/infiniband").iterdir()
     port = device / "ports/1/gid_attrs/ndevs/0"
-    if port.read_text().strip() != case["tx"]:
+    if port.read_text().strip() != interface:
         raise ValueError("unexpected verbs port")
+    return device
+
+
+def send_verbs(case):
+    device = verbs_device(case["tx"])
     exe = Path(__file__).resolve().with_name("verbs_tx")
     sizes = SIZES[case["size"]]
     profile = case.get("verbs_profile", "udp")

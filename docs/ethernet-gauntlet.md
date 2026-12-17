@@ -74,6 +74,9 @@ The workstation saves a manifest, TX reports, RX deltas and summary JSON in each
 - Add `--wire-samples` for `wire-intervals.json` in each capture directory.
   The receiver samples physical counters approximately once per second
   and divides differences by measured elapsed time between probe midpoints.
+  With verbs ingress, each interval also reports `port_buffer_misses` from
+  the port-wide out-of-buffer counter. Compare those changes with CSV growth
+  to locate stalls. The complete capture counter covers a wider interval.
   The series starts at capture readiness. The first and last intervals may
   include quiet time. Short-term counter refresh and probe overhead limit
   precision. The whole-window qualification still uses independent endpoint

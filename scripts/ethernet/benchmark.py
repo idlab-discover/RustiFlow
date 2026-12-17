@@ -17,7 +17,7 @@ import tempfile
 import time
 
 from calibrate import (SESSION_PACKETS, STREAM_PROFILES, assess, counters, delta, port_sample,
-                       tuple_digest, wire_intervals)
+                       tuple_digest, verbs_device, wire_intervals)
 from gauntlet import NET, SIZES, capture_summary, export_path, start_capture, write_json
 
 
@@ -157,7 +157,9 @@ def receive(case):
                                        case.get("separate_aux"), case.get("poll_nice"))
         start = time.monotonic()
         if case.get("wire_samples"):
-            port.append(port_sample(args.rx, start))
+            misses = (verbs_device(args.rx) / "ports/1/hw_counters/out_of_buffer"
+                      if args.verbs_queues else None)
+            port.append(port_sample(args.rx, start, misses))
         print("ready", flush=True)
         deadline = start + case["seconds"] + 75
         while True:
@@ -169,10 +171,12 @@ def receive(case):
             if select.select([sys.stdin], [], [], timeout)[0]:
                 break
             if port:
-                port.append(port_sample(args.rx, start))
+                port.append(port_sample(args.rx, start, misses))
             if track_live_csv:
                 samples.append([round(time.monotonic() - start, 3), export_path(args).stat().st_size])
         sys.stdin.readline()
+        if port:
+            port.append(port_sample(args.rx, start, misses))
         live_bytes = export_path(args).stat().st_size
     summary = capture_summary(args)
     summary.update(placement)

@@ -94,3 +94,28 @@ class CalibrationTest(unittest.TestCase):
                                       bytes=1518000000, pauses=2, discards=3, mpps=2.0))
         with self.assertRaisesRegex(ValueError, "counter reset"):
             wire_intervals([first, dict(second, discards=1)])
+
+    @patch("calibrate.subprocess.check_output")
+    def test_wire_intervals_follow_raw_queue_misses_on_the_selected_port(self, read_stats):
+        import tempfile
+        from pathlib import Path
+        from calibrate import port_sample, verbs_device, wire_intervals
+        read_stats.return_value = ("rx_packets_phy: 13\nrx_bytes_phy: 1400\ntx_pause_ctrl_phy: 1\n"
+                                   "rx_discards_phy: 0\nrx_out_of_buffer: 1234\n")
+        with tempfile.TemporaryDirectory() as root, patch("calibrate.NET", Path(root)):
+            port = Path(root) / "eth0/device/infiniband/lab/ports/1"
+            ndev = port / "gid_attrs/ndevs/0"
+            ndev.parent.mkdir(parents=True)
+            ndev.write_text("eth0\n")
+            misses = verbs_device("eth0") / "ports/1/hw_counters/out_of_buffer"
+            misses.parent.mkdir()
+            misses.write_text("10\n")
+            one = port_sample("eth0", 0, misses)
+            misses.write_text("14\n")
+            two = port_sample("eth0", 0, misses)
+            interval, = wire_intervals([one, two])
+            self.assertEqual(interval["port_buffer_misses"], 4)
+            self.assertNotIn("port_buffer_misses", port_sample("eth0", 0))
+            ndev.write_text("eth1\n")
+            with self.assertRaisesRegex(ValueError, "unexpected verbs port"):
+                verbs_device("eth0")
