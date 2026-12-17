@@ -28,6 +28,21 @@ class BenchmarkTest(unittest.TestCase):
         self.assertFalse(case["calibrate_only"])
         self.assertIsNone(case["csv_queue_capacity"])
 
+    def test_pktgen_options_are_independent_and_require_a_compatible_sender(self):
+        from contextlib import redirect_stderr
+        import io
+        args = ["--sender", "sender", "--receiver", "receiver", "--tx", "eth1", "--rx", "eth2",
+                "--workdir", "lab", "--out", str(self.args.out), "--rate", "200"]
+        for flags, settings in [([], (False, False)), (["--pktgen-unshared"], (True, False)),
+                                (["--pktgen-no-timestamp", "--burst", "4"], (False, True)),
+                                (["--pktgen-unshared", "--pktgen-no-timestamp"], (True, True))]:
+            parsed = parse_args([*args, *flags])
+            self.assertEqual((parsed.pktgen_unshared, parsed.pktgen_no_timestamp), settings)
+        for flags in [["--pktgen-unshared", "--burst", "4"], ["--pktgen-unshared", "--verbs-flows", "50"],
+                      ["--pktgen-no-timestamp", "--verbs-flows", "50"]]:
+            with self.subTest(flags=flags), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse_args([*args, *flags])
+
     def test_csv_encoder_queue_bound(self):
         from contextlib import redirect_stderr
         import io

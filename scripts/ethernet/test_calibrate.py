@@ -64,6 +64,33 @@ class CalibrationTest(unittest.TestCase):
         self.assertIn("pkt_size 226", commands)
         self.assertIn("ratep 100000000", commands)
 
+    def test_pktgen_worker_flags_and_capture_off_evidence(self):
+        for unshared, unstamped in [(False, False), (False, True), (True, False), (True, True)]:
+            case = dict(self.case, burst=1, tx="test", rx_mac="02:00:00:00:00:01", cpus=[1, 3],
+                        seconds=5, pktgen_unshared=unshared, pktgen_no_timestamp=unstamped)
+            flags = ["UDPDST_RND"]
+            if not unshared:
+                flags.append("SHARED")
+            if unstamped:
+                flags.append("NO_TIMESTAMP")
+            report = "     Flags:  " + "  ".join(flags) + "  \nCurrent:\n"
+            reports = {"test@1": report, "test@3": report}
+            with patch("gauntlet.pg_set") as write, ExitStack() as stack:
+                for queue, cpu in enumerate(case["cpus"]):
+                    configure_pktgen(case, cpu, queue, stack, port_min=10000)
+            commands = [c.args[1] for c in write.call_args_list]
+            self.assertEqual((commands.count("flag !SHARED"), commands.count("flag NO_TIMESTAMP")),
+                             (2 * unshared, 2 * unstamped))
+            self.assertTrue(assess(case, dict(self.tx, reports=reports), self.rx)["qualified"])
+            if not unshared and not unstamped:
+                continue
+            for other in ["", report * 2, report.replace("UDPDST_RND", "UDPSRC_RND"),
+                          "Flags: UDPDST_RND SHARED\n"]:
+                tx = dict(self.tx, reports={"test@1": report, "test@3": other})
+                self.assertEqual(assess(case, tx, self.rx)["issues"], ["unexpected pktgen flags"])
+            for missing in [{}, {"test@3": report}, {"test@1": report, "test@4": report}]:
+                self.assertFalse(assess(case, dict(self.tx, reports=missing), self.rx)["qualified"])
+
     def test_priority_drops_are_separate_from_host_queue_misses(self):
         from calibrate import counters
         self.rx.update(counters(" rx_prio0_buf_discard: 3\n rx_prio1_cong_discard: 7\n"

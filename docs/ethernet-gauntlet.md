@@ -43,6 +43,17 @@ Each of three repetitions starts with a five-second capture-off calibration. A p
 
 The sender selects up to 32 CPUs from its affinity set, one per available TX queue. Override with `--cpus 0,1,2,3`. Keep `--burst 1` for independently randomized packets. Larger bursts share a packet within a group, changing tuple locality and arrival spacing. Label them separately. At 512 B and 200 Gb/s, try `--size 512 --burst 4` if single-packet pacing cannot deliver the target.
 
+To reduce Linux pktgen overhead while keeping single-packet pacing, try
+`--pktgen-unshared --pktgen-no-timestamp`. Both controls are optional.
+The first selects [unshared buffers](https://docs.kernel.org/networking/pktgen.html#disable-shared-skb)
+with `flag !SHARED` and requires `--burst 1`. The second selects
+`flag NO_TIMESTAMP` to skip the [pktgen payload timestamp](https://github.com/torvalds/linux/blob/v6.8/net/core/pktgen.c).
+RustiFlow uses the receiver clock for feature timing. These options work
+with either receiver and require the Linux pktgen sender. The controller
+checks the flags in every worker report for both measurement windows.
+A missing worker or flag mismatch disqualifies that load. Compare with
+the default sender at the same target rate and report the settings used.
+
 | `--size` | Ethernet frame bytes including FCS × packet share |
 | --- | --- |
 | caida-b (default) | 81 × 43%, 248 × 13%, 753 × 4%, 1247 × 8%, 1503 × 32% |

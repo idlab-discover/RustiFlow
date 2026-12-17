@@ -105,6 +105,22 @@ def check_histogram(size, rx, control4=0, control6=0):
                              for key, share in expected.items())
 
 
+def pktgen_flags_match(case, reports):
+    """Verify opt-in sender settings on every queue, including older remote workers."""
+    if set(reports) != {f"{case['tx']}@{cpu}" for cpu in case["cpus"]}:
+        return False
+    for report in reports.values():
+        lines = re.findall(r"^\s*Flags:[ \t]*(.*)$", report, re.MULTILINE)
+        if len(lines) != 1:
+            return False
+        flags = set(lines[0].split())
+        if ("UDPDST_RND" not in flags
+                or ("SHARED" in flags) == case.get("pktgen_unshared", False)
+                or ("NO_TIMESTAMP" in flags) != case.get("pktgen_no_timestamp", False)):
+            return False
+    return True
+
+
 def assess(case, tx, rx):
     elapsed = tx["seconds"]
     sent = tx["sent"]
@@ -126,6 +142,9 @@ def assess(case, tx, rx):
             issues.append("unexpected verbs sender mode")
         if tx.get("tagged", False) != case.get("verbs_tagged", False):
             issues.append("unexpected payload mode")
+    elif case.get("pktgen_unshared") or case.get("pktgen_no_timestamp"):
+        if not pktgen_flags_match(case, tx.get("reports", {})):
+            issues.append("unexpected pktgen flags")
     if tx["errors"]:
         issues.append(f"{source} errors")
     if abs(transmitted - sent) > .001 * sent:

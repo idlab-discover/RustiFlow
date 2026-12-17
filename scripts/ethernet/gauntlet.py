@@ -97,6 +97,10 @@ def configure_pktgen(case, cpu, queue, stack, *, port_min):
                 "dst_max 198.19.0.1", f"udp_dst_min {port_min}", "udp_dst_max 65535",
                 "flag UDPDST_RND"):
         pg_set(dev, cmd)
+    if case.get("pktgen_unshared"):
+        pg_set(dev, "flag !SHARED")
+    if case.get("pktgen_no_timestamp"):
+        pg_set(dev, "flag NO_TIMESTAMP")
     return dev
 
 

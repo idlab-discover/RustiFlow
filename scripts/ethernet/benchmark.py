@@ -624,6 +624,10 @@ def parse_args(argv):
     parser.add_argument("--size", default="caida-b", metavar="PROFILE|BYTES",
                         help=f"{', '.join(SIZES)} or 64–9018 frame bytes including FCS")
     parser.add_argument("--burst", type=int, choices=[1, 2, 4, 8, 16], default=1)
+    parser.add_argument("--pktgen-unshared", action="store_true",
+                        help="disable Linux pktgen buffer sharing with --burst 1")
+    parser.add_argument("--pktgen-no-timestamp", action="store_true",
+                        help="omit the Linux pktgen payload timestamp")
     parser.add_argument("--rate", type=float, required=True, help="offered Gb/s")
     parser.add_argument("--seconds", type=int, default=5)
     parser.add_argument("--calibration-seconds", type=int,
@@ -688,6 +692,10 @@ def parse_args(argv):
         parser.error("--active-timeout must be positive")
     if args.duplex and (not args.verbs_flows or args.cpus is None):
         parser.error("--duplex requires --verbs-flows and explicit --cpus on both machines")
+    if args.verbs_flows is not None and (args.pktgen_unshared or args.pktgen_no_timestamp):
+        parser.error("pktgen flags cannot be combined with --verbs-flows")
+    if args.pktgen_unshared and args.burst != 1:
+        parser.error("--pktgen-unshared requires --burst 1")
     if args.verbs_tagged and (not args.verbs_flows or args.verbs_profile not in STREAM_PROFILES
                               or min(size for size, _ in sizes) < 86):
         parser.error("--verbs-tagged requires mixed-streams or mixed-sessions and data frames >= 86 bytes")
