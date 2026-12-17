@@ -6,10 +6,19 @@
 #include <linux/bpf.h>
 #include <linux/types.h>
 
-// One seed per flow and direction. Remaining payload bytes stay zero.
-enum { prefix = 14 + 40 + 20 };
+// One seed per flow, direction and position in the cycle. Remaining
+// payload bytes stay zero. Keep the fixed-size path's smaller map.
+#ifdef PROFILE_PASSES
+enum { prefix = 14 + 40 + 32, cycle = PROFILE_PASSES };
+#else
+enum { prefix = 14 + 40 + 20, cycle = 1 };
+#endif
 struct header {
     __u16 words[prefix / 2];
+#ifdef PROFILE_PASSES
+    __u16 length;
+    __u32 seq_delta, ack_delta;
+#endif
 };
 struct cursor {
     __u32 first, count, position, pass;
@@ -38,17 +47,18 @@ struct {
 
 static volatile const struct workload config;
 
-// Both directions carry a full segment every pass. Advance SEQ and ACK
-// together from their seed values and fold the checksum increment twice.
-static __always_inline void advance_tcp(__u16 *tcp, __u32 delta) {
+// Advance SEQ and ACK by the data sent in each direction during prior
+// cycles. The fixture's 30,000 pass limit keeps both advances below 2^32.
+static __always_inline void advance_tcp(__u16 *tcp, __u32 sent, __u32 received) {
     __u32 seq, ack;
     __builtin_memcpy(&seq, tcp + 2, 4);
     __builtin_memcpy(&ack, tcp + 4, 4);
-    seq = bpf_htonl(bpf_ntohl(seq) + delta);
-    ack = bpf_htonl(bpf_ntohl(ack) + delta);
+    seq = bpf_htonl(bpf_ntohl(seq) + sent);
+    ack = bpf_htonl(bpf_ntohl(ack) + received);
     __builtin_memcpy(tcp + 2, &seq, 4);
     __builtin_memcpy(tcp + 4, &ack, 4);
-    __u32 sum = 0xffff - bpf_ntohs(tcp[8]) + 2 * ((delta >> 16) + (delta & 0xffff));
+    __u32 sum = 0xffff - bpf_ntohs(tcp[8]) + (sent >> 16) + (sent & 0xffff)
+                + (received >> 16) + (received & 0xffff);
     sum = (sum & 0xffff) + (sum >> 16);
     sum = (sum & 0xffff) + (sum >> 16);
     tcp[8] = bpf_htons((__u16)~sum);
@@ -68,8 +78,8 @@ int send_frame(struct xdp_md *ctx) {
     if (!state || !state->count)
         return XDP_ABORTED;
     __u32 pos = state->position, pass = state->pass;
-    // The second half of the seed map holds reverse packets.
-    __u32 key = state->first + pos;
+    // The second half of each pass holds reverse packets.
+    __u32 key = (pass % cycle) * config.flows * 2 + state->first + pos;
     if (pos >= state->count)
         key += config.flows - state->count;
     struct header *seed = bpf_map_lookup_elem(&frames, &key);
@@ -78,12 +88,20 @@ int send_frame(struct xdp_md *ctx) {
         return XDP_ABORTED;
     __builtin_memcpy(data, seed, prefix);
     __u8 *frame = (void *)data;
-    if (frame[12] == 8) {
-        if (frame[23] == 6)
-            advance_tcp(data + 17, pass * (config.bytes - 54));
-    } else if (frame[20] == 6) {
-        advance_tcp(data + 27, pass * (config.bytes - 74));
+    int ipv4 = frame[12] == 8;
+    if ((ipv4 ? frame[23] : frame[20]) == 6) {
+#ifdef PROFILE_PASSES
+        advance_tcp(data + (ipv4 ? 17 : 27), pass / cycle * seed->seq_delta,
+                    pass / cycle * seed->ack_delta);
+#else
+        __u32 delta = pass * (config.bytes - (ipv4 ? 54 : 74));
+        advance_tcp(data + (ipv4 ? 17 : 27), delta, delta);
+#endif
     }
+#ifdef PROFILE_PASSES
+    if (bpf_xdp_adjust_tail(ctx, (__s32)seed->length - (__s32)config.bytes))
+        return XDP_ABORTED;
+#endif
     if (++pos == 2 * state->count) {
         state->pass = pass + 1;
         pos = 0;
@@ -102,6 +120,7 @@ char LICENSE[] SEC("license") = "GPL";
 #include <string.h>
 
 static int program, receiver, passes, pace_gbps;
+static double average_bytes;
 static struct workload config;
 static struct cursor *cursors;
 
@@ -117,7 +136,7 @@ static void *send_frames(void *arg) {
     };
     unsigned flows = cursors[cpu].count;
     long long total = 2LL * passes * flows;
-    double period = pace_gbps ? 8.0 * config.bytes * config.flows / flows / pace_gbps : 0;
+    double period = pace_gbps ? 8.0 * average_bytes * config.flows / flows / pace_gbps : 0;
     int burst = pace_gbps ? 2048 : 100000;
     wait_for_start();
     for (long long sent = 0; sent < total;) {
@@ -145,7 +164,8 @@ int main(int argc, char **argv) {
     config.flows = atoi(argv[4]);
     const char *rate = getenv("BENCH_PACE_GBPS");
     pace_gbps = rate ? atoi(rate) : 0;
-    check(passes >= 1 && passes <= 30000 && config.bytes > prefix && config.bytes <= 2048 &&
+    check(passes >= 1 && passes <= 30000 && passes % cycle == 0 &&
+          config.bytes > prefix && config.bytes <= 2048 &&
           config.flows >= 4u * workers && config.flows <= 300000 && config.flows % 4 == 0,
           "fixture dimensions");
     receiver = if_nametoindex("cap0");
@@ -159,9 +179,10 @@ int main(int argc, char **argv) {
     struct bpf_map *states = bpf_object__find_map_by_name(obj, "states");
     struct bpf_program *tx = bpf_object__find_program_by_name(obj, "send_frame");
     struct bpf_program *rx = bpf_object__find_program_by_name(obj, "receive_frame");
+    unsigned nseeds = config.flows * 2 * cycle;
     check(params && frames && states && tx && rx &&
           !bpf_map__set_initial_value(params, &config, sizeof(config)) &&
-          !bpf_map__set_max_entries(frames, config.flows * 2) && !bpf_object__load(obj),
+          !bpf_map__set_max_entries(frames, nseeds) && !bpf_object__load(obj),
           "load XDP sender");
     program = bpf_program__fd(tx);
     // A native RustiFlow XDP experiment already supplies the receiving program.
@@ -174,11 +195,20 @@ int main(int argc, char **argv) {
 
     FILE *file = fopen("/bench/frames", "rb");
     check(file != NULL, "frame input");
-    for (unsigned i = 0; i < 2 * config.flows; ++i) {
+    for (unsigned i = 0; i < nseeds; ++i) {
         struct header seed;
         check(fread(&seed, 1, sizeof(seed), file) == sizeof(seed) &&
               !bpf_map_update_elem(bpf_map__fd(frames), &i, &seed, 0), "seed frame");
+#ifdef PROFILE_PASSES
+        check(seed.length >= 60 && seed.length <= config.bytes, "seed length");
+        average_bytes += seed.length;
+#endif
     }
+#ifdef PROFILE_PASSES
+    average_bytes /= nseeds;
+#else
+    average_bytes = config.bytes;
+#endif
     fclose(file);
 
     // Divide groups of four across senders so each sees the same family

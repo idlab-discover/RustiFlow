@@ -11,6 +11,7 @@ import tempfile
 import duckdb
 
 from generate_pcap import packet
+import veth_histogram
 
 
 # Also the sender's stored prefix. Covers Ethernet, IPv6 and TCP.
@@ -99,12 +100,13 @@ def combine_exports(rows, snapshots):
     closed = rows.filter("flow_expire_cause != 'None'")
 
     # The first packet after expiration can arrive from either side. Each
-    # generated port pair has a distinct lower and higher port, even with
-    # fanout. Reorient both the endpoints and directional counters together.
+    # generated port pair has distinct ports except for ICMP. Break ties
+    # by address and reorient both endpoints and directional counters.
+    closed = closed.project("*, (source_port, source_ip) < (destination_port, destination_ip) as ordered")
     key = """row(
-        case when source_port < destination_port then source_ip else destination_ip end,
+        case when ordered then source_ip else destination_ip end,
         least(source_port, destination_port),
-        case when source_port < destination_port then destination_ip else source_ip end,
+        case when ordered then destination_ip else source_ip end,
         greatest(source_port, destination_port), protocol) as flow_id"""
     fields = [key, "protocol"]
     for column in ("packet_count", "packet_len_total", "payload_len_total", "total_ack_flag_count",
@@ -112,12 +114,12 @@ def combine_exports(rows, snapshots):
         fields.append(f"sum({column}) as {column}")
     for column in ("packet_count", "payload_len_total"):
         for side, other in (("fwd", "bwd"), ("bwd", "fwd")):
-            fields.append(f"sum(case when source_port < destination_port then {side}_{column} "
+            fields.append(f"sum(case when ordered then {side}_{column} "
                           f"else {other}_{column} end) as {side}_{column}")
     return closed.aggregate(", ".join(fields))
 
 
-def check_export(path, args, reply_bytes, packets):
+def check_export(path, args, reply_bytes, packets, profile=None):
     flows, passes, frame_bytes = args.flows, args.passes, args.frame_bytes
     rows = duckdb.read_parquet(str(path))
     if args.single_udp:
@@ -147,9 +149,13 @@ def check_export(path, args, reply_bytes, packets):
     # IPv4 ACKs have 20 bytes of Ethernet padding beyond the IP datagram.
     padding = replies // 4 * 20 if args.ack_replies else 0
     ip_bytes = replies * (frame_bytes + reply_bytes - 2 * 14) - padding
+    if profile is not None:
+        ip_bytes = profile["ip_bytes"]
     expected = (flows, flows, packets, passes, passes, passes, passes, ip_bytes)
     if totals != expected:
         raise ValueError(f"unexpected Parquet totals: {totals}")
+    if profile is not None:
+        return veth_histogram.check_totals(rows, profile)
     tcp_packets = packets // 2 if args.mixed else 0
     transport = rows.aggregate(
         "sum(case when protocol=6 then packet_count else 0 end), "
@@ -193,7 +199,9 @@ def main():
     parser.add_argument("output", type=Path, help="new Parquet file")
     parser.add_argument("--binary", type=Path, default=Path("target/release/rustiflow"))
     parser.add_argument("--objects", type=Path, default=Path("target/bpfel-unknown-none/debug"))
-    parser.add_argument("--frame-bytes", type=int, default=1514, help="Ethernet bytes excluding FCS")
+    parser.add_argument("--frame-bytes", type=int, help="Ethernet bytes excluding FCS (default 1514)")
+    parser.add_argument("--size-stats", type=Path, action="append",
+                        help="sample sizes and protocols from a CAIDA .stats file (repeatable, XDP sender)")
     parser.add_argument("--mixed", action="store_true", help="use 50%% TCP data and 50%% UDP")
     parser.add_argument("--ack-replies", action="store_true",
                         help="use mixed traffic with 74-byte TCP ACK and UDP replies")
@@ -209,7 +217,7 @@ def main():
     parser.add_argument("--xdp-sender", action="store_true",
                         help="generate ingress frames with XDP redirect in the private veth pair")
     parser.add_argument("--fanout", type=int, default=1, help="distinct port pairs per seed frame")
-    parser.add_argument("--passes", type=int, default=500, help="passes over the generated frames")
+    parser.add_argument("--passes", type=int, help="passes over the generated frames")
     parser.add_argument("--senders", type=int, default=8, help="number of pinned senders")
     parser.add_argument("--sender-cpus", help="taskset CPU list for senders (default: start at CPU 0)")
     parser.add_argument("--capture-cpus", default="8-15,24-31")
@@ -217,6 +225,16 @@ def main():
     parser.add_argument("--pace-gbps", type=int,
                         help="pace batches to this aggregate veth bit rate in Gbit/s")
     args = parser.parse_args()
+    if args.passes is None:
+        args.passes = 504 if args.size_stats else 500
+    if args.size_stats:
+        if not args.xdp_sender or args.frame_bytes is not None or args.mixed:
+            parser.error("--size-stats requires --xdp-sender and replaces --frame-bytes and --mixed")
+        if args.passes % veth_histogram.PASSES:
+            parser.error(f"--size-stats needs --passes divisible by {veth_histogram.PASSES}")
+        args.frame_bytes = 2048  # The XDP sender trims each frame to its sampled length.
+    elif args.frame_bytes is None:
+        args.frame_bytes = 1514
     if args.pace_gbps is not None and not 0 < args.pace_gbps < 2**31:
         parser.error("pacing rate must fit a positive 32-bit signed integer")
     args.mixed = args.mixed or args.ack_replies
@@ -261,19 +279,24 @@ def main():
         work = Path(tmp).resolve()
         source = Path(__file__).with_name("veth_sender.c")
         libraries = []
+        flags = [f"-DPROFILE_PASSES={veth_histogram.PASSES}"] if args.size_stats else []
         if args.xdp_sender:
             source = source.with_name("veth_xdp_sender.c")
             subprocess.run(["clang", "-O2", "-g", "-target", "bpf",
-                            "-c", source, "-o", work / "sender.o"], check=True)
+                            *flags, "-c", source, "-o", work / "sender.o"], check=True)
             libraries.append("-lbpf")
-        subprocess.run(["cc", "-O3", "-Wall", "-pthread", source, *libraries,
+        subprocess.run(["cc", "-O3", "-Wall", "-pthread", *flags, source, *libraries,
                         "-o", work / "sender"], check=True)
         if args.fanout > 1:
             generator = source.with_name("veth_fanout.c")
             subprocess.run(["clang", "-O2", "-g", "-target", "bpf", f"-DFANOUT={args.fanout}",
                             "-c", generator, "-o", work / "fanout.o"], check=True)
             subprocess.run(["cc", "-O2", "-Wall", generator, "-lbpf", "-o", work / "attach"], check=True)
-        write_frames(work / "frames", args, seeds, reply_bytes)
+        workload = None
+        if args.size_stats:
+            workload = veth_histogram.write_frames(work / "frames", args.size_stats, seeds, args.passes)
+        else:
+            write_frames(work / "frames", args, seeds, reply_bytes)
         command = [
             "docker", "run", "--rm", "--network", "none", "--ulimit", "memlock=-1",
             "--cap-add", "NET_ADMIN", "--cap-add", "BPF", "--cap-add", "PERFMON",
@@ -306,6 +329,8 @@ def main():
             raise ValueError("sender count disagrees with requested total")
         tx = packets // 2 if args.both_hooks else 0
         total_bytes = packets // 2 * (args.frame_bytes + reply_bytes)
+        if workload is not None:
+            total_bytes = workload["bytes"]
         if args.xdp_sender:
             sent = (counters["sender_tx_packets"], counters["sender_tx_bytes"],
                     counters["sender_tx_dropped"])
@@ -319,12 +344,14 @@ def main():
                 raise ValueError(f"unexpected veth {side} counters")
             if count:
                 v4 = count if args.single_udp else count // 2
+                if workload is not None:
+                    v4 = workload["ipv4"]
                 for family, n in (("ipv4", v4), ("ipv6", count - v4)):
                     expected = (f"{hook}-{family}: matched_packets={n}, "
                                 f"submitted_events={n}, dropped_packets=0")
                     if expected not in trial.stderr:
                         raise ValueError(f"missing or incorrect TC accounting for {hook}-{family}")
-        check_export(result, args, reply_bytes, packets)
+        check_export(result, args, reply_bytes, packets, workload)
         with result.open("rb") as src, args.output.open("xb") as dst:
             shutil.copyfileobj(src, dst)
     byte_count = counters["rx_bytes"] + counters["tx_bytes"]

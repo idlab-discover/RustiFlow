@@ -16,6 +16,18 @@ def checksum(data):
     return total ^ 65535
 
 
+def ip_headers(ipv6, source, destination, protocol, length):
+    if ipv6:
+        ip = struct.pack("!IHBB", 6 << 28, length, protocol, 64) + source + destination
+        pseudo = source + destination + struct.pack("!I3xB", length, protocol)
+    else:
+        ip = struct.pack("!BBHHHBBH", 0x45, 0, 20 + length, 0, 0, 64, protocol, 0)
+        ip += source + destination
+        ip = ip[:10] + struct.pack("!H", checksum(ip)) + ip[12:]
+        pseudo = source + destination + struct.pack("!BBH", 0, protocol, length)
+    return ip, pseudo
+
+
 def packet(flow, reverse, frame_bytes=None, *, tcp=False, ack_only=False, payload_rng=None):
     # Keep both ports in range. Large veth trials use another address pair
     # for each group beyond the original 90,000-flow pcap fixture.
@@ -49,14 +61,7 @@ def packet(flow, reverse, frame_bytes=None, *, tcp=False, ack_only=False, payloa
     if payload_rng is not None:
         payload = payload_rng.randbytes(len(payload))
     length = header_len + len(payload)
-    if ipv6:
-        ip = struct.pack("!IHBB", 6 << 28, length, protocol, 64) + source + destination
-        pseudo = source + destination + struct.pack("!I3xB", length, protocol)
-    else:
-        ip = struct.pack("!BBHHHBBH", 0x45, 0, 20 + length, 0, 0, 64, protocol, 0)
-        ip += source + destination
-        ip = ip[:10] + struct.pack("!H", checksum(ip)) + ip[12:]
-        pseudo = source + destination + struct.pack("!BBH", 0, protocol, length)
+    ip, pseudo = ip_headers(ipv6, source, destination, protocol, length)
     # The pseudo-header includes the full segment length. Avoid summing
     # thousands of zero words per jumbo frame in the live test generator.
     checksum_payload = payload if payload_rng is not None else b""

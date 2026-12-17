@@ -175,6 +175,40 @@ in `--objects`, the runner also accepts `RUSTIFLOW_EXPERIMENT_INGRESS=single-tc`
 or `xdp-driver`. In the latter case RustiFlow supplies the native XDP
 program itself. Generic XDP cannot run alongside this native program.
 
+### Variable frame sizes
+
+Pass one or more local CAIDA size histograms to the XDP sender. For example,
+use the two [April 2026 directions](../backbone-packet-size-research.md).
+This workload exercises varying header lengths, windows, pure ACKs, TCP
+data, UDP and ICMP in the same capture.
+
+```bash
+RUSTIFLOW_REALTIME_STATS=latency \
+  uv run --no-project --with duckdb python -B docs/profiling/veth_throughput.py \
+    --xdp-sender --size-stats target/packet-size-research/april2026-a.stats \
+    --size-stats target/packet-size-research/april2026-b.stats \
+    --flows 100000 --passes 704 --pace-gbps 80 --workers 12 \
+    --senders 14 --sender-cpus 0-6,16-22 --capture-cpus 7-15,23-31 \
+    target/variable.parquet
+```
+
+The generator combines native IPv4 and IPv6 transport counts by size.
+With seed 58291, it samples a family and protocol per flow by packet
+frequency, then draws 16 sizes for that pair, alternating directions.
+The eight-pass cycle repeats with advancing TCP sequence and acknowledgment
+numbers. Use a multiple of eight passes (default 504). The map stores 1,536
+bytes of seeds per key, in addition to the capture buffers and flow state.
+
+Histogram sizes are treated as Ethernet bytes, capped at 2,048 and raised
+to fit the headers and a 60-byte minimum. Small TCP frames with at most
+12 bytes left use padding and a pure ACK. Payloads are zero-filled. Every
+key gets the same packet count. The sizes are synthetic draws, with no
+trace timing, connection churn or observed flow popularity. Pacing uses
+the mean frame size across the cycle. Check actual delivery, drops, latency
+and shutdown backlog even when the average rate meets the target. The
+runner also checks the family, protocol, length, flag and window totals
+against the generated seeds.
+
 ### Exporting while capture is running
 
 Short trials can leave all the Parquet writes until shutdown. To include
