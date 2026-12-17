@@ -207,6 +207,26 @@ traffic mix and working set size. Reserve different captures for testing
 and check live performance separately with `--binary target/pgo/rustiflow`
 in the veth runner.
 
+## Large offline files
+
+On filesystems with transparent compression, the default zero-filled payloads
+can make the storage workload much smaller than the file size. Use a fixed
+seed to give each direction of each flow a repeatable random UDP payload.
+Later passes reuse the same frames. This preserves timestamps, lengths,
+flow counts and valid checksums. The example creates a 6.08 GB file.
+
+```bash
+python docs/profiling/generate_pcap.py target/storage.pcap --packets 20000000 --payload-seed 58291
+taskset -c 0-5 target/release/rustiflow -f rustiflow --threads 5 \
+  --export-path target/storage.parquet pcap target/storage.pcap
+```
+
+For cold runs, sync the file and request `POSIX_FADV_DONTNEED` on that file
+before timing each process. For warm runs, read the whole file first. Check
+the child's block input count in both cases. A preload can still leave
+parts of a large file on disk. Include parser and writer shutdown in the
+elapsed time.
+
 ## Baseline workflow
 
 Run from the repository root. Pin timings to one set of physical cores (on nuccore, CPUs 0–5 are its six P-cores). Use the same Rust toolchains, packet counts, flow counts, worker counts, and output destination for before/after comparisons. The scripts are Bash and take an output directory and a pcap path.

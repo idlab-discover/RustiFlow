@@ -2,6 +2,7 @@
 """Write a deterministic Ethernet pcap containing bidirectional UDP flows."""
 
 import argparse
+import random
 import socket
 import struct
 
@@ -15,7 +16,7 @@ def checksum(data):
     return total ^ 65535
 
 
-def packet(flow, reverse, frame_bytes=None, *, tcp=False, ack_only=False):
+def packet(flow, reverse, frame_bytes=None, *, tcp=False, ack_only=False, payload_rng=None):
     # Keep both ports in range. Large veth trials use another address pair
     # for each group beyond the original 90,000-flow pcap fixture.
     group, flow = divmod(flow, 90_000)
@@ -45,6 +46,8 @@ def packet(flow, reverse, frame_bytes=None, *, tcp=False, ack_only=False):
         payload = bytes(24 if flow % 4 < 2 else 448)
     else:
         payload = bytes(frame_bytes - (54 if ipv6 else 34) - header_len)
+    if payload_rng is not None:
+        payload = payload_rng.randbytes(len(payload))
     length = header_len + len(payload)
     if ipv6:
         ip = struct.pack("!IHBB", 6 << 28, length, protocol, 64) + source + destination
@@ -54,19 +57,21 @@ def packet(flow, reverse, frame_bytes=None, *, tcp=False, ack_only=False):
         ip += source + destination
         ip = ip[:10] + struct.pack("!H", checksum(ip)) + ip[12:]
         pseudo = source + destination + struct.pack("!BBH", 0, protocol, length)
-    # The pseudo-header already includes the full segment length. The
-    # zero-filled payload contributes nothing to the checksum sum.
+    # The pseudo-header includes the full segment length. Avoid summing
+    # thousands of zero words per jumbo frame in the live test generator.
+    checksum_payload = payload if payload_rng is not None else b""
     if tcp:
         # The reply acknowledges the forward segment in this pass.
         acknowledged = frame_bytes - 14 - len(ip) - header_len if ack_only else len(payload)
         ack = 1 + acknowledged if reverse else 1
         flags = 0x5010 if ack_only else 0x5018
         segment = struct.pack("!HHIIHHHH", *ports, 1, ack, flags, 65535, 0, 0)
-        check = checksum(pseudo + segment)
+        check = checksum(pseudo + segment + checksum_payload)
         segment = segment[:16] + struct.pack("!H", check) + segment[18:]
     else:
         segment = struct.pack("!4H", *ports, length, 0)
-        segment = segment[:6] + struct.pack("!H", checksum(pseudo + segment) or 65535)
+        check = checksum(pseudo + segment + checksum_payload) or 65535
+        segment = segment[:6] + struct.pack("!H", check)
     return destination_mac + source_mac + struct.pack("!H", ethertype) + ip + segment + payload
 
 
@@ -75,10 +80,16 @@ def main():
     parser.add_argument("output")
     parser.add_argument("--packets", type=int, default=2_000_000)
     parser.add_argument("--flows", type=int, default=10_000)
+    parser.add_argument("--payload-seed", type=int,
+                        help="generate repeatable random payloads for storage benchmarks")
     args = parser.parse_args()
     if args.packets < 1 or not 1 <= args.flows <= 90_000:
         parser.error("requires positive packets and 1 to 90000 flows")
-    frames = [[packet(flow, reverse) for flow in range(args.flows)] for reverse in (False, True)]
+    rng = random.Random(args.payload_seed) if args.payload_seed is not None else None
+    frames = [
+        [packet(flow, reverse, payload_rng=rng) for flow in range(args.flows)]
+        for reverse in (False, True)
+    ]
     with open(args.output, "wb") as out:
         out.write(struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1))
         for index in range(args.packets):
