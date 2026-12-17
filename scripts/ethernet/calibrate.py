@@ -101,8 +101,13 @@ def check_histogram(size, rx, control4=0, control6=0):
         key = f"rx_{bucket}_bytes_phy"
         expected[key] = expected.get(key, 0) + share
     count = rx["rx_packets_phy"]
-    return count > 0 and all(abs(rx[key] * 100 / count - share) <= .5
-                             for key, share in expected.items())
+    # These buckets are disjoint. A per-bucket tolerance alone can hide a
+    # stale counter or a sizeable unexpected tail spread across a mix.
+    observed = {f"rx_{label}_bytes_phy": rx.get(f"rx_{label}_bytes_phy", 0)
+                for label in bins.values()}
+    return (count > 0 and sum(observed.values()) == count and expected.keys() <= rx.keys()
+            and all(abs(frames * 100 / count - expected.get(key, 0)) <= .5
+                    for key, frames in observed.items()))
 
 
 def pktgen_flags_match(case, reports):

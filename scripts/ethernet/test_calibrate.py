@@ -110,6 +110,19 @@ class CalibrationTest(unittest.TestCase):
         self.assertEqual(assess(self.case, self.tx, self.rx)["issues"],
                          ["frame histogram", "TX to RX gap", "packet rate", "mean frame size"])
 
+    def test_histogram_requires_consistent_totals_and_checks_unexpected_buckets(self):
+        mix = dict(rx_packets_phy=10000, rx_65_to_127_bytes_phy=5000, rx_128_to_255_bytes_phy=2000,
+                   rx_256_to_511_bytes_phy=1000, rx_512_to_1023_bytes_phy=1000,
+                   rx_1024_to_1518_bytes_phy=1000)
+        self.assertTrue(check_histogram("mix-364", mix))
+        self.assertFalse(check_histogram("mix-364", dict(mix, rx_64_bytes_phy=1)))
+        # All five expected buckets still match within 0.5 percentage points.
+        mix.update(rx_65_to_127_bytes_phy=4975, rx_128_to_255_bytes_phy=1975, rx_64_bytes_phy=50)
+        self.assertTrue(check_histogram("mix-364", mix))
+        mix.update(rx_64_bytes_phy=51, rx_256_to_511_bytes_phy=999)
+        self.assertFalse(check_histogram("mix-364", mix))
+        self.assertFalse(check_histogram("512", {"rx_packets_phy": 1}))
+
     def test_default_workers_respect_cpu_affinity_queues_and_calibrated_limit(self):
         self.assertEqual(default_cpus({2, 4, 7}, 8), [2, 4, 7])
         self.assertEqual(default_cpus({2, 4, 7}, 2), [2, 4])
