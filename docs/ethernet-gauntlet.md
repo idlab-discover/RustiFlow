@@ -80,8 +80,14 @@ The workstation saves a manifest, TX reports, RX deltas and summary JSON in each
   The series starts at capture readiness. The first and last intervals may
   include quiet time. Short-term counter refresh and probe overhead limit
   precision. The whole-window qualification still uses independent endpoint
-  counters and the sender's measured duration. A counter reset or wrap
-  invalidates the run.
+  counters and the sender's measured duration. A counter decrease
+  invalidates the run. For single-direction trials, `rx-counters.json`
+  preserves both endpoint readings even on a decrease. The
+  [Linux 6.8 mlx5 counter](https://github.com/torvalds/linux/blob/v6.8/drivers/net/ethernet/mellanox/mlx5/core/en_stats.h#L258)
+  for `rx_out_of_buffer` is 32 bits. It can wrap during capture-off
+  calibration. Compare physical and netdev packet deltas, keep the failed
+  attempt and repeat in a fresh directory. The runner never assumes a
+  decrease is a wrap or adds an inferred number of missing packets.
 - Add `--latency` to sample feature-update age every 1,021 packets per shard. The log2 histogram uses microseconds (bin 0 includes zero). `before_detach` includes the quiet interval between generator stop and capture shutdown. Check the histogram and maximum as well as `during_shutdown` to detect backlog.
 - To exercise live CSV writing, try `--seconds 30 --active-timeout 4`.
   RustiFlow expires an active flow once its age in whole seconds is greater

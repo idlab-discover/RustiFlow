@@ -376,7 +376,11 @@ def trial(case, out, *, live):
         tx = json.loads(query(case["sender"], "sudo", "-n", "python3", "-B", case["worker"],
                               "--send", json.dumps(case), timeout=case["seconds"] + 40))
         write_json(out / "tx.json", tx)
-        rx = delta(before, counters(query(case["receiver"], *stats)))
+        after = counters(query(case["receiver"], *stats))
+        # A long calibration can wrap mlx5's 32-bit rx_out_of_buffer.
+        # Retain both readings even when the delta cannot be trusted.
+        write_json(out / "rx-counters.json", dict(before=before, after=after))
+        rx = delta(before, after)
         write_json(out / "rx.json", rx)
     return summarize(case, out, tx, rx, metrics)
 

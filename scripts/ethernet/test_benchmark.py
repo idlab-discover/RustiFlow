@@ -161,6 +161,19 @@ class BenchmarkTest(unittest.TestCase):
                 self.assertEqual(result["complete"], expected)
 
     @patch("benchmark.query")
+    def test_baseline_preserves_both_readings_when_a_counter_decreases(self, query):
+        case = dict(prime=None, receiver="r", sender="s", rx="eth1", worker="helper", seconds=1)
+        before = dict(rx_packets_phy=50, rx_out_of_buffer=2**32 - 1)
+        after = dict(rx_packets_phy=250, rx_out_of_buffer=6)
+        query.side_effect = ["rx_packets_phy: 50\nrx_out_of_buffer: 4294967295", '{"sent": 200}',
+                             "rx_packets_phy: 250\nrx_out_of_buffer: 6"]
+        with self.assertRaisesRegex(ValueError, "counter reset or wrap.*rx_out_of_buffer"):
+            trial(case, self.args.out, live=False)
+        self.assertEqual(json.loads((self.args.out / "rx-counters.json").read_text()),
+                         dict(before=before, after=after))
+        self.assertFalse((self.args.out / "summary.json").exists())
+
+    @patch("benchmark.query")
     def test_jumbo_requires_mtu_on_both_ports(self, query):
         self.args.size = "jumbo"
         query.side_effect = ["1 800000 02:00:00:00:00:01", "9000",
