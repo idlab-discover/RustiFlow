@@ -134,6 +134,11 @@ class CalibrationTest(unittest.TestCase):
                                       bytes=1518000000, pauses=2, discards=3, mpps=2.0))
         with self.assertRaisesRegex(ValueError, "counter reset"):
             wire_intervals([first, dict(second, discards=1)])
+        with self.assertRaisesRegex(ValueError, "sample time"):
+            wire_intervals([first, first])
+        for key in ["netdev_buffer_misses", "port_buffer_misses"]:
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "counter wrap"):
+                wire_intervals([{**first, key: 0}, {**second, "packets": 500 + 2**32, key: 0}])
 
     @patch("calibrate.subprocess.check_output")
     def test_wire_intervals_check_each_priority_before_summing(self, read_stats):
@@ -174,6 +179,7 @@ class CalibrationTest(unittest.TestCase):
             two = port_sample("eth0", 0, misses)
             interval, = wire_intervals([one, two])
             self.assertEqual(interval["port_buffer_misses"], 4)
+            self.assertEqual(interval["netdev_buffer_misses"], 0)
             self.assertNotIn("port_buffer_misses", port_sample("eth0", 0))
             ndev.write_text("eth1\n")
             with self.assertRaisesRegex(ValueError, "unexpected verbs port"):

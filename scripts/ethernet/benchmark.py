@@ -164,6 +164,42 @@ def place_receiver(pid, queues, rx_cpus, separate_aux, poll_nice=None):
     return placement
 
 
+def observe_window(case, export=None):
+    """Sample the same port around either window. Only live windows have an export."""
+    samples = []
+    port = []
+    track_live_file = export is not None and (
+        case.get("active_timeout") is not None or case.get("verbs_profile") == "mixed-sessions")
+    start = time.monotonic()
+    if case.get("wire_samples"):
+        misses = (verbs_device(case["rx"]) / "ports/1/hw_counters/out_of_buffer"
+                  if export is not None and case.get("verbs_queues") else None)
+        port.append(port_sample(case["rx"], start, misses))
+    print("ready", flush=True)
+    deadline = start + case["seconds"] + 75
+    while True:
+        timeout = deadline - time.monotonic()
+        if timeout <= 0:
+            raise TimeoutError("controller stopped responding")
+        if track_live_file or port:
+            timeout = min(timeout, 1)
+        if select.select([sys.stdin], [], [], timeout)[0]:
+            break
+        if port:
+            port.append(port_sample(case["rx"], start, misses))
+        if track_live_file:
+            samples.append([round(time.monotonic() - start, 3), export.stat().st_size])
+    sys.stdin.readline()
+    if port:
+        port.append(port_sample(case["rx"], start, misses))
+    data = {}
+    if port:
+        data["wire_samples"] = port
+    if samples:
+        data["csv_size_samples"] = samples
+    return data
+
+
 def receive(case):
     work = Path(__file__).resolve().parent
     os.environ["RUSTIFLOW_EBPF_DIR"] = str(work)
@@ -194,45 +230,18 @@ def receive(case):
                               rx=case["rx"], export=f"full-{projection}",
                               out=Path(tempfile.mkdtemp(dir=work, prefix="trial-")))
     print(f"Receiver artifacts: {args.out}", file=sys.stderr)
-    samples = []
-    port = []
     placement = {}
-    track_live_file = args.active_timeout is not None or case.get("verbs_profile") == "mixed-sessions"
     with ExitStack() as cleanup:
         child = start_capture(args, cleanup)
         if case.get("rx_cpus") or case.get("separate_aux") or case.get("poll_nice") is not None:
             placement = place_receiver(child.pid, args.verbs_queues, case.get("rx_cpus"),
                                        case.get("separate_aux"), case.get("poll_nice"))
-        start = time.monotonic()
-        if case.get("wire_samples"):
-            misses = (verbs_device(args.rx) / "ports/1/hw_counters/out_of_buffer"
-                      if args.verbs_queues else None)
-            port.append(port_sample(args.rx, start, misses))
-        print("ready", flush=True)
-        deadline = start + case["seconds"] + 75
-        while True:
-            timeout = deadline - time.monotonic()
-            if timeout <= 0:
-                raise TimeoutError("controller stopped responding")
-            if track_live_file or port:
-                timeout = min(timeout, 1)
-            if select.select([sys.stdin], [], [], timeout)[0]:
-                break
-            if port:
-                port.append(port_sample(args.rx, start, misses))
-            if track_live_file:
-                samples.append([round(time.monotonic() - start, 3), export_path(args).stat().st_size])
-        sys.stdin.readline()
-        if port:
-            port.append(port_sample(args.rx, start, misses))
+        window = observe_window(case, export_path(args))
         live_bytes = export_path(args).stat().st_size
     summary = capture_summary(args)
     summary.update(placement)
     summary["bytes_before_stop"] = live_bytes
-    if port:
-        summary["wire_intervals"] = wire_intervals(port)
-    if samples:
-        summary["csv_size_samples"] = samples
+    summary.update(window)
     if bool(case.get("verbs_queues")) != ("received_frames" in summary):
         raise RuntimeError("unexpected capture backend")
     if (case.get("latency") or case.get("reorder_ns") or case.get("verbs_striding")
@@ -409,7 +418,8 @@ def csv_summary(path, flows, profile="udp", active_timeout=None):
 @contextmanager
 def capture(case, stop_together=None):
     worker = str(Path(case["workdir"]) / "benchmark.py")
-    cmd = ssh(case["receiver"], "sudo", "-n", "python3", "-B", worker, "--receive", json.dumps(case))
+    action = "--receive" if case.get("capture", True) else "--wire-only"
+    cmd = ssh(case["receiver"], "sudo", "-n", "python3", "-B", worker, action, json.dumps(case))
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
         try:
             if not select.select([proc.stdout], [], [], 40)[0] or proc.stdout.readline() != "ready\n":
@@ -436,14 +446,15 @@ def capture(case, stop_together=None):
 
 
 def trial(case, out, *, live):
+    case = dict(case, capture=live)
     out.mkdir()
-    write_json(out / "case.json", dict(case, capture=live))
+    write_json(out / "case.json", case)
     if case["prime"]:
         query(case["receiver"], "ping", "-6", "-I", case["rx"], "-c1", "-W2", case["prime"])
     if case.get("duplex"):
         return duplex_trial(case, out, live)
     stats = ("sudo", "-n", "ethtool", "-S", case["rx"])
-    with capture(case) if live else nullcontext() as metrics:
+    with capture(case) if live or case.get("wire_samples") else nullcontext() as metrics:
         before = counters(query(case["receiver"], *stats))
         tx = json.loads(query(case["sender"], "sudo", "-n", "python3", "-B", case["worker"],
                               "--send", json.dumps(case), timeout=case["seconds"] + 40))
@@ -452,16 +463,27 @@ def trial(case, out, *, live):
         # A long calibration can wrap mlx5's 32-bit rx_out_of_buffer.
         # Retain both readings even when the delta cannot be trusted.
         write_json(out / "rx-counters.json", dict(before=before, after=after))
-        rx = delta(before, after)
-        write_json(out / "rx.json", rx)
-    return summarize(case, out, tx, rx, metrics)
+    if case.get("wire_samples"):
+        save_intervals([(out, metrics)])
+    rx = delta(before, after)
+    write_json(out / "rx.json", rx)
+    return summarize(case, out, tx, rx, metrics if live else None)
+
+
+def save_intervals(recordings):
+    # Keep both directions even if a decrease invalidates the first.
+    windows = [(out, metrics.pop("wire_samples")) for out, metrics in recordings]
+    for out, samples in windows:
+        write_json(out / "wire-samples.json", samples)
+    for out, samples in windows:
+        if len(samples) < 2:
+            raise RuntimeError("missing wire interval")
+        write_json(out / "wire-intervals.json", wire_intervals(samples))
 
 
 def summarize(case, out, tx, rx, metrics):
     summary = assess(case, tx, rx)
     if metrics is not None:
-        if case.get("wire_samples"):
-            write_json(out / "wire-intervals.json", metrics.pop("wire_intervals"))
         if case.get("projection") == "parquet":
             from parquet_readback import checked_projection
             with checked_projection(case, out, metrics, ssh) as fields:
@@ -536,16 +558,19 @@ def duplex_trial(case, out, live):
                    tx_mbps=case["rx_mbps"], rx_mbps=case["tx_mbps"], prime=None)
     cases = [case, reverse]
     with ExitStack() as stack, ExitStack() as stops:
-        captures = [stack.enter_context(capture(c, stops)) if live else None for c in cases]
+        observe = live or case.get("wire_samples")
+        captures = [stack.enter_context(capture(c, stops)) if observe else None for c in cases]
         transmitters, elapsed = synchronized_senders(cases)
         directions = [out / "forward", out / "reverse"]
         for i, path in enumerate(directions):
             path.mkdir()
-            write_json(path / "case.json", dict(cases[i], capture=live))
+            write_json(path / "case.json", cases[i])
             write_json(path / "tx.json", transmitters[i])
             write_json(path / "rx.json", transmitters[1 - i]["counters"])
+    if case.get("wire_samples"):
+        save_intervals(zip(directions, captures, strict=True))
     results = [summarize(cases[i], path, transmitters[i],
-                         transmitters[1 - i]["counters"], captures[i])
+                         transmitters[1 - i]["counters"], captures[i] if live else None)
                for i, path in enumerate(directions)]
     # Use one controller clock around both runs. This includes SSH latency
     # and makes no assumption that the remote clocks are synchronized.
@@ -632,7 +657,7 @@ def parse_args(argv):
     parser.add_argument("--age-bound", action="store_true",
                         help="also bound the feature age of every update group on verbs ingress")
     parser.add_argument("--wire-samples", action="store_true",
-                        help="record approximately one-second physical RX intervals during capture")
+                        help="record physical RX counters about once per second in both windows")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--calibrate-only", action="store_true")
     mode.add_argument("--require-complete", action="store_true",
@@ -707,5 +732,7 @@ def parse_args(argv):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--receive"]:
         receive(json.loads(sys.argv[2]))
+    elif sys.argv[1:2] == ["--wire-only"]:
+        print(json.dumps(observe_window(json.loads(sys.argv[2]))))
     else:
         sys.exit(campaign(parse_args(sys.argv[1:])))

@@ -466,7 +466,8 @@ for every packet processed during the trial. Use `--verbs-striding 1048576x64`
 to select and verify a multi-packet receive layout on a supported device.
 Try `--seconds 30 --active-timeout 4` to exercise live CSV turnover and
 measure how many packets are exported in expired flows. Add `--wire-samples`
-to save physical RX rates for approximately one-second intervals.
+to save physical RX counters and approximately one-second rates during
+both calibration and capture.
 Use `--require-complete` to fail a benchmark if any capture loses packets
 or fails its flow checks, even when the counters explain the loss.
 Use [`--export parquet`](docs/ethernet-gauntlet.md#parquet-readback)

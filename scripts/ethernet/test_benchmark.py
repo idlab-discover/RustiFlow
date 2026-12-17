@@ -304,19 +304,73 @@ class BenchmarkTest(unittest.TestCase):
         self.assertNotIn("ring_dropped", result)
 
     @patch("benchmark.assess")
-    def test_wire_samples_and_upstream_drops_do_not_disappear_on_a_tuple_match(self, assess):
+    def test_upstream_drops_do_not_disappear_on_a_tuple_match(self, assess):
         from benchmark import summarize
         self.args.out.mkdir()
         assess.return_value = dict(qualified=True, host_gap=100, buffer_misses=0, priority_discards=2)
         metrics = dict(processed_packets=100, csv_packets=100, received_frames=100,
-                       exported=100, port_buffer_misses=0, wire_intervals=[{"gbps": 199.9}])
+                       exported=100, port_buffer_misses=0)
         with patch("builtins.print"):
-            result = summarize(dict(wire_samples=True), self.args.out, dict(sent=100),
-                               dict(rx_packets_phy=102), metrics)
+            result = summarize({}, self.args.out, dict(sent=100), dict(rx_packets_phy=102), metrics)
         self.assertEqual((result["coverage"], result["reconciled"], result["complete"]),
                          (1, True, False))
-        self.assertEqual(json.loads((self.args.out / "wire-intervals.json").read_text()),
-                         [{"gbps": 199.9}])
+
+    @patch("benchmark.assess", return_value=dict(qualified=True, buffer_misses=0))
+    @patch("benchmark.query")
+    @patch("benchmark.ssh")
+    def test_both_windows_sample_the_port_but_only_one_captures(self, ssh, query, _assess):
+        case = dict(prime=None, receiver="r", sender="s", rx="eth1", worker="helper",
+                    workdir="bench", seconds=1, wire_samples=True)
+        first = dict(seconds=0, probe_s=.003, packets=8, bytes=840, netdev_buffer_misses=25)
+        for live in (False, True):
+            out = self.args.out.with_name(str(live))
+            second = dict(first, seconds=1, packets=108, bytes=7240,
+                          netdev_buffer_misses=25 if live else 29)
+            data = dict(wire_samples=[first, second])
+            if live:
+                data.update(exported=100, csv_packets=100, matched=100, submitted=100,
+                            ring_dropped=0)
+            helper = 'import sys; print("ready", flush=True); sys.stdin.read(); print(sys.argv[1])'
+            ssh.return_value = [sys.executable, "-c", helper, json.dumps(data)]
+            query.side_effect = ["", '{"sent": 100}', ""]
+            with patch("builtins.print"):
+                result = trial(case, out, live=live)
+            self.assertEqual(ssh.call_args.args[-2], "--receive" if live else "--wire-only")
+            self.assertEqual("complete" in result, live)
+            self.assertNotIn("wire_samples", result)
+            self.assertEqual(json.loads((out / "wire-samples.json").read_text()), [first, second])
+            interval, = json.loads((out / "wire-intervals.json").read_text())
+            self.assertEqual((interval["packets"], interval["netdev_buffer_misses"]),
+                             (100, 0 if live else 4))
+
+    def test_interior_decrease_invalidates_the_window_and_preserves_every_sample(self):
+        from benchmark import save_intervals
+        self.args.out.mkdir()
+        other = self.args.out / "reverse"
+        other.mkdir()
+        samples = [dict(seconds=i, probe_s=.01, packets=i * 10, bytes=i * 640,
+                        netdev_buffer_misses=n) for i, n in enumerate([20, 25, 2, 30])]
+        with self.assertRaisesRegex(ValueError, "netdev_buffer_misses"):
+            save_intervals([(self.args.out, dict(wire_samples=samples)),
+                            (other, dict(wire_samples=samples[:2]))])
+        self.assertEqual(json.loads((self.args.out / "wire-samples.json").read_text()), samples)
+        self.assertEqual(json.loads((other / "wire-samples.json").read_text()), samples[:2])
+        self.assertFalse((self.args.out / "wire-intervals.json").exists())
+
+    @patch("benchmark.sys.stdin")
+    @patch("benchmark.select.select")
+    @patch("benchmark.port_sample")
+    @patch("benchmark.verbs_device")
+    def test_wire_only_observer_needs_no_verbs_device_or_export(self, device, sample, ready, _stdin):
+        from benchmark import observe_window
+        case = dict(seconds=3, rx="eth1", active_timeout=2, wire_samples=True, verbs_queues=8)
+        ready.side_effect = [((), (), ()), ((), (), ()), ((1,), (), ())]
+        sample.side_effect = [dict(seconds=i) for i in range(4)]
+        with patch("builtins.print"):
+            result = observe_window(case)
+        self.assertEqual(result, dict(wire_samples=[dict(seconds=i) for i in range(4)]))
+        device.assert_not_called()
+        self.assertTrue(all(call.args[-1] is None for call in sample.call_args_list))
 
     def test_verbs_summary_reads_no_ebpf_counters(self):
         from argparse import Namespace

@@ -54,6 +54,8 @@ def port_sample(interface, start, verbs_misses=None):
     stats = counters(subprocess.check_output(["ethtool", "-S", interface], text=True, timeout=5))
     sample = dict(packets=stats["rx_packets_phy"], bytes=stats["rx_bytes_phy"],
                   pauses=stats["tx_pause_ctrl_phy"], discards=stats["rx_discards_phy"])
+    if "rx_out_of_buffer" in stats:
+        sample["netdev_buffer_misses"] = stats["rx_out_of_buffer"]
     # Keep priorities separate until after the reset check in delta().
     sample.update((key, value) for key, value in stats.items() if PRIORITY_DISCARD.fullmatch(key))
     if verbs_misses is not None:
@@ -66,7 +68,12 @@ def wire_intervals(samples):
     intervals = []
     for left, right in zip(samples, samples[1:]):
         period = right["seconds"] - left["seconds"]
+        if period <= 0:
+            raise ValueError("non-increasing wire sample time")
         changes = delta({k: v for k, v in left.items() if k not in ("seconds", "probe_s")}, right)
+        if changes["packets"] >= 1 << 32 and ("netdev_buffer_misses" in changes or
+                                              "port_buffer_misses" in changes):
+            raise ValueError("too many frames between samples to exclude a buffer counter wrap")
         priority = [key for key in changes if PRIORITY_DISCARD.fullmatch(key)]
         if priority:
             changes["priority_discards"] = sum(changes.pop(key) for key in priority)

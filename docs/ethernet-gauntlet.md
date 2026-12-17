@@ -86,15 +86,19 @@ The workstation saves a manifest, TX reports, RX deltas and summary JSON in each
   receive queue runs out of buffers. Keep these counters separate from
   queue misses. Inspect `tx_pause_ctrl_phy` on RX as well. Pause can
   throttle the offered load even with healthy TX workers.
-- Add `--wire-samples` for `wire-intervals.json` in each capture directory.
-  The receiver samples physical counters approximately once per second
-  and divides differences by measured elapsed time between probe midpoints.
+- Add `--wire-samples` for `wire-samples.json` and `wire-intervals.json`
+  in each baseline and capture directory. Update the scripts on both
+  machines together with the controller. During calibration a receiver
+  helper reads only port statistics. It never starts RustiFlow. Both
+  windows sample physical counters approximately once per second and
+  divide differences by measured elapsed time between probe midpoints.
   When available, `priority_discards` reports buffer and congestion losses
   for that interval. Each counter is checked for resets before summing.
-  With verbs ingress, each interval also reports `port_buffer_misses` from
+  `netdev_buffer_misses` measures kernel receive queue misses when available.
+  With verbs ingress, each live interval also reports `port_buffer_misses` from
   the port-wide out-of-buffer counter. Compare those changes with CSV growth
   to locate stalls. The complete capture counter covers a wider interval.
-  The series starts at capture readiness. The first and last intervals may
+  Each series starts at receiver readiness. The first and last intervals may
   include quiet time. Short-term counter refresh and probe overhead limit
   precision. The whole-window qualification still uses independent endpoint
   counters and the sender's measured duration. A counter decrease
@@ -102,9 +106,12 @@ The workstation saves a manifest, TX reports, RX deltas and summary JSON in each
   preserves both endpoint readings even on a decrease. The
   [Linux 6.8 mlx5 counter](https://github.com/torvalds/linux/blob/v6.8/drivers/net/ethernet/mellanox/mlx5/core/en_stats.h#L258)
   for `rx_out_of_buffer` is 32 bits. It can wrap during capture-off
-  calibration. Compare physical and netdev packet deltas, keep the failed
-  attempt and repeat in a fresh directory. The runner never assumes a
-  decrease is a wrap or adds an inferred number of missing packets.
+  calibration. Checking intermediate samples can catch a decrease even
+  when the final reading exceeds the initial one. An interval with at least
+  2³² frames and a buffer counter is too wide to rule out a full wrap and
+  fails validation. Compare physical and netdev packet deltas, keep the
+  failed attempt and repeat in a fresh directory. The runner never assumes
+  a decrease is a wrap or adds an inferred number of missing packets.
 - Add `--latency` to sample feature-update age every 1,021 packets per shard. The log2 histogram uses microseconds (bin 0 includes zero). `before_detach` includes the quiet interval between generator stop and capture shutdown. Check the histogram and maximum as well as `during_shutdown` to detect backlog.
 - With `--verbs-queues N`, add `--age-bound` to cover every parsed packet.
   It enables `--latency` and reports `age_bounds` in `summary.json`.
