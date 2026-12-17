@@ -43,12 +43,17 @@ history: `git show 2cd5df81:docs/profiling/overnight-<name>.md`.
    Parquet files. Full-feature replay now uses the same pool as live capture.
 5. **Staged lookup.** This build switches to hashbrown's `HashTable`. With
    the environment switch enabled on Linux x86-64, workers probe the control
-   bytes three packets ahead and prefetch the first candidate entry. Workers
-   check the complete key in packet order, repeating lookup after a false
-   match, eviction or resize. On six Ryzen cores at 100,000 flows the rolling
-   window reached 13.07 Mpps versus 11.45 for the previous groups of eight.
-   With all cores available the difference from the default table was within
-   run-to-run variation. This remains opt-in.
+   bytes three packets ahead and prefetch up to 11 cache lines of the first
+   candidate entry. Workers check the complete key in packet order, repeating
+   lookup after a false match, eviction or resize. On six Ryzen cores at
+   100,000 flows the rolling window reached 13.07 Mpps versus 11.45 for
+   the previous groups of eight.
+   Limiting prefetch to the frequently updated fields helped on larger tables.
+   With 12 shards and 100,000 flows the capped and whole-entry versions
+   reached 24.94 and 21.33 Mpps on the Ryzen, 19.91 and 18.04 on nuccore
+   (four alternating 20-million-event trials per version, Parquet to
+   `/dev/null`). The default table still won at 4,096 flows on nuccore,
+   60.27 versus 52.73 Mpps. This remains opt-in.
 6. **Deadline index.** With one-second expiration checks, ordered mostly-live
    replay rose from 2.10 to 3.02 Mpps and churn from 1.40 to 1.82 Mpps. At the
    default 60-second interval it cost 6.8% more cycles per packet and ran 4.6%

@@ -4,6 +4,10 @@ use super::{FlowTable, PacketLookup};
 use crate::{packet_features::PacketFeatures, Flow};
 
 const LOOKAHEAD: usize = 3;
+// Bound speculative traffic for large entries. Eleven cache lines cover
+// RustiFlow's key and common measurements through interarrival and window
+// statistics on x86-64, leaving the colder tail to demand loads.
+const PREFETCH_BYTES: usize = 11 * 64;
 
 impl<T: Flow> FlowTable<T> {
     fn stage_lookup(&self, packet: &PacketFeatures) -> PacketLookup {
@@ -14,7 +18,7 @@ impl<T: Flow> FlowTable<T> {
         lookup.bucket_hint = self.flow_map.iter_hash_buckets(lookup.hash).next();
         if let Some(entry) = lookup.bucket_hint.and_then(|i| self.flow_map.get_bucket(i)) {
             let address = std::ptr::from_ref(entry).cast::<i8>();
-            for offset in (0..size_of_val(entry)).step_by(64) {
+            for offset in (0..size_of_val(entry).min(PREFETCH_BYTES)).step_by(64) {
                 // SAFETY: x86-64 guarantees SSE. These addresses are inside
                 // the live entry and are never retained across updates.
                 unsafe { _mm_prefetch::<_MM_HINT_T0>(address.add(offset)) };
