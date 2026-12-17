@@ -18,7 +18,7 @@ use tokio::{
 };
 
 use super::{
-    read_env_usize, DecodeEvent, DrainPolicy, PacketGraphState, PipelineSettings,
+    read_env_usize, DrainPolicy, EventDecoder, PacketGraphState, PipelineSettings,
     RealtimeSourceStats, ShardSelector, SourceBatcher,
 };
 
@@ -53,7 +53,7 @@ impl ReactorCount {
 pub(super) struct RingSource {
     pub(super) index: usize,
     pub(super) ring: RingBuf<MapData>,
-    pub(super) decode: DecodeEvent,
+    pub(super) decoder: EventDecoder,
     pub(super) stats: Option<Arc<RealtimeSourceStats>>,
 }
 
@@ -198,7 +198,7 @@ impl RingSourcePipeline {
         for RingSource {
             index,
             ring,
-            decode,
+            decoder,
             stats,
         } in sources
         {
@@ -218,7 +218,7 @@ impl RingSourcePipeline {
                 ring,
                 batcher,
                 self.packet_graph.clone(),
-                decode,
+                decoder,
                 self.realtime_offset_us,
                 control.clone(),
             ));

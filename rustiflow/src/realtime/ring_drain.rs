@@ -8,7 +8,7 @@ use tokio::{io::unix::AsyncFd, task::yield_now};
 use super::{
     read_clock_us,
     source_reactors::{Shutdown, SourceControl},
-    BatchProgress, DecodeEvent, PacketGraphState, SourceBatcher, PACKET_GRAPH_RECORD_BATCH,
+    BatchProgress, EventDecoder, PacketGraphState, SourceBatcher, PACKET_GRAPH_RECORD_BATCH,
 };
 use anyhow::Context;
 
@@ -35,16 +35,16 @@ impl DrainPolicy {
         ring: AsyncFd<RingBuf<MapData>>,
         batcher: SourceBatcher,
         graph: Option<PacketGraphState>,
-        decode: DecodeEvent,
+        decoder: EventDecoder,
         realtime_offset_us: i64,
         control: SourceControl,
     ) -> anyhow::Result<()> {
         match self {
             Self::UntilEmpty => {
-                drain::<false>(ring, batcher, graph, decode, realtime_offset_us, control).await
+                drain::<false>(ring, batcher, graph, decoder, realtime_offset_us, control).await
             }
             Self::Budgeted => {
-                drain::<true>(ring, batcher, graph, decode, realtime_offset_us, control).await
+                drain::<true>(ring, batcher, graph, decoder, realtime_offset_us, control).await
             }
         }
     }
@@ -61,14 +61,14 @@ async fn drain<const BUDGETED: bool>(
     mut ring: AsyncFd<RingBuf<MapData>>,
     batcher: SourceBatcher,
     graph: Option<PacketGraphState>,
-    decode: DecodeEvent,
+    decoder: EventDecoder,
     realtime_offset_us: i64,
     mut control: SourceControl,
 ) -> anyhow::Result<()> {
     let mut drain = RingDrain {
         batcher,
         graph,
-        decode,
+        decoder,
         realtime_offset_us,
         warned_invalid_size: false,
         decoded_packets: 0,
@@ -101,7 +101,7 @@ async fn drain<const BUDGETED: bool>(
 struct RingDrain {
     batcher: SourceBatcher,
     graph: Option<PacketGraphState>,
-    decode: DecodeEvent,
+    decoder: EventDecoder,
     realtime_offset_us: i64,
     warned_invalid_size: bool,
     decoded_packets: u64,
@@ -122,7 +122,7 @@ impl RingDrain {
                 }
                 let size = event.len();
                 let progress = self.batcher.push_event(|| {
-                    let packet = (self.decode)(&event, self.realtime_offset_us);
+                    let packet = self.decoder.decode(&event, self.realtime_offset_us);
                     // Release the ring slot before dispatch can block.
                     drop(event);
                     packet

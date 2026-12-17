@@ -265,23 +265,28 @@ fn spawn_shard_workers<T: Flow>(
     (shard_senders, workers)
 }
 
-/// Decodes one raw ring-buffer record into packet features.
-type DecodeEvent = fn(&[u8], i64) -> Option<PacketFeatures>;
-
-fn decode_ipv4_event(bytes: &[u8], realtime_offset_us: i64) -> Option<PacketFeatures> {
-    let event = EbpfEventIpv4::ref_from_bytes(bytes).ok()?;
-    Some(PacketFeatures::from_ebpf_event_ipv4(
-        event,
-        realtime_offset_us,
-    ))
+/// A ring has one fixed record layout. Decode it directly into the
+/// batch, with the same length and layout checks for live and replay.
+#[derive(Clone, Copy)]
+enum EventDecoder {
+    Ipv4,
+    Ipv6,
 }
 
-fn decode_ipv6_event(bytes: &[u8], realtime_offset_us: i64) -> Option<PacketFeatures> {
-    let event = EbpfEventIpv6::ref_from_bytes(bytes).ok()?;
-    Some(PacketFeatures::from_ebpf_event_ipv6(
-        event,
-        realtime_offset_us,
-    ))
+impl EventDecoder {
+    #[inline(always)]
+    fn decode(self, bytes: &[u8], realtime_offset_us: i64) -> Option<PacketFeatures> {
+        Some(match self {
+            Self::Ipv4 => PacketFeatures::from_ebpf_event_ipv4(
+                EbpfEventIpv4::ref_from_bytes(bytes).ok()?,
+                realtime_offset_us,
+            ),
+            Self::Ipv6 => PacketFeatures::from_ebpf_event_ipv6(
+                EbpfEventIpv6::ref_from_bytes(bytes).ok()?,
+                realtime_offset_us,
+            ),
+        })
+    }
 }
 
 /// One event source's userspace stage: pick a shard per packet, batch per
@@ -475,16 +480,14 @@ where
     let mut source_stats = Vec::new();
     let sources = event_sources_v4
         .into_iter()
-        .map(|(index, label, ring_buf)| (index, label, ring_buf, decode_ipv4_event as DecodeEvent))
+        .map(|(index, label, ring_buf)| (index, label, ring_buf, EventDecoder::Ipv4))
         .chain(
             event_sources_v6
                 .into_iter()
-                .map(|(index, label, ring_buf)| {
-                    (index, label, ring_buf, decode_ipv6_event as DecodeEvent)
-                }),
+                .map(|(index, label, ring_buf)| (index, label, ring_buf, EventDecoder::Ipv6)),
         );
     let sources = sources
-        .map(|(index, label, ring, decode)| {
+        .map(|(index, label, ring, decoder)| {
             let stats = enable_source_stats.then(|| {
                 Arc::new(RealtimeSourceStats {
                     ring: Some(RingStats::new(realtime_offset_us)),
@@ -496,7 +499,7 @@ where
             RingSource {
                 index,
                 ring,
-                decode,
+                decoder,
                 stats,
             }
         })
@@ -820,17 +823,17 @@ mod tests {
     #[test]
     fn ring_decoders_require_exactly_one_packed_record() {
         // The producer's IPv4 and IPv6 ABIs use 40 and 72 bytes respectively.
-        for (decode, size) in [
-            (decode_ipv4_event as DecodeEvent, 40),
-            (decode_ipv6_event as DecodeEvent, 72),
-        ] {
+        for (decoder, size) in [(EventDecoder::Ipv4, 40), (EventDecoder::Ipv6, 72)] {
             let mut storage = [0u8; 74];
             let bytes = &mut storage[1..];
             bytes[..8].copy_from_slice(&12_345_u64.to_ne_bytes());
-            assert_eq!(decode(&bytes[..size], 100).unwrap().timestamp_us, 112);
-            assert!(decode(&[], 100).is_none());
-            assert!(decode(&bytes[..size - 1], 100).is_none());
-            assert!(decode(&bytes[..size + 1], 100).is_none());
+            assert_eq!(
+                decoder.decode(&bytes[..size], 100).unwrap().timestamp_us,
+                112
+            );
+            assert!(decoder.decode(&[], 100).is_none());
+            assert!(decoder.decode(&bytes[..size - 1], 100).is_none());
+            assert!(decoder.decode(&bytes[..size + 1], 100).is_none());
         }
     }
 }

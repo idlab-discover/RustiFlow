@@ -19,10 +19,10 @@ use tokio::task::{JoinHandle, JoinSet};
 use zerocopy::{Immutable, IntoBytes};
 
 use super::{
-    compute_realtime_offset_us, decode_ipv4_event, decode_ipv6_event, finish_shard_workers,
-    log_source_stats, queue_label, read_clock_us, source_reactors::finish_sources,
-    spawn_shard_workers, BatchProgress, DecodeEvent, FlowTableSettings, PipelineMode,
-    PipelineSettings, RealtimeSourceStats, Shutdown, SourceBatcher,
+    compute_realtime_offset_us, finish_shard_workers, log_source_stats, queue_label, read_clock_us,
+    source_reactors::finish_sources, spawn_shard_workers, BatchProgress, EventDecoder,
+    FlowTableSettings, PipelineMode, PipelineSettings, RealtimeSourceStats, Shutdown,
+    SourceBatcher,
 };
 use crate::{
     args::{ExportConfig, ReplayBenchArgs},
@@ -115,7 +115,7 @@ pub async fn replay_bench<T: Flow>(
                     events,
                     batcher,
                     replay_args.drain_burst,
-                    decode_ipv4_event,
+                    EventDecoder::Ipv4,
                     realtime_offset_us,
                 ));
             }
@@ -127,7 +127,7 @@ pub async fn replay_bench<T: Flow>(
                     events,
                     batcher,
                     replay_args.drain_burst,
-                    decode_ipv6_event,
+                    EventDecoder::Ipv6,
                     realtime_offset_us,
                 ));
             }
@@ -186,12 +186,12 @@ async fn replay_source<E: IntoBytes + Immutable + Send + Sync + 'static>(
     events: Vec<E>,
     mut batcher: SourceBatcher,
     drain_burst: NonZeroUsize,
-    decode: DecodeEvent,
+    decoder: EventDecoder,
     realtime_offset_us: i64,
 ) -> anyhow::Result<()> {
     for burst in events.chunks(drain_burst.get()) {
         for event in burst {
-            match batcher.push_event(|| decode(event.as_bytes(), realtime_offset_us)) {
+            match batcher.push_event(|| decoder.decode(event.as_bytes(), realtime_offset_us)) {
                 BatchProgress::Invalid => anyhow::bail!("invalid replay event"),
                 BatchProgress::Buffered => (),
                 BatchProgress::Full(dispatch) => dispatch.await,
