@@ -16,6 +16,13 @@ use pcap_parser::{create_reader, Block, OptionCode, PcapBlockOwned, PcapError, P
 use tokio::sync::mpsc;
 use zerocopy::FromBytes;
 
+#[cfg(all(
+    feature = "io-uring-prefetch",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod prefetch;
+
 pub async fn read_pcap_file<T>(
     path: &str,
     exporter: impl FlowSink<T>,
@@ -157,6 +164,12 @@ struct PcapNgInterface {
 impl CaptureReader {
     fn open(path: &str) -> anyhow::Result<Self> {
         let file = File::open(path).with_context(|| format!("cannot open {path}"))?;
+        #[cfg(all(
+            feature = "io-uring-prefetch",
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        let file = prefetch::Reader::new(file);
         let mut blocks = create_reader(READ_BUFFER_BYTES, file)
             .map_err(|e| anyhow!("{path} is not a pcap or pcapng file: {e}"))?;
         // The legacy reader yields its file header as the first block, and a

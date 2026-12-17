@@ -41,7 +41,11 @@ aya = "0.16.0"
 aya-log = "0.4.0"
 pprof = { version = "0.15.0", features = ["flamegraph"], optional = true }
 
+[target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+io-uring = { version = "0.7.17", optional = true }
+
 [features]
+io-uring-prefetch = ["dep:io-uring"]
 staged-flow-lookup = ["dep:hashbrown"]
 # Builds in the pprof sampler behind RUSTIFLOW_PROFILE_FLAMEGRAPH (Linux only).
 profiling = ["dep:pprof"]
