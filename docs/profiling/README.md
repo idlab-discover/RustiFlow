@@ -144,6 +144,37 @@ RUSTIFLOW_REALTIME_STATS=latency \
     --frame-bytes 1514 --mixed --passes 15000 --pace-gbps 100 target/paced.parquet
 ```
 
+### Sending standard frames with XDP
+
+`--xdp-sender` uses Linux's BPF test runner with live frames to reduce
+sender overhead. It requires a kernel with `BPF_F_TEST_XDP_LIVE_FRAMES`,
+native XDP on veth, Clang with a BPF backend, Linux headers and libbpf
+development files. The container also needs libbpf. The example uses
+12 physical cores with SMT for generation and four for RustiFlow.
+
+```bash
+RUSTIFLOW_REALTIME_STATS=latency \
+  uv run --no-project --with duckdb python -B docs/profiling/veth_throughput.py \
+    --xdp-sender --mixed --flows 10080 --passes 30000 --frame-bytes 1514 \
+    --senders 24 --sender-cpus 0-11,16-27 --capture-cpus 12-15,28-31 \
+    --pace-gbps 210 target/xdp-sender.parquet
+```
+
+Each sender CPU cycles through both directions of its own flows. An XDP
+program fills the headers, advances TCP sequence and acknowledgment
+numbers, and redirects each frame to `send0`. The peer `cap0` runs a
+pass-through XDP program followed by the usual RustiFlow TC classifiers.
+The runner checks each CPU's pass count and the sender's TX counters in
+addition to the capture and export checks. Frames have zero-filled
+payloads. All traffic stays inside the disposable network namespace.
+
+Use 75–2,048 bytes, at least four flows per sender and ingress capture
+only. This mode is incompatible with `--single-udp`, `--ack-replies`,
+`--both-hooks` and fanout. With the [experimental objects](experiments.md#building-the-experimental-ebpf-objects)
+in `--objects`, the runner also accepts `RUSTIFLOW_EXPERIMENT_INGRESS=single-tc`
+or `xdp-driver`. In the latter case RustiFlow supplies the native XDP
+program itself. Generic XDP cannot run alongside this native program.
+
 ### Live feature update latency
 
 Set `RUSTIFLOW_REALTIME_STATS=latency` for the veth runner or a live capture

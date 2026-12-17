@@ -1,6 +1,7 @@
 """Measure full RustiFlow capture through Parquet close on an isolated Linux veth."""
 
 import argparse
+import os
 from pathlib import Path
 import re
 import shutil
@@ -20,9 +21,17 @@ SINGLE_UDP_PER_PASS = 200_000
 # Only the Parquet file goes to stdout. Capture and clock readings go to stderr.
 TRIAL = """
 set -eu
-ip link add cap0 numrxqueues 8 numtxqueues 8 type veth peer name send0 numrxqueues 8 numtxqueues 8
-ip link set cap0 mtu 65535 address 02:00:00:00:01:02 promisc on up
-ip link set send0 mtu 65535 address 02:00:00:00:00:01 promisc on up
+queues=8
+mtu=65535
+if [[ -f /bench/sender.o ]]; then
+    # Native XDP on the veth receiver needs room for a frame in one page.
+    queues=32
+    mtu=2048
+fi
+channels=(numrxqueues "$queues" numtxqueues "$queues")
+ip link add cap0 "${channels[@]}" type veth peer name send0 "${channels[@]}"
+ip link set cap0 mtu "$mtu" address 02:00:00:00:01:02 promisc on up
+ip link set send0 mtu "$mtu" address 02:00:00:00:00:01 promisc on up
 if [[ "$7" -gt 1 ]]; then
     ip link add gen0 numtxqueues 32 type dummy
     ip link set gen0 mtu 65535 up
@@ -63,6 +72,11 @@ echo "ticks_per_second=$(getconf CLK_TCK)" >&2
 for counter in rx_packets tx_packets rx_bytes tx_bytes; do
     echo "$counter=$(cat /sys/class/net/cap0/statistics/$counter)" >&2
 done
+if [[ -f /bench/sender.o ]]; then
+    for counter in tx_packets tx_bytes tx_dropped; do
+        echo "sender_$counter=$(cat /sys/class/net/send0/statistics/$counter)" >&2
+    done
+fi
 cat /tmp/result.parquet
 """
 
@@ -148,6 +162,8 @@ def main():
     profile.add_argument("--flows", type=int, default=10_000, help="bidirectional flow count")
     profile.add_argument("--single-udp", action="store_true",
                          help="send 200000 one-way IPv4 UDP packets per pass on a single flow")
+    parser.add_argument("--xdp-sender", action="store_true",
+                        help="generate ingress frames with XDP redirect in the private veth pair")
     parser.add_argument("--fanout", type=int, default=1, help="distinct port pairs per seed frame")
     parser.add_argument("--passes", type=int, default=500, help="passes over the generated frames")
     parser.add_argument("--senders", type=int, default=8, help="number of pinned senders")
@@ -180,6 +196,13 @@ def main():
         if remainder or seeds % 4 or seeds < 2 * args.senders or args.flows > 300_000:
             parser.error("flows must be at most 300000 and a multiple of 4 × fanout, "
                          "with at least two seed flows per sender")
+    if args.xdp_sender:
+        if args.single_udp or args.both_hooks or args.ack_replies or args.fanout != 1:
+            parser.error("--xdp-sender requires ingress only, bidirectional data and no fanout")
+        if not HEADER_BYTES < args.frame_bytes <= 2048 or seeds < 4 * args.senders:
+            parser.error("--xdp-sender needs 75–2048 bytes and at least four flows per sender")
+        if os.getenv("RUSTIFLOW_EXPERIMENT_INGRESS") == "xdp-skb":
+            parser.error("--xdp-sender uses native XDP, incompatible with xdp-skb")
     if args.output.exists():
         parser.error(f"output already exists: {args.output}")
     binary = args.binary.resolve(strict=True)
@@ -187,7 +210,14 @@ def main():
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         work = Path(tmp).resolve()
         source = Path(__file__).with_name("veth_sender.c")
-        subprocess.run(["cc", "-O3", "-Wall", "-pthread", source, "-o", work / "sender"], check=True)
+        libraries = []
+        if args.xdp_sender:
+            source = source.with_name("veth_xdp_sender.c")
+            subprocess.run(["clang", "-O2", "-g", "-target", "bpf",
+                            "-c", source, "-o", work / "sender.o"], check=True)
+            libraries.append("-lbpf")
+        subprocess.run(["cc", "-O3", "-Wall", "-pthread", source, *libraries,
+                        "-o", work / "sender"], check=True)
         if args.fanout > 1:
             generator = source.with_name("veth_fanout.c")
             subprocess.run(["clang", "-O2", "-g", "-target", "bpf", f"-DFANOUT={args.fanout}",
@@ -203,6 +233,7 @@ def main():
             "-e", f"SENDER_CPUS={sender_cpus}",
             "-e", f"CAPTURE_WORKERS={args.workers}",
             *(["-e", f"BENCH_PACE_GBPS={args.pace_gbps}"] if args.pace_gbps else []),
+            *(["-e", "RUSTIFLOW_EXPERIMENT_INGRESS"] if args.xdp_sender else []),
             "-e", "RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE",
             "-e", "RUSTIFLOW_REALTIME_STATS",
             "-e", "RUSTIFLOW_EXPERIMENT_SHARD_BY_RING",
@@ -223,6 +254,11 @@ def main():
             raise ValueError("sender count disagrees with requested total")
         tx = packets // 2 if args.both_hooks else 0
         total_bytes = packets // 2 * (args.frame_bytes + reply_bytes)
+        if args.xdp_sender:
+            sent = (counters["sender_tx_packets"], counters["sender_tx_bytes"],
+                    counters["sender_tx_dropped"])
+            if sent != (packets, total_bytes, 0):
+                raise ValueError(f"unexpected XDP sender counters: {sent}")
         for side, hook, count, expected_bytes in (
             ("rx", "ingress", packets - tx, total_bytes - tx * reply_bytes),
             ("tx", "egress", tx, tx * reply_bytes),
@@ -244,6 +280,8 @@ def main():
         print(f"One IPv4 UDP flow, {packets} frames")
     else:
         print(f"{args.flows} flows, {packets} frames, {args.fanout} port pairs per seed")
+    if args.xdp_sender:
+        print("XDP redirect to send0 within the veth pair")
     directions = "RX + TX" if args.both_hooks else "RX"
     if args.pace_gbps:
         print(f"Requested pacing {args.pace_gbps} Gbit/s")
