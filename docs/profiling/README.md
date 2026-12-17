@@ -175,6 +175,29 @@ in `--objects`, the runner also accepts `RUSTIFLOW_EXPERIMENT_INGRESS=single-tc`
 or `xdp-driver`. In the latter case RustiFlow supplies the native XDP
 program itself. Generic XDP cannot run alongside this native program.
 
+### Exporting while capture is running
+
+Short trials can leave all the Parquet writes until shutdown. To include
+the cost of closing and reopening flows, use `--active-timeout`. This also
+requests a sweep every second. RustiFlow checks whole elapsed seconds with
+a strict greater-than comparison, so a timeout of two seconds expires a
+flow at three seconds. Add `--early-export 1` for cumulative snapshots.
+
+```bash
+RUSTIFLOW_REALTIME_STATS=latency \
+  uv run --no-project --with duckdb python -B docs/profiling/veth_throughput.py \
+    --xdp-sender --mixed --flows 100000 --passes 512 --frame-bytes 1514 \
+    --senders 16 --sender-cpus 0-7,16-23 --capture-cpus 8-15,24-31 --workers 12 \
+    --pace-gbps 110 --active-timeout 2 --early-export 1 target/continuous.parquet
+```
+
+Check the printed row counts for `Active Timeout` and, with snapshots,
+`None`. Increase the pass count if the sender finishes before those
+boundaries. For packet accounting the runner excludes snapshots and adds
+the closed rows for each bidirectional key, correcting for changes in
+which endpoint sent the first packet. The resulting Parquet file retains
+all the original rows. This mode requires bidirectional traffic.
+
 ### Live feature update latency
 
 Set `RUSTIFLOW_REALTIME_STATS=latency` for the veth runner or a live capture

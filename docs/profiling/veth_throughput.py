@@ -39,8 +39,13 @@ if [[ "$7" -gt 1 ]]; then
 fi
 capture=(realtime cap0)
 if [[ "$6" == ingress ]]; then capture+=(--ingress-only); fi
+timeouts=()
+if [[ -n ${ACTIVE_TIMEOUT:-} ]]; then
+    timeouts+=(--active-timeout "$ACTIVE_TIMEOUT" --expiration-check-interval 1)
+fi
+if [[ -n ${EARLY_EXPORT:-} ]]; then timeouts+=(--early-export "$EARLY_EXPORT"); fi
 taskset -c "$1" /rustiflow -f rustiflow --threads "${CAPTURE_WORKERS:-8}" --export-path /tmp/result.parquet \
-    "${capture[@]}" >/tmp/capture.log 2>&1 &
+    "${timeouts[@]}" "${capture[@]}" >/tmp/capture.log 2>&1 &
 pid=$!
 trap 'cat /tmp/capture.log >&2' EXIT
 for i in {1..300}; do
@@ -81,6 +86,37 @@ cat /tmp/result.parquet
 """
 
 
+def combine_exports(rows, snapshots):
+    # Early exports are cumulative. Count them separately so that only closed
+    # rows can contribute packets to the reconciliation.
+    causes = dict(rows.aggregate("flow_expire_cause, count(*)").fetchall())
+    allowed = {"Active Timeout", "Exporter Shutdown"}
+    if snapshots:
+        allowed.add("None")
+    if not causes.keys() <= allowed:
+        raise ValueError(f"unexpected expiration causes: {causes}")
+    print(f"Exported rows by cause {causes}")
+    closed = rows.filter("flow_expire_cause != 'None'")
+
+    # The first packet after expiration can arrive from either side. Each
+    # generated port pair has a distinct lower and higher port, even with
+    # fanout. Reorient both the endpoints and directional counters together.
+    key = """row(
+        case when source_port < destination_port then source_ip else destination_ip end,
+        least(source_port, destination_port),
+        case when source_port < destination_port then destination_ip else source_ip end,
+        greatest(source_port, destination_port), protocol) as flow_id"""
+    fields = [key, "protocol"]
+    for column in ("packet_count", "packet_len_total", "payload_len_total", "total_ack_flag_count",
+                   "window_size_total", "flow_retransmission_count", "total_psh_flag_count"):
+        fields.append(f"sum({column}) as {column}")
+    for column in ("packet_count", "payload_len_total"):
+        for side, other in (("fwd", "bwd"), ("bwd", "fwd")):
+            fields.append(f"sum(case when source_port < destination_port then {side}_{column} "
+                          f"else {other}_{column} end) as {side}_{column}")
+    return closed.aggregate(", ".join(fields))
+
+
 def check_export(path, args, reply_bytes, packets):
     flows, passes, frame_bytes = args.flows, args.passes, args.frame_bytes
     rows = duckdb.read_parquet(str(path))
@@ -98,6 +134,10 @@ def check_export(path, args, reply_bytes, packets):
         if len(rows.columns) != 203 or values != [expected]:
             raise ValueError(f"unexpected single-flow export: {values}")
         return
+    if len(rows.columns) != 203:
+        raise ValueError(f"unexpected Parquet width: {len(rows.columns)}")
+    if args.active_timeout:
+        rows = combine_exports(rows, args.early_export)
     totals = rows.aggregate(
         "count(*), count(distinct flow_id), sum(packet_count), "
         "min(fwd_packet_count), max(fwd_packet_count), "
@@ -108,8 +148,8 @@ def check_export(path, args, reply_bytes, packets):
     padding = replies // 4 * 20 if args.ack_replies else 0
     ip_bytes = replies * (frame_bytes + reply_bytes - 2 * 14) - padding
     expected = (flows, flows, packets, passes, passes, passes, passes, ip_bytes)
-    if len(rows.columns) != 203 or totals != expected:
-        raise ValueError(f"unexpected Parquet export: {len(rows.columns)} columns, {totals}")
+    if totals != expected:
+        raise ValueError(f"unexpected Parquet totals: {totals}")
     tcp_packets = packets // 2 if args.mixed else 0
     transport = rows.aggregate(
         "sum(case when protocol=6 then packet_count else 0 end), "
@@ -162,6 +202,10 @@ def main():
     profile.add_argument("--flows", type=int, default=10_000, help="bidirectional flow count")
     profile.add_argument("--single-udp", action="store_true",
                          help="send 200000 one-way IPv4 UDP packets per pass on a single flow")
+    parser.add_argument("--active-timeout", type=int,
+                        help="expire active flows during the run, with sweeps every second")
+    parser.add_argument("--early-export", type=int,
+                        help="also export cumulative snapshots at this interval in seconds")
     parser.add_argument("--xdp-sender", action="store_true",
                         help="generate ingress frames with XDP redirect in the private veth pair")
     parser.add_argument("--fanout", type=int, default=1, help="distinct port pairs per seed frame")
@@ -186,6 +230,12 @@ def main():
         parser.error("mixed traffic needs at least 75 bytes for IPv6 with TCP data")
     if not 1 <= args.fanout <= 128:
         parser.error("fanout must be between 1 and 128")
+    if args.active_timeout is not None and (args.active_timeout < 1 or args.single_udp):
+        parser.error("--active-timeout requires bidirectional flows and at least one second")
+    if args.early_export is not None and (
+        args.active_timeout is None or not 1 <= args.early_export < args.active_timeout
+    ):
+        parser.error("--early-export must be positive and below --active-timeout")
     if args.single_udp and (args.mixed or args.both_hooks or args.fanout != 1):
         parser.error("--single-udp requires ingress only, no TCP and no fanout")
     if args.single_udp:
@@ -232,6 +282,8 @@ def main():
             "-e", "RUSTIFLOW_EBPF_DIR=/objects", "-e", "RUST_LOG=info",
             "-e", f"SENDER_CPUS={sender_cpus}",
             "-e", f"CAPTURE_WORKERS={args.workers}",
+            *(["-e", f"ACTIVE_TIMEOUT={args.active_timeout}"] if args.active_timeout else []),
+            *(["-e", f"EARLY_EXPORT={args.early_export}"] if args.early_export else []),
             *(["-e", f"BENCH_PACE_GBPS={args.pace_gbps}"] if args.pace_gbps else []),
             *(["-e", "RUSTIFLOW_EXPERIMENT_INGRESS"] if args.xdp_sender else []),
             "-e", "RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE",
