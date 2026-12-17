@@ -53,7 +53,7 @@
 <a href=#53 id=53 data-nosnippet>53</a>    }
 <a href=#54 id=54 data-nosnippet>54</a>}
 <a href=#55 id=55 data-nosnippet>55</a>
-<a href=#56 id=56 data-nosnippet>56</a><span class="kw">type </span>Sources = Vec&lt;(String, RingBuf&lt;MapData&gt;)&gt;;
+<a href=#56 id=56 data-nosnippet>56</a><span class="kw">type </span>Sources = Vec&lt;(usize, String, RingBuf&lt;MapData&gt;)&gt;;
 <a href=#57 id=57 data-nosnippet>57</a>
 <a href=#58 id=58 data-nosnippet>58</a><span class="attr">#[derive(Default)]
 <a href=#59 id=59 data-nosnippet>59</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">struct </span>Capture {
@@ -276,7 +276,7 @@
 <a href=#276 id=276 data-nosnippet>276</a>                bpf.take_map(<span class="kw-2">&amp;</span>map_name)
 <a href=#277 id=277 data-nosnippet>277</a>                    .with_context(|| <span class="macro">format!</span>(<span class="string">"missing ring buffer map {map_name}"</span>))<span class="question-mark">?</span>,
 <a href=#278 id=278 data-nosnippet>278</a>            )<span class="question-mark">?</span>;
-<a href=#279 id=279 data-nosnippet>279</a>            <span class="prelude-val">Ok</span>((queue_label(label, index), ring))
+<a href=#279 id=279 data-nosnippet>279</a>            <span class="prelude-val">Ok</span>((index, queue_label(label, index), ring))
 <a href=#280 id=280 data-nosnippet>280</a>        })
 <a href=#281 id=281 data-nosnippet>281</a>        .collect()
 <a href=#282 id=282 data-nosnippet>282</a>}

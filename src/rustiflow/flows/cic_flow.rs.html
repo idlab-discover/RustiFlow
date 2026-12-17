@@ -59,7 +59,7 @@
 <a href=#59 id=59 data-nosnippet>59</a>
 <a href=#60 id=60 data-nosnippet>60</a><span class="kw">impl </span>Flow <span class="kw">for </span>CicFlow {
 <a href=#61 id=61 data-nosnippet>61</a>    <span class="kw">fn </span>new(
-<a href=#62 id=62 data-nosnippet>62</a>        flow_key: String,
+<a href=#62 id=62 data-nosnippet>62</a>        flow_key: <span class="kw">impl </span>Into&lt;<span class="prelude-ty">Option</span>&lt;String&gt;&gt;,
 <a href=#63 id=63 data-nosnippet>63</a>        ipv4_source: IpAddr,
 <a href=#64 id=64 data-nosnippet>64</a>        port_source: u16,
 <a href=#65 id=65 data-nosnippet>65</a>        ipv4_destination: IpAddr,
@@ -129,11 +129,11 @@
 <a href=#129 id=129 data-nosnippet>129</a>    }
 <a href=#130 id=130 data-nosnippet>130</a>
 <a href=#131 id=131 data-nosnippet>131</a>    <span class="kw">fn </span>write_fields(<span class="kw-2">&amp;</span><span class="self">self</span>, output: <span class="kw-2">&amp;mut </span><span class="kw">impl </span>Record) {
-<a href=#132 id=132 data-nosnippet>132</a>        <span class="macro">fields!</span>(
-<a href=#133 id=133 data-nosnippet>133</a>            output,
-<a href=#134 id=134 data-nosnippet>134</a>            <span class="comment">// Basic Info
-<a href=#135 id=135 data-nosnippet>135</a>            </span><span class="self">self</span>.basic_flow.flow_key.as_str(),
-<a href=#136 id=136 data-nosnippet>136</a>            <span class="self">self</span>.basic_flow.ip_source,
+<a href=#132 id=132 data-nosnippet>132</a>        <span class="self">self</span>.basic_flow.write_flow_id(output);
+<a href=#133 id=133 data-nosnippet>133</a>        <span class="macro">fields!</span>(
+<a href=#134 id=134 data-nosnippet>134</a>            output,
+<a href=#135 id=135 data-nosnippet>135</a>            <span class="comment">// Basic Info
+<a href=#136 id=136 data-nosnippet>136</a>            </span><span class="self">self</span>.basic_flow.ip_source,
 <a href=#137 id=137 data-nosnippet>137</a>            <span class="self">self</span>.basic_flow.port_source,
 <a href=#138 id=138 data-nosnippet>138</a>            <span class="self">self</span>.basic_flow.ip_destination,
 <a href=#139 id=139 data-nosnippet>139</a>            <span class="self">self</span>.basic_flow.port_destination,

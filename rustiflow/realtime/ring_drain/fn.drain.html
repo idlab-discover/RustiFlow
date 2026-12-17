@@ -2,7 +2,7 @@
     ring: AsyncFd&lt;RingBuf&lt;MapData&gt;&gt;,
     batcher: <a class="struct" href="../struct.SourceBatcher.html" title="struct rustiflow::realtime::SourceBatcher">SourceBatcher</a>,
     graph: <a class="enum" href="https://doc.rust-lang.org/1.99.0/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="../struct.PacketGraphState.html" title="struct rustiflow::realtime::PacketGraphState">PacketGraphState</a>&gt;,
-    decode: <a class="primitive" href="https://doc.rust-lang.org/1.99.0/std/primitive.fn.html">fn</a>(&amp;[<a class="primitive" href="https://doc.rust-lang.org/1.99.0/std/primitive.u8.html">u8</a>], <a class="primitive" href="https://doc.rust-lang.org/1.99.0/std/primitive.i64.html">i64</a>) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.99.0/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="../../packet_features/struct.PacketFeatures.html" title="struct rustiflow::packet_features::PacketFeatures">PacketFeatures</a>&gt;,
+    decoder: <a class="enum" href="../enum.EventDecoder.html" title="enum rustiflow::realtime::EventDecoder">EventDecoder</a>,
     realtime_offset_us: <a class="primitive" href="https://doc.rust-lang.org/1.99.0/std/primitive.i64.html">i64</a>,
     control: <a class="struct" href="../source_reactors/struct.SourceControl.html" title="struct rustiflow::realtime::source_reactors::SourceControl">SourceControl</a>,
 ) -&gt; <a class="type" href="https://docs.rs/anyhow/1.0.104/anyhow/type.Result.html" title="type anyhow::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.99.0/std/primitive.unit.html">()</a>&gt;</code></pre></section></div></main></body></html>

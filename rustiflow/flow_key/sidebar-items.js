@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["KeyOrientation"],"struct":["EndpointKey","FlowKey","ShardSelector"],"type":["FlowKeyHashBuilder"]};
+window.SIDEBAR_ITEMS = {"enum":["KeyOrientation"],"fn":["write_address"],"struct":["EndpointKey","FlowKey","ShardSelector"],"type":["FlowKeyHashBuilder"]};

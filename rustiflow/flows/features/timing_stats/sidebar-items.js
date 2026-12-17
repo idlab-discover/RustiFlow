@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["TimingStats"]};
+window.SIDEBAR_ITEMS = {"struct":["TimeRange","TimingStats"]};

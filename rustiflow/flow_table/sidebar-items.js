@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["FlowUpdate"],"mod":["batch_keys"],"struct":["FlowEntry","FlowTable","PacketLookup"]};
+window.SIDEBAR_ITEMS = {"enum":["FlowUpdate","Sweep"],"fn":["finish_shard_workers"],"mod":["batch_keys"],"struct":["FlowEntry","FlowTable","PacketLookup"]};

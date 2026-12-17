@@ -25,7 +25,7 @@
 <a href=#25 id=25 data-nosnippet>25</a>
 <a href=#26 id=26 data-nosnippet>26</a><span class="kw">impl </span>Flow <span class="kw">for </span>CustomFlow {
 <a href=#27 id=27 data-nosnippet>27</a>    <span class="kw">fn </span>new(
-<a href=#28 id=28 data-nosnippet>28</a>        flow_id: String,
+<a href=#28 id=28 data-nosnippet>28</a>        flow_id: <span class="kw">impl </span>Into&lt;<span class="prelude-ty">Option</span>&lt;String&gt;&gt;,
 <a href=#29 id=29 data-nosnippet>29</a>        ipv4_source: IpAddr,
 <a href=#30 id=30 data-nosnippet>30</a>        port_source: u16,
 <a href=#31 id=31 data-nosnippet>31</a>        ipv4_destination: IpAddr,
@@ -67,9 +67,9 @@
 <a href=#67 id=67 data-nosnippet>67</a>    }
 <a href=#68 id=68 data-nosnippet>68</a>
 <a href=#69 id=69 data-nosnippet>69</a>    <span class="kw">fn </span>write_fields(<span class="kw-2">&amp;</span><span class="self">self</span>, output: <span class="kw-2">&amp;mut </span><span class="kw">impl </span>Record) {
-<a href=#70 id=70 data-nosnippet>70</a>        <span class="macro">fields!</span>(
-<a href=#71 id=71 data-nosnippet>71</a>            output,
-<a href=#72 id=72 data-nosnippet>72</a>            <span class="self">self</span>.basic_flow.flow_key.as_str(),
+<a href=#70 id=70 data-nosnippet>70</a>        <span class="self">self</span>.basic_flow.write_flow_id(output);
+<a href=#71 id=71 data-nosnippet>71</a>        <span class="macro">fields!</span>(
+<a href=#72 id=72 data-nosnippet>72</a>            output,
 <a href=#73 id=73 data-nosnippet>73</a>            <span class="self">self</span>.icmp_stats.get_type(),
 <a href=#74 id=74 data-nosnippet>74</a>            <span class="self">self</span>.icmp_stats.get_code(),
 <a href=#75 id=75 data-nosnippet>75</a>            <span class="self">self</span>.icmp_stats.echo_request_count,
