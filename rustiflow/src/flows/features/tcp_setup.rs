@@ -1,4 +1,4 @@
-use crate::packet_features::PacketFeatures;
+use crate::packet_features::{PacketFeatures, ACK_FLAG, RST_FLAG, SYN_FLAG};
 
 #[derive(Clone, Default)]
 pub(crate) enum TcpSetup {
@@ -31,7 +31,7 @@ impl TcpSetup {
         };
 
         match *self {
-            Self::Unseen if forward && packet.syn_flag != 0 && packet.ack_flag == 0 => {
+            Self::Unseen if forward && packet.has_flag(SYN_FLAG) && !packet.has_flag(ACK_FLAG) => {
                 *self = Self::Syn {
                     timestamp_us,
                     expected_ack: expected_ack(),
@@ -41,8 +41,8 @@ impl TcpSetup {
                 timestamp_us: syn,
                 expected_ack: ack,
             } if !forward
-                && packet.syn_flag != 0
-                && packet.ack_flag != 0
+                && packet.has_flag(SYN_FLAG)
+                && packet.has_flag(ACK_FLAG)
                 && packet.sequence_number_ack == ack
                 && timestamp_us >= syn =>
             {
@@ -57,9 +57,9 @@ impl TcpSetup {
                 synack_us,
                 expected_ack,
             } if forward
-                && packet.syn_flag == 0
-                && packet.ack_flag != 0
-                && packet.rst_flag == 0
+                && !packet.has_flag(SYN_FLAG)
+                && packet.has_flag(ACK_FLAG)
+                && !packet.has_flag(RST_FLAG)
                 && packet.sequence_number_ack == expected_ack
                 && timestamp_us >= synack =>
             {

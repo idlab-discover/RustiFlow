@@ -346,25 +346,20 @@ mod tests {
         let mut flow = setup_rusti_flow();
 
         let mut syn = packet(source_ip, 44444, destination_ip, 443, 1_000_100);
-        syn.syn_flag = 1;
         syn.flags = SYN_FLAG;
         assert!(!flow.update_flow(&syn, true));
 
         let mut syn_ack = packet(destination_ip, 443, source_ip, 44444, 1_000_200);
-        syn_ack.syn_flag = 1;
-        syn_ack.ack_flag = 1;
         syn_ack.flags = SYN_FLAG | ACK_FLAG;
         syn_ack.sequence_number = 700;
         assert!(!flow.update_flow(&syn_ack, false));
 
         let mut ack = packet(source_ip, 44444, destination_ip, 443, 1_000_300);
-        ack.ack_flag = 1;
         ack.flags = ACK_FLAG;
         ack.sequence_number_ack = 701;
         assert!(!flow.update_flow(&ack, true));
 
         let mut data = packet(source_ip, 44444, destination_ip, 443, 1_001_000);
-        data.ack_flag = 1;
         data.flags = ACK_FLAG;
         data.sequence_number = 100;
         data.sequence_number_ack = 701;
@@ -372,21 +367,18 @@ mod tests {
         assert!(!flow.update_flow(&data, true));
 
         let mut ack_bwd = packet(destination_ip, 443, source_ip, 44444, 1_001_500);
-        ack_bwd.ack_flag = 1;
         ack_bwd.flags = ACK_FLAG;
         ack_bwd.sequence_number = 701;
         ack_bwd.sequence_number_ack = 200;
         assert!(!flow.update_flow(&ack_bwd, false));
 
         let mut duplicate_ack_bwd = packet(destination_ip, 443, source_ip, 44444, 1_001_650);
-        duplicate_ack_bwd.ack_flag = 1;
         duplicate_ack_bwd.flags = ACK_FLAG;
         duplicate_ack_bwd.sequence_number = 702;
         duplicate_ack_bwd.sequence_number_ack = 200;
         assert!(!flow.update_flow(&duplicate_ack_bwd, false));
 
         let mut zero_window_bwd = packet(destination_ip, 443, source_ip, 44444, 1_001_700);
-        zero_window_bwd.ack_flag = 1;
         zero_window_bwd.flags = ACK_FLAG;
         zero_window_bwd.sequence_number = 703;
         zero_window_bwd.sequence_number_ack = 200;
@@ -394,7 +386,6 @@ mod tests {
         assert!(!flow.update_flow(&zero_window_bwd, false));
 
         let mut overlap = packet(source_ip, 44444, destination_ip, 443, 1_001_800);
-        overlap.ack_flag = 1;
         overlap.flags = ACK_FLAG;
         overlap.sequence_number = 150;
         overlap.sequence_number_ack = 701;

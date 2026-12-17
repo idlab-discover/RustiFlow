@@ -14,6 +14,7 @@ mod tests {
                 payload_stats::PayloadLengthStats,
                 retransmission_stats::RetransmissionStats,
                 subflow_stats::SubflowStats,
+                tcp_flag_stats::TcpFlagStats,
                 tcp_quality_stats::TcpQualityStats,
                 timing_stats::TimingStats,
                 util::{FeatureStats, FlowFeature},
@@ -29,6 +30,24 @@ mod tests {
             timestamp_us,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn tcp_flag_byte_drives_all_directional_counts_in_export_order() {
+        let mut stats = TcpFlagStats::new();
+        let mut p = packet(0);
+        p.protocol = ip_protocol::TCP;
+        // Make every bit distinguishable. CSV places CWR before ECE.
+        for bit in 0..8 {
+            p.flags = 1 << bit;
+            for sample in 0..9 {
+                stats.update(&p, sample <= bit, 0);
+            }
+        }
+        assert_eq!(
+            stats.dump(),
+            "1,2,3,4,5,6,8,7,8,7,6,5,4,3,1,2,9,9,9,9,9,9,9,9,UAPRSF"
+        );
     }
 
     #[test]
@@ -420,7 +439,6 @@ mod tests {
         let mut pure_ack = packet(1_000_000);
         pure_ack.protocol = ip_protocol::TCP;
         pure_ack.flags = ACK_FLAG;
-        pure_ack.ack_flag = 1;
         pure_ack.sequence_number = 11;
         stats.update(&pure_ack, true, pure_ack.timestamp_us);
         stats.update(&pure_ack, true, pure_ack.timestamp_us);
@@ -452,14 +470,12 @@ mod tests {
         let mut bwd = packet(2_500_000);
         bwd.protocol = ip_protocol::TCP;
         bwd.flags = SYN_FLAG;
-        bwd.syn_flag = 1;
         bwd.sequence_number = 200;
         stats.update(&bwd, false, fwd.timestamp_us);
 
         let mut duplicate_syn = packet(2_600_000);
         duplicate_syn.protocol = ip_protocol::TCP;
         duplicate_syn.flags = SYN_FLAG;
-        duplicate_syn.syn_flag = 1;
         duplicate_syn.sequence_number = 200;
         stats.update(&duplicate_syn, false, bwd.timestamp_us);
 
@@ -475,16 +491,12 @@ mod tests {
         let mut fin = packet(1_000_000);
         fin.protocol = ip_protocol::TCP;
         fin.flags = FIN_FLAG | ACK_FLAG;
-        fin.fin_flag = 1;
-        fin.ack_flag = 1;
         fin.sequence_number = 500;
         stats.update(&fin, true, fin.timestamp_us);
 
         let mut duplicate_fin = packet(1_100_000);
         duplicate_fin.protocol = ip_protocol::TCP;
         duplicate_fin.flags = FIN_FLAG | ACK_FLAG;
-        duplicate_fin.fin_flag = 1;
-        duplicate_fin.ack_flag = 1;
         duplicate_fin.sequence_number = 500;
         stats.update(&duplicate_fin, true, fin.timestamp_us);
 
@@ -604,7 +616,6 @@ mod tests {
         let mut first_ack = packet(1_000_000);
         first_ack.protocol = ip_protocol::TCP;
         first_ack.flags = ACK_FLAG;
-        first_ack.ack_flag = 1;
         first_ack.sequence_number_ack = 500;
         first_ack.window_size = 4096;
         stats.update(&first_ack, true, first_ack.timestamp_us);
@@ -612,7 +623,6 @@ mod tests {
         let mut duplicate_ack = packet(1_000_500);
         duplicate_ack.protocol = ip_protocol::TCP;
         duplicate_ack.flags = ACK_FLAG;
-        duplicate_ack.ack_flag = 1;
         duplicate_ack.sequence_number_ack = 500;
         duplicate_ack.window_size = 4096;
         stats.update(&duplicate_ack, true, first_ack.timestamp_us);
@@ -620,7 +630,6 @@ mod tests {
         let mut changed_window = packet(1_001_000);
         changed_window.protocol = ip_protocol::TCP;
         changed_window.flags = ACK_FLAG;
-        changed_window.ack_flag = 1;
         changed_window.sequence_number_ack = 500;
         changed_window.window_size = 2048;
         stats.update(&changed_window, true, duplicate_ack.timestamp_us);
@@ -628,7 +637,6 @@ mod tests {
         let mut zero_window = packet(1_001_500);
         zero_window.protocol = ip_protocol::TCP;
         zero_window.flags = ACK_FLAG;
-        zero_window.ack_flag = 1;
         zero_window.sequence_number_ack = 800;
         zero_window.window_size = 0;
         stats.update(&zero_window, false, changed_window.timestamp_us);
@@ -636,14 +644,12 @@ mod tests {
         let mut zero_window_repeat = packet(1_002_000);
         zero_window_repeat.protocol = ip_protocol::TCP;
         zero_window_repeat.flags = ACK_FLAG;
-        zero_window_repeat.ack_flag = 1;
         zero_window_repeat.sequence_number_ack = 800;
         zero_window_repeat.window_size = 0;
         stats.update(&zero_window_repeat, false, zero_window.timestamp_us);
 
         let mut tcp_payload = packet(1_002_500);
         tcp_payload.protocol = ip_protocol::TCP;
-        tcp_payload.ack_flag = 1;
         tcp_payload.flags = ACK_FLAG;
         tcp_payload.sequence_number_ack = 500;
         tcp_payload.data_length = 32;

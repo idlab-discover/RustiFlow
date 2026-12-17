@@ -8,7 +8,7 @@ use crate::{
     flows::util::{
         classify_ip_scope, classify_path_locality, iana_port_mapping, IpScope, PathLocality,
     },
-    packet_features::PacketFeatures,
+    packet_features::{PacketFeatures, ACK_FLAG, FIN_FLAG, RST_FLAG, SYN_FLAG},
 };
 
 use super::{flow::Flow, util::FlowExpireCause};
@@ -102,14 +102,14 @@ impl BasicFlow {
             return;
         }
 
-        if forward && packet.syn_flag > 0 && packet.ack_flag == 0 {
+        if forward && packet.has_flag(SYN_FLAG) && !packet.has_flag(ACK_FLAG) {
             self.saw_syn_fwd = true;
         }
-        if !forward && packet.syn_flag > 0 && packet.ack_flag > 0 {
+        if !forward && packet.has_flag(SYN_FLAG) && packet.has_flag(ACK_FLAG) {
             self.saw_syn_ack_bwd = true;
             self.expected_handshake_ack_seq_fwd = Some(packet.sequence_number.wrapping_add(1));
         }
-        if forward && packet.ack_flag > 0 && packet.syn_flag == 0 {
+        if forward && packet.has_flag(ACK_FLAG) && !packet.has_flag(SYN_FLAG) {
             self.handshake_ack_fwd = Some(packet.sequence_number_ack);
         }
         self.tcp_handshake_completed = self.saw_syn_fwd
@@ -159,7 +159,7 @@ impl BasicFlow {
         if !self.is_tcp() {
             return false;
         }
-        if packet.ack_flag > 0 {
+        if packet.has_flag(ACK_FLAG) {
             let highest = if forward {
                 &mut self.highest_ack_fwd
             } else {
@@ -169,7 +169,7 @@ impl BasicFlow {
                 *highest = Some(packet.sequence_number_ack);
             }
         }
-        if packet.fin_flag > 0 {
+        if packet.has_flag(FIN_FLAG) {
             let expected = packet
                 .sequence_number
                 .wrapping_add(u32::from(packet.data_length))
@@ -177,13 +177,13 @@ impl BasicFlow {
             if forward {
                 self.saw_fin_fwd = true;
                 self.expected_ack_seq_bwd.get_or_insert(expected);
-                if packet.ack_flag > 0 {
+                if packet.has_flag(ACK_FLAG) {
                     self.fin_ack_fwd.get_or_insert(packet.sequence_number_ack);
                 }
             } else {
                 self.saw_fin_bwd = true;
                 self.expected_ack_seq_fwd.get_or_insert(expected);
-                if packet.ack_flag > 0 {
+                if packet.has_flag(ACK_FLAG) {
                     self.fin_ack_bwd.get_or_insert(packet.sequence_number_ack);
                 }
             }
@@ -314,7 +314,7 @@ impl Flow for BasicFlow {
             return true;
         }
 
-        if self.is_tcp() && packet.rst_flag > 0 {
+        if self.is_tcp() && packet.has_flag(RST_FLAG) {
             if self.tcp_handshake_completed {
                 self.tcp_reset_after_handshake = true;
             } else {

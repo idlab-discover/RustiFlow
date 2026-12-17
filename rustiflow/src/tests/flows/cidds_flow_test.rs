@@ -48,7 +48,6 @@ mod tests {
             protocol: flow.basic_flow.protocol,
             timestamp_us: 1_000_500,
             length: 128,
-            syn_flag: 1,
             flags: SYN_FLAG,
             ..Default::default()
         };

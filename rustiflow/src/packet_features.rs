@@ -33,14 +33,6 @@ impl Default for PacketFeatures {
             destination_port: 0,
             protocol: 0,
             timestamp_us: 0,
-            fin_flag: 0,
-            syn_flag: 0,
-            rst_flag: 0,
-            psh_flag: 0,
-            ack_flag: 0,
-            urg_flag: 0,
-            cwr_flag: 0,
-            ece_flag: 0,
             data_length: 0,
             header_length: 0,
             length: 0,
@@ -63,14 +55,6 @@ pub struct PacketFeatures {
     pub destination_port: u16,
     pub protocol: u8,
     pub timestamp_us: i64,
-    pub fin_flag: u8,
-    pub syn_flag: u8,
-    pub rst_flag: u8,
-    pub psh_flag: u8,
-    pub ack_flag: u8,
-    pub urg_flag: u8,
-    pub cwr_flag: u8,
-    pub ece_flag: u8,
     pub data_length: u16,
     pub header_length: u8,
     pub length: u16,
@@ -79,6 +63,7 @@ pub struct PacketFeatures {
     pub sequence_number_ack: u32,
     pub icmp_type: Option<u8>,
     pub icmp_code: Option<u8>,
+    /// TCP control bits in wire order, zero for other protocols.
     pub flags: u8,
     /// IPv4 TTL or IPv6 hop limit.
     pub ttl: u8,
@@ -97,14 +82,6 @@ impl PacketFeatures {
             destination_port: event.port_destination,
             protocol: event.protocol,
             timestamp_us: monotonic_ns_to_epoch_us(event.timestamp_ns, realtime_offset_us),
-            fin_flag: get_tcp_flag(event.combined_flags, FIN_FLAG),
-            syn_flag: get_tcp_flag(event.combined_flags, SYN_FLAG),
-            rst_flag: get_tcp_flag(event.combined_flags, RST_FLAG),
-            psh_flag: get_tcp_flag(event.combined_flags, PSH_FLAG),
-            ack_flag: get_tcp_flag(event.combined_flags, ACK_FLAG),
-            urg_flag: get_tcp_flag(event.combined_flags, URG_FLAG),
-            cwr_flag: get_tcp_flag(event.combined_flags, CWR_FLAG),
-            ece_flag: get_tcp_flag(event.combined_flags, ECE_FLAG),
             data_length: event.data_length,
             header_length: event.header_length,
             length: event.length,
@@ -137,14 +114,6 @@ impl PacketFeatures {
             destination_port: event.port_destination,
             protocol: event.protocol,
             timestamp_us: monotonic_ns_to_epoch_us(event.timestamp_ns, realtime_offset_us),
-            fin_flag: get_tcp_flag(event.combined_flags, FIN_FLAG),
-            syn_flag: get_tcp_flag(event.combined_flags, SYN_FLAG),
-            rst_flag: get_tcp_flag(event.combined_flags, RST_FLAG),
-            psh_flag: get_tcp_flag(event.combined_flags, PSH_FLAG),
-            ack_flag: get_tcp_flag(event.combined_flags, ACK_FLAG),
-            urg_flag: get_tcp_flag(event.combined_flags, URG_FLAG),
-            cwr_flag: get_tcp_flag(event.combined_flags, CWR_FLAG),
-            ece_flag: get_tcp_flag(event.combined_flags, ECE_FLAG),
             data_length: event.data_length,
             header_length: event.header_length,
             length: event.length,
@@ -254,10 +223,10 @@ impl PacketFeatures {
             self.protocol,
         )
     }
-}
 
-fn get_tcp_flag(value: u8, flag: u8) -> u8 {
-    ((value & flag) != 0) as u8
+    pub fn has_flag(&self, flag: u8) -> bool {
+        self.flags & flag != 0
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -298,14 +267,6 @@ fn extract_packet_features_transport(
             features.source_port = tcp.source_port.get();
             features.destination_port = tcp.destination_port.get();
             features.flags = tcp.flags;
-            features.fin_flag = get_tcp_flag(features.flags, FIN_FLAG);
-            features.syn_flag = get_tcp_flag(features.flags, SYN_FLAG);
-            features.rst_flag = get_tcp_flag(features.flags, RST_FLAG);
-            features.psh_flag = get_tcp_flag(features.flags, PSH_FLAG);
-            features.ack_flag = get_tcp_flag(features.flags, ACK_FLAG);
-            features.urg_flag = get_tcp_flag(features.flags, URG_FLAG);
-            features.cwr_flag = get_tcp_flag(features.flags, CWR_FLAG);
-            features.ece_flag = get_tcp_flag(features.flags, ECE_FLAG);
             features.header_length = tcp.header_length();
             // A data offset below the minimum still leaves the fixed header in front.
             let payload_start = usize::from(features.header_length).max(size_of::<TcpHeader>());

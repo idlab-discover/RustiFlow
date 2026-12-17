@@ -1,6 +1,6 @@
 mod http;
 
-use crate::packet_features::PacketFeatures;
+use crate::packet_features::{PacketFeatures, SYN_FLAG};
 
 use self::http::HttpStats;
 
@@ -87,9 +87,9 @@ impl TcpStream {
 
         let sequence = packet
             .sequence_number
-            .wrapping_add(u32::from(packet.syn_flag != 0));
+            .wrapping_add(u32::from(packet.has_flag(SYN_FLAG)));
         if payload.is_empty() {
-            if packet.syn_flag != 0 {
+            if packet.has_flag(SYN_FLAG) {
                 self.next_sequence.get_or_insert(sequence);
             }
             return Some(payload);

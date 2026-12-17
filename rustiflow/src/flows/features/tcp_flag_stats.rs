@@ -1,5 +1,11 @@
 use crate::flows::row::Record;
-use crate::{flows::util::FlowExpireCause, packet_features::PacketFeatures};
+use crate::{
+    flows::util::FlowExpireCause,
+    packet_features::{
+        PacketFeatures, ACK_FLAG, CWR_FLAG, ECE_FLAG, FIN_FLAG, PSH_FLAG, RST_FLAG, SYN_FLAG,
+        URG_FLAG,
+    },
+};
 
 use super::util::FlowFeature;
 
@@ -86,23 +92,23 @@ impl TcpFlagStats {
 impl FlowFeature for TcpFlagStats {
     fn update(&mut self, packet: &PacketFeatures, is_forward: bool, _last_timestamp_us: i64) {
         if is_forward {
-            self.fwd_fin_flag_count += u32::from(packet.fin_flag);
-            self.fwd_syn_flag_count += u32::from(packet.syn_flag);
-            self.fwd_rst_flag_count += u32::from(packet.rst_flag);
-            self.fwd_psh_flag_count += u32::from(packet.psh_flag);
-            self.fwd_ack_flag_count += u32::from(packet.ack_flag);
-            self.fwd_urg_flag_count += u32::from(packet.urg_flag);
-            self.fwd_cwr_flag_count += u32::from(packet.cwr_flag);
-            self.fwd_ece_flag_count += u32::from(packet.ece_flag);
+            self.fwd_fin_flag_count += u32::from(packet.has_flag(FIN_FLAG));
+            self.fwd_syn_flag_count += u32::from(packet.has_flag(SYN_FLAG));
+            self.fwd_rst_flag_count += u32::from(packet.has_flag(RST_FLAG));
+            self.fwd_psh_flag_count += u32::from(packet.has_flag(PSH_FLAG));
+            self.fwd_ack_flag_count += u32::from(packet.has_flag(ACK_FLAG));
+            self.fwd_urg_flag_count += u32::from(packet.has_flag(URG_FLAG));
+            self.fwd_cwr_flag_count += u32::from(packet.has_flag(CWR_FLAG));
+            self.fwd_ece_flag_count += u32::from(packet.has_flag(ECE_FLAG));
         } else {
-            self.bwd_fin_flag_count += u32::from(packet.fin_flag);
-            self.bwd_syn_flag_count += u32::from(packet.syn_flag);
-            self.bwd_rst_flag_count += u32::from(packet.rst_flag);
-            self.bwd_psh_flag_count += u32::from(packet.psh_flag);
-            self.bwd_ack_flag_count += u32::from(packet.ack_flag);
-            self.bwd_urg_flag_count += u32::from(packet.urg_flag);
-            self.bwd_cwr_flag_count += u32::from(packet.cwr_flag);
-            self.bwd_ece_flag_count += u32::from(packet.ece_flag);
+            self.bwd_fin_flag_count += u32::from(packet.has_flag(FIN_FLAG));
+            self.bwd_syn_flag_count += u32::from(packet.has_flag(SYN_FLAG));
+            self.bwd_rst_flag_count += u32::from(packet.has_flag(RST_FLAG));
+            self.bwd_psh_flag_count += u32::from(packet.has_flag(PSH_FLAG));
+            self.bwd_ack_flag_count += u32::from(packet.has_flag(ACK_FLAG));
+            self.bwd_urg_flag_count += u32::from(packet.has_flag(URG_FLAG));
+            self.bwd_cwr_flag_count += u32::from(packet.has_flag(CWR_FLAG));
+            self.bwd_ece_flag_count += u32::from(packet.has_flag(ECE_FLAG));
         }
     }
 

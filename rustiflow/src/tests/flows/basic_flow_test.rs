@@ -8,7 +8,7 @@ mod tests {
             flow::Flow,
             util::FlowExpireCause,
         },
-        packet_features::PacketFeatures,
+        packet_features::{PacketFeatures, ACK_FLAG, FIN_FLAG, RST_FLAG, SYN_FLAG},
     };
 
     fn build_packet(
@@ -104,22 +104,22 @@ mod tests {
         );
 
         let mut fin_fwd = build_packet(ip_source, 50000, ip_destination, 80, 1_000_100);
-        fin_fwd.fin_flag = 1;
+        fin_fwd.flags = FIN_FLAG;
         fin_fwd.sequence_number = 100;
         assert!(!flow.update_flow(&fin_fwd, true));
 
         let mut ack_bwd = build_packet(ip_destination, 80, ip_source, 50000, 1_000_200);
-        ack_bwd.ack_flag = 1;
+        ack_bwd.flags = ACK_FLAG;
         ack_bwd.sequence_number_ack = 101;
         assert!(!flow.update_flow(&ack_bwd, false));
 
         let mut fin_bwd = build_packet(ip_destination, 80, ip_source, 50000, 1_000_300);
-        fin_bwd.fin_flag = 1;
+        fin_bwd.flags = FIN_FLAG;
         fin_bwd.sequence_number = 200;
         assert!(!flow.update_flow(&fin_bwd, false));
 
         let mut ack_fwd = build_packet(ip_source, 50000, ip_destination, 80, 1_000_400);
-        ack_fwd.ack_flag = 1;
+        ack_fwd.flags = ACK_FLAG;
         ack_fwd.sequence_number_ack = 201;
         assert!(flow.update_flow(&ack_fwd, true));
         assert_eq!(flow.flow_expire_cause, FlowExpireCause::TcpTermination);
@@ -141,19 +141,18 @@ mod tests {
         );
 
         let mut syn = build_packet(ip_source, 50001, ip_destination, 443, 1_000_100);
-        syn.syn_flag = 1;
+        syn.flags = SYN_FLAG;
         assert!(!flow.update_flow(&syn, true));
         assert!(!flow.tcp_handshake_completed);
 
         let mut syn_ack = build_packet(ip_destination, 443, ip_source, 50001, 1_000_200);
-        syn_ack.syn_flag = 1;
-        syn_ack.ack_flag = 1;
+        syn_ack.flags = SYN_FLAG | ACK_FLAG;
         syn_ack.sequence_number = 700;
         assert!(!flow.update_flow(&syn_ack, false));
         assert!(!flow.tcp_handshake_completed);
 
         let mut ack = build_packet(ip_source, 50001, ip_destination, 443, 1_000_300);
-        ack.ack_flag = 1;
+        ack.flags = ACK_FLAG;
         ack.sequence_number_ack = 701;
         assert!(!flow.update_flow(&ack, true));
 
@@ -177,11 +176,11 @@ mod tests {
         );
 
         let mut syn = build_packet(ip_source, 50002, ip_destination, 22, 1_000_100);
-        syn.syn_flag = 1;
+        syn.flags = SYN_FLAG;
         assert!(!flow.update_flow(&syn, true));
 
         let mut rst = build_packet(ip_destination, 22, ip_source, 50002, 1_000_200);
-        rst.rst_flag = 1;
+        rst.flags = RST_FLAG;
         assert!(flow.update_flow(&rst, false));
 
         assert_eq!(flow.flow_expire_cause, FlowExpireCause::TcpReset);
@@ -206,22 +205,21 @@ mod tests {
         );
 
         let mut syn = build_packet(ip_source, 50003, ip_destination, 22, 1_000_100);
-        syn.syn_flag = 1;
+        syn.flags = SYN_FLAG;
         assert!(!flow.update_flow(&syn, true));
 
         let mut syn_ack = build_packet(ip_destination, 22, ip_source, 50003, 1_000_200);
-        syn_ack.syn_flag = 1;
-        syn_ack.ack_flag = 1;
+        syn_ack.flags = SYN_FLAG | ACK_FLAG;
         syn_ack.sequence_number = 900;
         assert!(!flow.update_flow(&syn_ack, false));
 
         let mut ack = build_packet(ip_source, 50003, ip_destination, 22, 1_000_300);
-        ack.ack_flag = 1;
+        ack.flags = ACK_FLAG;
         ack.sequence_number_ack = 901;
         assert!(!flow.update_flow(&ack, true));
 
         let mut rst = build_packet(ip_destination, 22, ip_source, 50003, 1_000_400);
-        rst.rst_flag = 1;
+        rst.flags = RST_FLAG;
         assert!(flow.update_flow(&rst, false));
 
         assert_eq!(flow.flow_expire_cause, FlowExpireCause::TcpReset);
@@ -246,7 +244,7 @@ mod tests {
         );
 
         let mut ack = build_packet(ip_source, 50010, ip_destination, 443, 1_000_100);
-        ack.ack_flag = 1;
+        ack.flags = ACK_FLAG;
         ack.sequence_number_ack = 42;
         assert!(!flow.update_flow(&ack, true));
 
@@ -269,13 +267,12 @@ mod tests {
         );
 
         let mut syn_ack = build_packet(ip_destination, 443, ip_source, 50011, 1_000_100);
-        syn_ack.syn_flag = 1;
-        syn_ack.ack_flag = 1;
+        syn_ack.flags = SYN_FLAG | ACK_FLAG;
         syn_ack.sequence_number = 1000;
         assert!(!flow.update_flow(&syn_ack, false));
 
         let mut ack = build_packet(ip_source, 50011, ip_destination, 443, 1_000_200);
-        ack.ack_flag = 1;
+        ack.flags = ACK_FLAG;
         ack.sequence_number_ack = 1001;
         assert!(!flow.update_flow(&ack, true));
 
@@ -298,23 +295,23 @@ mod tests {
         );
 
         let mut fin_fwd = build_packet(ip_source, 50012, ip_destination, 80, 1_000_100);
-        fin_fwd.fin_flag = 1;
+        fin_fwd.flags = FIN_FLAG;
         fin_fwd.sequence_number = 100;
         fin_fwd.data_length = 20;
         assert!(!flow.update_flow(&fin_fwd, true));
 
         let mut ack_bwd = build_packet(ip_destination, 80, ip_source, 50012, 1_000_200);
-        ack_bwd.ack_flag = 1;
+        ack_bwd.flags = ACK_FLAG;
         ack_bwd.sequence_number_ack = 121;
         assert!(!flow.update_flow(&ack_bwd, false));
 
         let mut fin_bwd = build_packet(ip_destination, 80, ip_source, 50012, 1_000_300);
-        fin_bwd.fin_flag = 1;
+        fin_bwd.flags = FIN_FLAG;
         fin_bwd.sequence_number = 200;
         assert!(!flow.update_flow(&fin_bwd, false));
 
         let mut ack_fwd = build_packet(ip_source, 50012, ip_destination, 80, 1_000_400);
-        ack_fwd.ack_flag = 1;
+        ack_fwd.flags = ACK_FLAG;
         ack_fwd.sequence_number_ack = 201;
         assert!(flow.update_flow(&ack_fwd, true));
 
@@ -337,7 +334,7 @@ mod tests {
 
         let mut packet = build_packet(ip_source, 53000, ip_destination, 53, 1_000_100);
         packet.protocol = 17;
-        packet.rst_flag = 1;
+        packet.flags = RST_FLAG;
         assert!(!flow.update_flow(&packet, true));
 
         assert_eq!(flow.flow_expire_cause, FlowExpireCause::None);
@@ -363,35 +360,33 @@ mod tests {
         );
 
         let mut syn = build_packet(ip_source, 50013, ip_destination, 443, 1_000_100);
-        syn.syn_flag = 1;
+        syn.flags = SYN_FLAG;
         assert!(!flow.update_flow(&syn, true));
 
         let mut syn_ack = build_packet(ip_destination, 443, ip_source, 50013, 1_000_200);
-        syn_ack.syn_flag = 1;
-        syn_ack.ack_flag = 1;
+        syn_ack.flags = SYN_FLAG | ACK_FLAG;
         syn_ack.sequence_number = 700;
         assert!(!flow.update_flow(&syn_ack, false));
 
         let mut ack = build_packet(ip_source, 50013, ip_destination, 443, 1_000_300);
-        ack.ack_flag = 1;
+        ack.flags = ACK_FLAG;
         ack.sequence_number_ack = 701;
         assert!(!flow.update_flow(&ack, true));
         assert!(flow.tcp_handshake_completed);
 
         let mut fin_fwd = build_packet(ip_source, 50013, ip_destination, 443, 1_000_400);
-        fin_fwd.fin_flag = 1;
+        fin_fwd.flags = FIN_FLAG;
         fin_fwd.sequence_number = 100;
         assert!(!flow.update_flow(&fin_fwd, true));
 
         let mut fin_ack_bwd = build_packet(ip_destination, 443, ip_source, 50013, 1_000_500);
-        fin_ack_bwd.fin_flag = 1;
-        fin_ack_bwd.ack_flag = 1;
+        fin_ack_bwd.flags = FIN_FLAG | ACK_FLAG;
         fin_ack_bwd.sequence_number = 701;
         fin_ack_bwd.sequence_number_ack = 101;
         assert!(!flow.update_flow(&fin_ack_bwd, false));
 
         let mut final_ack = build_packet(ip_source, 50013, ip_destination, 443, 1_000_600);
-        final_ack.ack_flag = 1;
+        final_ack.flags = ACK_FLAG;
         final_ack.sequence_number_ack = 702;
         assert!(flow.update_flow(&final_ack, true));
 
@@ -415,7 +410,7 @@ mod tests {
         );
 
         let mut fin_fwd = build_packet(ip_source, 50014, ip_destination, 443, 1_000_100);
-        fin_fwd.fin_flag = 1;
+        fin_fwd.flags = FIN_FLAG;
         fin_fwd.sequence_number = 100;
         assert!(!flow.update_flow(&fin_fwd, true));
 

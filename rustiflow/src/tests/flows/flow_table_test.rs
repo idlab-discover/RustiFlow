@@ -18,7 +18,7 @@ mod tests {
             rusti_flow::RustiFlow,
             util::FlowExpireCause,
         },
-        packet_features::PacketFeatures,
+        packet_features::{PacketFeatures, FIN_FLAG, RST_FLAG, SYN_FLAG},
     };
 
     fn build_packet(timestamp_us: i64) -> PacketFeatures {
@@ -133,11 +133,11 @@ mod tests {
         let mut flow_table = FlowTable::new(3600, 120, None, tx, 60);
 
         let mut syn = build_packet(1_000_000);
-        syn.syn_flag = 1;
+        syn.flags = SYN_FLAG;
         flow_table.process_packet(&syn).await;
 
         let mut rst = build_packet(1_100_000);
-        rst.rst_flag = 1;
+        rst.flags = RST_FLAG;
         flow_table.process_packet(&rst).await;
 
         let exported_flow = rx.recv().await.expect("expected exported reset flow");
@@ -152,7 +152,7 @@ mod tests {
         let mut flow_table = FlowTable::new(3600, 120, None, tx, 60);
 
         let mut rst = build_packet(1_000_000);
-        rst.rst_flag = 1;
+        rst.flags = RST_FLAG;
         flow_table.process_packet(&rst).await;
 
         let exported_flow = rx.recv().await.expect("expected first export");
@@ -341,7 +341,7 @@ mod tests {
         table.process_packet(&build_packet(250_000)).await;
         table
             .process_packet(&PacketFeatures {
-                rst_flag: 1,
+                flags: RST_FLAG,
                 ..build_packet(1_000_000)
             })
             .await;
@@ -439,7 +439,7 @@ mod tests {
         let mut flow_table = FlowTable::new(3600, 120, early_export_every(1), tx, 60);
 
         let mut forward_fin = build_packet(1_500_000);
-        forward_fin.fin_flag = 1;
+        forward_fin.flags = FIN_FLAG;
 
         flow_table.process_packet(&build_packet(1_000_000)).await;
         flow_table.process_packet(&forward_fin).await;
@@ -529,7 +529,6 @@ mod tests {
         let server_ip = Ipv4Addr::new(192, 168, 1, 2);
 
         let mut offline_syn = build_packet(1_000_000);
-        offline_syn.syn_flag = 1;
         offline_syn.flags = 0x02;
         offline_syn.length = 40;
         offline_syn.header_length = 20;
@@ -543,8 +542,6 @@ mod tests {
             destination_port: 12345,
             protocol: 6,
             timestamp_us: 1_000_100,
-            syn_flag: 1,
-            ack_flag: 1,
             flags: 0x12,
             header_length: 20,
             length: 40,
@@ -555,7 +552,6 @@ mod tests {
         };
 
         let mut offline_ack = build_packet(1_000_200);
-        offline_ack.ack_flag = 1;
         offline_ack.flags = 0x10;
         offline_ack.length = 40;
         offline_ack.header_length = 20;
@@ -564,8 +560,6 @@ mod tests {
         offline_ack.sequence_number_ack = 201;
 
         let mut offline_payload = build_packet(1_000_300);
-        offline_payload.ack_flag = 1;
-        offline_payload.psh_flag = 1;
         offline_payload.flags = 0x18;
         offline_payload.header_length = 20;
         offline_payload.data_length = 64;
@@ -712,7 +706,6 @@ mod tests {
             destination_port: 443,
             protocol: 6,
             timestamp_us: 1_000_000,
-            syn_flag: 1,
             flags: 0x02,
             header_length: 20,
             length: 40,
@@ -728,8 +721,6 @@ mod tests {
             destination_port: 12345,
             protocol: 6,
             timestamp_us: 1_000_100,
-            syn_flag: 1,
-            ack_flag: 1,
             flags: 0x12,
             header_length: 20,
             length: 40,
@@ -746,7 +737,6 @@ mod tests {
             destination_port: 443,
             protocol: 6,
             timestamp_us: 1_000_200,
-            ack_flag: 1,
             flags: 0x10,
             header_length: 20,
             length: 40,
@@ -763,8 +753,6 @@ mod tests {
             destination_port: 443,
             protocol: 6,
             timestamp_us: 1_000_300,
-            ack_flag: 1,
-            psh_flag: 1,
             flags: 0x18,
             header_length: 20,
             data_length: 64,

@@ -71,7 +71,7 @@ mod tests {
         }
         assert_eq!(table.flow_map.len(), table.flow_map.capacity());
         let mut reset = packet(1, 12);
-        reset.rst_flag = 1;
+        reset.flags = crate::packet_features::RST_FLAG;
         let mut reverse = packet(1, 13);
         std::mem::swap(&mut reverse.source_ip, &mut reverse.destination_ip);
         std::mem::swap(&mut reverse.source_port, &mut reverse.destination_port);

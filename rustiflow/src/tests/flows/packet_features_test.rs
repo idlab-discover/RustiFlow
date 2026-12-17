@@ -109,14 +109,6 @@ mod tests {
         );
         assert_eq!(realtime_packet.protocol, parsed_packet.protocol);
         assert_eq!(realtime_packet.timestamp_us, expected_timestamp_us);
-        assert_eq!(realtime_packet.fin_flag, parsed_packet.fin_flag);
-        assert_eq!(realtime_packet.syn_flag, parsed_packet.syn_flag);
-        assert_eq!(realtime_packet.rst_flag, parsed_packet.rst_flag);
-        assert_eq!(realtime_packet.psh_flag, parsed_packet.psh_flag);
-        assert_eq!(realtime_packet.ack_flag, parsed_packet.ack_flag);
-        assert_eq!(realtime_packet.urg_flag, parsed_packet.urg_flag);
-        assert_eq!(realtime_packet.cwr_flag, parsed_packet.cwr_flag);
-        assert_eq!(realtime_packet.ece_flag, parsed_packet.ece_flag);
         assert_eq!(realtime_packet.data_length, parsed_packet.data_length);
         assert_eq!(realtime_packet.header_length, parsed_packet.header_length);
         assert_eq!(realtime_packet.length, parsed_packet.length);

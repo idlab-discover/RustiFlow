@@ -13,7 +13,7 @@ use crate::{
     flow_key::{FlowKey, FlowKeyHashBuilder, KeyOrientation},
     flows::util::FlowExpireCause,
     output::ShardOutput,
-    packet_features::PacketFeatures,
+    packet_features::{PacketFeatures, ACK_FLAG, SYN_FLAG},
     Flow,
 };
 #[cfg(feature = "staged-flow-lookup")]
@@ -265,7 +265,8 @@ where
         } = lookup;
         // A first SYN-ACK identifies the responder even if its SYN is still queued.
         let packet_key = packet.flow_key_value();
-        let is_forward = !(packet.protocol == 6 && packet.syn_flag > 0 && packet.ack_flag > 0);
+        let is_forward =
+            !(packet.protocol == 6 && packet.has_flag(SYN_FLAG) && packet.has_flag(ACK_FLAG));
         let forward_key = if is_forward {
             packet_key
         } else {
