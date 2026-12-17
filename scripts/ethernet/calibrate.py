@@ -29,7 +29,8 @@ def delta(before, after):
 def check_histogram(size, rx):
     """Match mlx5 physical size buckets, coalescing bins shared by two IMIX sizes."""
     bins = {64: "64", 127: "65_to_127", 255: "128_to_255", 511: "256_to_511",
-            1023: "512_to_1023", 1518: "1024_to_1518"}
+            1023: "512_to_1023", 1518: "1024_to_1518", 2047: "1519_to_2047",
+            4095: "2048_to_4095", 8191: "4096_to_8191", 10239: "8192_to_10239"}
     expected = {}
     for frame, share in SIZES[size]:
         bucket = next(label for upper, label in bins.items() if frame <= upper)

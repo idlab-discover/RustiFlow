@@ -432,4 +432,5 @@ capture-off Linux pktgen calibration with a full-feature RustiFlow capture.
 Report the measured wire rate, packet rate and loss at each stage. The
 negotiated link determines the available range up to 800 Gb/s. Add
 `--latency` to the Tier 2 runner to measure sampled feature-update age
-and count updates during shutdown.
+and count updates during shutdown. The runner includes 256- and 364-byte
+high packet rate profiles and a jumbo profile for links with MTU 9000.

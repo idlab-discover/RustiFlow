@@ -67,3 +67,10 @@ class CalibrationTest(unittest.TestCase):
                          rx_128_to_255_bytes_phy=13, rx_512_to_1023_bytes_phy=4,
                          rx_1024_to_1518_bytes_phy=40)
         self.assertTrue(check_histogram("caida-b", histogram))
+
+    def test_packet_rate_and_jumbo_profiles(self):
+        from gauntlet import target_pps
+        self.assertEqual(target_pps(200, "364"), 65_104_167)
+        self.assertEqual(target_pps(200, "jumbo"), 2_766_099)
+        self.assertTrue(check_histogram("364", dict(rx_packets_phy=42, rx_256_to_511_bytes_phy=42)))
+        self.assertTrue(check_histogram("jumbo", dict(rx_packets_phy=42, rx_8192_to_10239_bytes_phy=42)))

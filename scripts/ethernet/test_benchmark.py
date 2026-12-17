@@ -78,3 +78,11 @@ class BenchmarkTest(unittest.TestCase):
                     result = trial(case, self.args.out.with_name(f"{sent}-{missed}-{dropped}-{qualified}"), live=True)
                 self.assertTrue(result["reconciled"])
                 self.assertEqual(result["complete"], expected)
+
+    @patch("benchmark.query")
+    def test_jumbo_requires_mtu_on_both_ports(self, query):
+        self.args.size = "jumbo"
+        query.side_effect = ["1 800000 02:00:00:00:00:01", "9000",
+                             "1 800000 02:00:00:00:00:02", "1500"]
+        with self.assertRaisesRegex(ValueError, "eth2 requires MTU 9000"):
+            prepare(self.args)

@@ -41,6 +41,10 @@ def prepare(args):
                                     ("carrier", "speed", "address"))).split()
         if carrier != "1" or int(speed) < args.rate * 1000:
             raise ValueError(f"{dev} link unavailable or too slow")
+        if args.size == "jumbo":
+            mtu = int(query(host, "cat", str(nic / "mtu")))
+            if mtu < 9000:
+                raise ValueError(f"{dev} requires MTU 9000 or higher")
         case[role + "_mac"] = mac
         case[role + "_mbps"] = int(speed)
     if case["rx_mac"] == case["tx_mac"]:
