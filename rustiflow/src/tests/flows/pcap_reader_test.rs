@@ -131,6 +131,36 @@ mod tests {
         assert_eq!(flow_keys, ["10.99.0.1:40000-10.99.0.2:53-17"]);
     }
     #[tokio::test]
+    async fn classic_and_modified_pcap_advance_past_bytes_beyond_snaplen() {
+        let (source, end) = corrupt_record_after_one_packet_pcap();
+        for (magic, extra_header) in [
+            (0xa1b2_c3d4_u32, &[][..]),
+            // Modified pcap has eight additional bytes before the frame.
+            (0xa1b2_cd34_u32, &[1, 0, 0, 0, 8, 0, 0, 0][..]),
+        ] {
+            let mut bytes = source[..24].to_vec();
+            bytes[..4].copy_from_slice(&magic.to_le_bytes());
+            bytes[16..20].copy_from_slice(&42_u32.to_le_bytes());
+            for _ in 0..3 {
+                bytes.extend_from_slice(&source[24..32]);
+                bytes.extend_from_slice(&47_u32.to_le_bytes());
+                bytes.extend_from_slice(&47_u32.to_le_bytes());
+                bytes.extend_from_slice(extra_header);
+                bytes.extend_from_slice(&source[40..end]);
+                bytes.extend_from_slice(&[0xff; 5]);
+            }
+            let file = tempfile::NamedTempFile::new().unwrap();
+            fs::write(file.path(), bytes).unwrap();
+            let (tx, mut rx) = mpsc::channel::<RustiFlow>(8);
+            read_pcap_file(file.path().to_str().unwrap(), tx, 1, 3600, 120, None, 60)
+                .await
+                .unwrap();
+            assert_eq!(rx.recv().await.unwrap().packet_len_stats.flow_count(), 3);
+            assert!(rx.recv().await.is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn refill_preserves_split_packets_and_absolute_error_offsets() {
         let (source, offset) = corrupt_record_after_one_packet_pcap();
         let mut bytes = source[..24].to_vec();

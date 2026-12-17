@@ -141,14 +141,15 @@ struct CapturedPacket<'a> {
 /// with a warning. A record that cannot be framed is an error.
 struct CaptureReader {
     blocks: Box<dyn PcapReaderIterator + Send>,
-    /// Length of the block that held the packet returned last. It is consumed
-    /// at the next call, because the returned packet borrows the read buffer.
-    returned_len: usize,
+    /// Complete bytes in the current window. Commit them before the next
+    /// refill so a returned packet can borrow the underlying buffer.
+    cursor: usize,
     format: CaptureFormat,
 }
 
 enum CaptureFormat {
     Pcap {
+        modified: bool,
         nanosecond: bool,
         big_endian: bool,
         snaplen: u32,
@@ -188,6 +189,7 @@ impl CaptureReader {
             Ok((len, PcapBlockOwned::LegacyHeader(header))) => (
                 len,
                 CaptureFormat::Pcap {
+                    modified: header.is_modified_format(),
                     nanosecond: header.is_nanosecond_precision(),
                     big_endian: header.is_bigendian(),
                     snaplen: effective_snaplen(header.snaplen),
@@ -209,17 +211,47 @@ impl CaptureReader {
         blocks.consume(len);
         Ok(Self {
             blocks,
-            returned_len: 0,
+            cursor: 0,
             format,
         })
     }
 
     fn next_packet(&mut self) -> anyhow::Result<Option<CapturedPacket<'_>>> {
+        // Walk complete classic records in the current window without advancing
+        // the iterator for every frame. Leave refill, partial records, modified
+        // pcap and pcapng to the normal streaming path.
+        if let CaptureFormat::Pcap {
+            big_endian,
+            modified: false,
+            nanosecond,
+            snaplen,
+        } = self.format
+        {
+            let buffer = &self.blocks.data()[self.cursor..];
+            let parsed = if big_endian {
+                pcap_parser::parse_pcap_frame_be(buffer)
+            } else {
+                pcap_parser::parse_pcap_frame(buffer)
+            };
+            if let Ok((rest, record)) = parsed {
+                let offset = self.blocks.consumed() + self.cursor;
+                self.cursor += buffer.len() - rest.len();
+                // Advance by the entire record, even when snaplen cuts the
+                // returned view short. Reborrow just the frame as below.
+                let start = self.cursor - record.data.len();
+                let packet = legacy_packet(record, nanosecond, snaplen, offset)?;
+                return Ok(Some(CapturedPacket {
+                    ts_sec: packet.ts_sec,
+                    ts_usec: packet.ts_usec,
+                    data: &self.blocks.data()[start..start + packet.data.len()],
+                }));
+            }
+        }
         loop {
             // Refill shifts only the incomplete tail. Shifting at half capacity
             // copies the unread half of the buffer on every full read.
             self.blocks
-                .consume_noshift(std::mem::take(&mut self.returned_len));
+                .consume_noshift(std::mem::take(&mut self.cursor));
             let offset = self.blocks.consumed();
             let buffer_start = self.blocks.data().as_ptr() as usize;
             // The borrow `next` returns cannot leave the loop iteration, so a
@@ -227,7 +259,7 @@ impl CaptureReader {
             // borrowed again below. `next` parses the buffer without moving it.
             let (ts_sec, ts_usec, frame) = match self.blocks.next() {
                 Ok((len, block)) => {
-                    self.returned_len = len;
+                    self.cursor = len;
                     let Some(packet) = self.format.packet(block, offset)? else {
                         continue;
                     };
@@ -270,6 +302,30 @@ impl CaptureReader {
     }
 }
 
+#[inline]
+fn legacy_packet(
+    record: pcap_parser::LegacyPcapBlock<'_>,
+    nanosecond: bool,
+    snaplen: u32,
+    offset: usize,
+) -> anyhow::Result<CapturedPacket<'_>> {
+    check_legacy_caplen(record.caplen, offset)?;
+    let fraction_limit = if nanosecond { 1_000_000_000 } else { 1_000_000 };
+    if record.ts_usec >= fraction_limit {
+        bail!("corrupt record at offset {offset}: timestamp fraction out of range");
+    }
+    let ts_usec = if nanosecond {
+        record.ts_usec / 1000
+    } else {
+        record.ts_usec
+    };
+    Ok(CapturedPacket {
+        ts_sec: i64::from(record.ts_sec),
+        ts_usec: i64::from(ts_usec),
+        data: truncate_to_snaplen(record.data, snaplen),
+    })
+}
+
 impl CaptureFormat {
     /// Returns the packet a block carries, or updates the reader state for a
     /// block that carries none.
@@ -286,27 +342,7 @@ impl CaptureFormat {
                     ..
                 },
                 PcapBlockOwned::Legacy(record),
-            ) => {
-                check_legacy_caplen(record.caplen, offset)?;
-                let fraction_limit = if *nanosecond {
-                    1_000_000_000
-                } else {
-                    1_000_000
-                };
-                if record.ts_usec >= fraction_limit {
-                    bail!("corrupt record at offset {offset}: timestamp fraction out of range");
-                }
-                let ts_usec = if *nanosecond {
-                    record.ts_usec / 1000
-                } else {
-                    record.ts_usec
-                };
-                Ok(Some(CapturedPacket {
-                    ts_sec: i64::from(record.ts_sec),
-                    ts_usec: i64::from(ts_usec),
-                    data: truncate_to_snaplen(record.data, *snaplen),
-                }))
-            }
+            ) => legacy_packet(record, *nanosecond, *snaplen, offset).map(Some),
             (
                 CaptureFormat::PcapNg {
                     big_endian,
