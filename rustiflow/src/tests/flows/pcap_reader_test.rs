@@ -272,6 +272,69 @@ mod tests {
             assert!(rx.recv().await.is_none());
         }
     }
+
+    fn append_block(bytes: &mut Vec<u8>, kind: u32, body: &[u32]) {
+        let len = 12 + body.len() as u32 * 4;
+        bytes.extend_from_slice(&kind.to_le_bytes());
+        bytes.extend_from_slice(&len.to_le_bytes());
+        for word in body {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        bytes.extend_from_slice(&len.to_le_bytes());
+    }
+
+    #[tokio::test]
+    async fn pcapng_windows_observe_interface_changes_and_export_only_the_valid_prefix() {
+        let (source, end) = corrupt_record_after_one_packet_pcap();
+        // Reuse the UDP frame after the classic pcap file and record headers.
+        let frame = &source[24 + 16..end];
+        let packet = |interface, ticks| {
+            let len = frame.len() as u32;
+            let mut body = vec![interface, 0, ticks, len, len];
+            for chunk in frame.chunks(4) {
+                let mut padded = [0; 4];
+                padded[..chunk.len()].copy_from_slice(chunk);
+                body.push(u32::from_le_bytes(padded));
+            }
+            body
+        };
+        let mut bytes = Vec::new();
+        append_block(&mut bytes, 0x0a0d0d0a, &[0x1a2b3c4d, 1, u32::MAX, u32::MAX]);
+        append_block(&mut bytes, 1, &[1, 65535]);
+        append_block(&mut bytes, 6, &packet(0, 2_000_001));
+        append_block(&mut bytes, 6, &packet(0, 2_000_002));
+        // A second interface switches to nanoseconds. Both the first and
+        // subsequent enhanced packets must use the new resolution.
+        append_block(&mut bytes, 1, &[1, 65535, 0x0001_0009, 9, 0]);
+        append_block(&mut bytes, 6, &packet(1, 2_000_003_999));
+        append_block(&mut bytes, 6, &packet(1, 2_000_004_999));
+        let offset = bytes.len();
+        append_block(&mut bytes, 6, &packet(2, 2_000_005));
+        append_block(&mut bytes, 6, &packet(0, 2_000_006));
+
+        let path = temp_pcap_path("pcapng-interfaces");
+        fs::write(&path, bytes).unwrap();
+        let (tx, mut rx) = mpsc::channel::<RustiFlow>(8);
+        let result =
+            read_pcap_file::<RustiFlow>(path.to_str().unwrap(), tx, 1, 3600, 120, None, 60).await;
+        fs::remove_file(path).unwrap();
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(
+            error.contains(&format!("offset {offset}: no interface with ID 2")),
+            "{error}"
+        );
+        let flow = rx.recv().await.unwrap();
+        assert_eq!(
+            (
+                flow.packet_len_stats.flow_count(),
+                flow.basic_flow.first_timestamp_us,
+                flow.basic_flow.last_timestamp_us
+            ),
+            (4, 2_000_001, 2_000_004)
+        );
+        assert!(rx.recv().await.is_none());
+    }
+
     #[tokio::test]
     async fn pcapng_timestamp_range_and_offset_overflow_are_errors() {
         for offset_seconds in [i64::MAX, 10_000_000_000_000] {
@@ -292,13 +355,7 @@ mod tests {
                 ),
                 (6, vec![0, 0, 1_000_000, 0, 0]),
             ] {
-                let len = 12 + body.len() as u32 * 4;
-                bytes.extend_from_slice(&kind.to_le_bytes());
-                bytes.extend_from_slice(&len.to_le_bytes());
-                for word in body {
-                    bytes.extend_from_slice(&word.to_le_bytes());
-                }
-                bytes.extend_from_slice(&len.to_le_bytes());
+                append_block(&mut bytes, kind, &body);
             }
             let path = temp_pcap_path("pcapng-timestamp-range");
             fs::write(&path, bytes).unwrap();

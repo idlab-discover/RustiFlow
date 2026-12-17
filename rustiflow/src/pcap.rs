@@ -90,19 +90,17 @@ async fn dispatch_packets(
             Err(error) => break Err(error),
         };
         for packet in window {
-            let packet = match packet {
-                Ok(packet) => packet,
+            let (timestamp_us, data) = match packet {
+                Ok(packet) => (packet.timestamp_us, packet.data),
                 Err(error) => break 'read Err(error),
             };
-            // CaptureReader validates the timestamp before returning a packet.
-            let timestamp_us = packet.ts_sec * 1_000_000 + packet.ts_usec;
             last_timestamp_us = Some(timestamp_us);
             if next_check_time_us.is_none_or(|next_check| timestamp_us >= next_check) {
                 dispatcher.expire(timestamp_us).await?;
                 next_check_time_us = Some(timestamp_us.saturating_add(check_interval_us));
             }
 
-            if let Some(features) = decode_frame(packet.data, timestamp_us, capture_tcp_payload) {
+            if let Some(features) = decode_frame(data, timestamp_us, capture_tcp_payload) {
                 decoded += 1;
                 if let Some(shard) = dispatcher.push(features) {
                     dispatcher.send_pending(shard).await?;
@@ -134,8 +132,7 @@ const READ_BUFFER_BYTES: usize = 1 << 20;
 /// One captured frame, with the timestamp libpcap would have reported at its
 /// default microsecond precision.
 struct CapturedPacket<'a> {
-    ts_sec: i64,
-    ts_usec: i64,
+    timestamp_us: i64,
     data: &'a [u8],
 }
 
@@ -223,8 +220,9 @@ impl CaptureReader {
     }
 
     /// The streaming parser handles refills, incomplete records and the
-    /// first frame. Borrow the same window for all following complete
-    /// classic pcap records, without calling back into the reader per frame.
+    /// first frame. Borrow the same window for the following complete
+    /// classic pcap records or pcapng enhanced packets. Stop before any
+    /// change to a section or interface so the reader applies it in order.
     fn next_window(
         &mut self,
     ) -> anyhow::Result<Option<impl Iterator<Item = anyhow::Result<CapturedPacket<'_>>> + '_>> {
@@ -238,7 +236,7 @@ impl CaptureReader {
             // The borrow `next` returns cannot leave the loop iteration, so a
             // packet's frame is recorded as a range of the read buffer and
             // borrowed again below. `next` parses the buffer without moving it.
-            let (ts_sec, ts_usec, frame) = match self.blocks.next() {
+            let (timestamp_us, frame) = match self.blocks.next() {
                 Ok((len, block)) => {
                     self.cursor = len;
                     let Some(packet) = self.format.packet(block, offset)? else {
@@ -248,7 +246,7 @@ impl CaptureReader {
                         .checked_sub(buffer_start)
                         .expect("packet data lies in the read buffer");
                     let frame = start..start + packet.data.len();
-                    (packet.ts_sec, packet.ts_usec, frame)
+                    (packet.timestamp_us, frame)
                 }
                 Err(PcapError::Eof) => return Ok(None),
                 Err(PcapError::Incomplete(_)) => {
@@ -275,8 +273,7 @@ impl CaptureReader {
             let buffer = self.blocks.data();
             assert_eq!(buffer.as_ptr() as usize, buffer_start);
             let first = CapturedPacket {
-                ts_sec,
-                ts_usec,
+                timestamp_us,
                 data: &buffer[frame],
             };
             let format = &self.format;
@@ -289,7 +286,7 @@ impl CaptureReader {
                     snaplen,
                 } = *format
                 else {
-                    return None;
+                    return format.next_enhanced(buffer, cursor, offset);
                 };
                 let bytes = &buffer[*cursor..];
                 // An incomplete frame must return to the streaming parser.
@@ -327,13 +324,59 @@ fn legacy_packet(
         record.ts_usec
     };
     Ok(CapturedPacket {
-        ts_sec: i64::from(record.ts_sec),
-        ts_usec: i64::from(ts_usec),
+        timestamp_us: i64::from(record.ts_sec) * 1_000_000 + i64::from(ts_usec),
         data: truncate_to_snaplen(record.data, snaplen),
     })
 }
 
+#[inline]
+fn enhanced_packet<'a>(
+    epb: pcap_parser::pcapng::EnhancedPacketBlock<'a>,
+    interfaces: &[PcapNgInterface],
+    snaplen: Option<u32>,
+    offset: usize,
+) -> anyhow::Result<CapturedPacket<'a>> {
+    let interface = pcapng_interface(interfaces, epb.if_id, offset)?;
+    let units = (u64::from(epb.ts_high) << 32) | u64::from(epb.ts_low);
+    let timestamp_us = interface.timestamp_us(units, offset)?;
+    Ok(CapturedPacket {
+        timestamp_us,
+        data: truncate_to_snaplen(
+            &epb.data[..epb.data.len().min(epb.caplen as usize)],
+            snaplen.unwrap_or(MAXIMUM_SNAPLEN),
+        ),
+    })
+}
+
 impl CaptureFormat {
+    /// Only walk complete enhanced packets. Every section, interface
+    /// change or short read goes back through the streaming parser.
+    fn next_enhanced<'a>(
+        &self,
+        buffer: &'a [u8],
+        cursor: &mut usize,
+        offset: usize,
+    ) -> Option<anyhow::Result<CapturedPacket<'a>>> {
+        let Self::PcapNg {
+            big_endian,
+            ref interfaces,
+            snaplen,
+        } = *self
+        else {
+            return None;
+        };
+        let bytes = &buffer[*cursor..];
+        let (rest, epb) = if big_endian {
+            pcap_parser::pcapng::parse_enhancedpacketblock_be(bytes)
+        } else {
+            pcap_parser::pcapng::parse_enhancedpacketblock_le(bytes)
+        }
+        .ok()?;
+        let record_offset = offset + *cursor;
+        *cursor = buffer.len() - rest.len();
+        Some(enhanced_packet(epb, interfaces, snaplen, record_offset))
+    }
+
     /// Returns the packet a block carries, or updates the reader state for a
     /// block that carries none.
     fn packet<'a>(
@@ -378,26 +421,15 @@ impl CaptureFormat {
                     Ok(None)
                 }
                 Block::EnhancedPacket(epb) => {
-                    let interface = pcapng_interface(interfaces, epb.if_id, offset)?;
-                    let units = (u64::from(epb.ts_high) << 32) | u64::from(epb.ts_low);
-                    let (ts_sec, ts_usec) = interface.timestamp(units, offset)?;
-                    Ok(Some(CapturedPacket {
-                        ts_sec,
-                        ts_usec,
-                        data: truncate_to_snaplen(
-                            &epb.data[..epb.data.len().min(epb.caplen as usize)],
-                            snaplen.unwrap_or(MAXIMUM_SNAPLEN),
-                        ),
-                    }))
+                    enhanced_packet(epb, interfaces, *snaplen, offset).map(Some)
                 }
                 // A Simple Packet Block belongs to interface 0 and carries no
                 // timestamp; libpcap reports it at the interface offset.
                 Block::SimplePacket(spb) => {
                     let interface = pcapng_interface(interfaces, 0, offset)?;
-                    let (ts_sec, ts_usec) = interface.timestamp(0, offset)?;
+                    let timestamp_us = interface.timestamp_us(0, offset)?;
                     Ok(Some(CapturedPacket {
-                        ts_sec,
-                        ts_usec,
+                        timestamp_us,
                         data: truncate_to_snaplen(
                             &spb.data[..spb.data.len().min(spb.origlen as usize)],
                             snaplen.unwrap_or(MAXIMUM_SNAPLEN),
@@ -460,10 +492,22 @@ impl CaptureFormat {
 }
 
 impl PcapNgInterface {
-    /// Splits a timestamp in interface units into seconds and microseconds,
-    /// truncating like libpcap does when it scales to microseconds.
-    fn timestamp(&self, units: u64, offset: usize) -> anyhow::Result<(i64, i64)> {
-        let seconds = i64::try_from(units / self.units_per_second)
+    /// Convert interface ticks to epoch microseconds, truncating like libpcap.
+    /// Split before applying the signed offset so it can bring large unsigned
+    /// tick counts back into range.
+    fn timestamp_us(&self, units: u64, offset: usize) -> anyhow::Result<i64> {
+        let (seconds, micros) = match self.units_per_second {
+            1_000_000 => (units / 1_000_000, units % 1_000_000),
+            1_000_000_000 => (units / 1_000_000_000, (units % 1_000_000_000) / 1_000),
+            scale => {
+                // Other decimal and binary resolutions can overflow u64
+                // during scaling. The result is always below one million.
+                let fraction = u128::from(units % scale);
+                let micros = fraction * 1_000_000 / u128::from(scale);
+                (units / scale, micros as u64)
+            }
+        };
+        let seconds = i64::try_from(seconds)
             .ok()
             .and_then(|seconds| seconds.checked_add(self.offset_seconds))
             .with_context(|| {
@@ -476,10 +520,8 @@ impl PcapNgInterface {
         {
             bail!("corrupt record at offset {offset}: timestamp out of range");
         }
-        let fraction = u128::from(units % self.units_per_second);
-        let micros = fraction * 1_000_000 / u128::from(self.units_per_second);
-        // `fraction` is below `units_per_second`, so `micros` is below 10^6.
-        Ok((seconds, micros as i64))
+        // Chrono's entire supported range fits in i64 microseconds.
+        Ok(seconds * 1_000_000 + micros as i64)
     }
 }
 
