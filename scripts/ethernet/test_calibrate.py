@@ -125,6 +125,25 @@ class CalibrationTest(unittest.TestCase):
             wire_intervals([first, dict(second, discards=1)])
 
     @patch("calibrate.subprocess.check_output")
+    def test_wire_intervals_check_each_priority_before_summing(self, read_stats):
+        from calibrate import port_sample, wire_intervals
+        prefix = ("rx_packets_phy: 900\nrx_bytes_phy: 81000\ntx_pause_ctrl_phy: 0\n"
+                  "rx_discards_phy: 1\n")
+        read_stats.side_effect = [
+            prefix, prefix,
+            prefix + "rx_prio0_buf_discard: 8\nrx_prio7_cong_discard: 2\n",
+            prefix + "rx_prio0_buf_discard: 11\nrx_prio7_cong_discard: 3\n",
+            prefix + "rx_prio0_buf_discard: 0\nrx_prio7_cong_discard: 50\n",
+        ]
+        a, b, first, second, reset = [port_sample("eth0", 0) for _ in range(5)]
+        self.assertNotIn("priority_discards", wire_intervals([a, b])[0])
+        delta, = wire_intervals([first, second])
+        self.assertEqual((delta["priority_discards"], delta["discards"]), (4, 0))
+        self.assertNotIn("rx_prio0_buf_discard", delta)
+        with self.assertRaisesRegex(ValueError, "rx_prio0_buf_discard"):
+            wire_intervals([second, reset])
+
+    @patch("calibrate.subprocess.check_output")
     def test_wire_intervals_follow_raw_queue_misses_on_the_selected_port(self, read_stats):
         import tempfile
         from pathlib import Path

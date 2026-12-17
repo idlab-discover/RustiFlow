@@ -16,6 +16,7 @@ from gauntlet import NET, PG, configure_pktgen, frame_mix, target_pps, wire_byte
 
 STREAM_PROFILES = ("mixed-streams", "mixed-sessions")
 SESSION_PACKETS = 1024
+PRIORITY_DISCARD = re.compile(r"rx_prio\d+_(?:buf|cong)_discard")
 
 
 def session_totals(counts):
@@ -36,7 +37,7 @@ def session_totals(counts):
 def counters(raw):
     return {name: int(value) for name, value in
             re.findall(r"^\s*(\w+): (\d+)$", raw, re.M)
-            if name.endswith("_phy") or re.fullmatch(r"rx_prio\d+_(?:buf|cong)_discard", name)
+            if name.endswith("_phy") or PRIORITY_DISCARD.fullmatch(name)
             or name in ("rx_packets", "tx_packets", "rx_out_of_buffer", "rx_steer_missed_packets")}
 
 
@@ -53,6 +54,8 @@ def port_sample(interface, start, verbs_misses=None):
     stats = counters(subprocess.check_output(["ethtool", "-S", interface], text=True, timeout=5))
     sample = dict(packets=stats["rx_packets_phy"], bytes=stats["rx_bytes_phy"],
                   pauses=stats["tx_pause_ctrl_phy"], discards=stats["rx_discards_phy"])
+    # Keep priorities separate until after the reset check in delta().
+    sample.update((key, value) for key, value in stats.items() if PRIORITY_DISCARD.fullmatch(key))
     if verbs_misses is not None:
         sample["port_buffer_misses"] = int(verbs_misses.read_text())
     after = time.monotonic()
@@ -64,6 +67,9 @@ def wire_intervals(samples):
     for left, right in zip(samples, samples[1:]):
         period = right["seconds"] - left["seconds"]
         changes = delta({k: v for k, v in left.items() if k not in ("seconds", "probe_s")}, right)
+        priority = [key for key in changes if PRIORITY_DISCARD.fullmatch(key)]
+        if priority:
+            changes["priority_discards"] = sum(changes.pop(key) for key in priority)
         wire = changes["bytes"] + 20 * changes["packets"]
         intervals.append(dict(end_s=right["seconds"], period_s=period, probe_s=right["probe_s"],
                               gbps=wire * 8e-9 / period, mpps=changes["packets"] / period / 1e6,
@@ -125,8 +131,7 @@ def assess(case, tx, rx):
         issues.append("mean frame size")
     summary = dict(gbps=gbps, mpps=mpps, issues=issues, host_gap=received - rx["rx_packets"],
                    buffer_misses=rx["rx_out_of_buffer"], qualified=not issues)
-    priority = [value for key, value in rx.items()
-                if re.fullmatch(r"rx_prio\d+_(?:buf|cong)_discard", key)]
+    priority = [value for key, value in rx.items() if PRIORITY_DISCARD.fullmatch(key)]
     if priority:
         summary["priority_discards"] = sum(priority)
     return summary
