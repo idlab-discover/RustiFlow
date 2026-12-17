@@ -306,12 +306,17 @@ mod tests {
 
     // Covers, among others: in-order delivery; the ingress ring delivering
     // the SYN-ACK before the egress ring delivers its SYN; the server's ACK and
-    // FIN arriving before the client FIN they answer; and server ISN u32::MAX
-    // with the client FIN just before the sequence wrap.
+    // FIN arriving before the client FIN they answer. Exercise zero as
+    // both handshake ACKs, both final ACKs and the sequence number of a FIN.
     #[tokio::test]
     async fn all_direction_preserving_interleavings_close_cleanly() {
         for family in FAMILIES {
-            for (client, server) in [(1000, 5000), (u32::MAX - 100, u32::MAX)] {
+            for (client, server) in [
+                (1000, 5000),
+                (u32::MAX, u32::MAX),
+                (u32::MAX - 101, u32::MAX - 201),
+                (u32::MAX - 100, u32::MAX),
+            ] {
                 for arrivals in direction_interleavings(&clean_connection(client, server)) {
                     let flows = run(family, &arrivals).await;
                     assert_eq!(

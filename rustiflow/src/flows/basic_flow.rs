@@ -47,6 +47,52 @@ impl TcpCloseStyle {
     }
 }
 
+// Zero is a valid TCP sequence number. Keep the eight presence bits
+// together so every stored serial has the full 32-bit packet range.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Observation {
+    HighestForward,
+    HighestBackward,
+    HandshakeAck,
+    ExpectedHandshake,
+    ExpectedForward,
+    ExpectedBackward,
+    FinForward,
+    FinBackward,
+}
+
+use Observation::{
+    ExpectedBackward, ExpectedForward, ExpectedHandshake, FinBackward, FinForward, HandshakeAck,
+    HighestBackward, HighestForward,
+};
+
+#[derive(Clone, Default)]
+struct TcpSerials {
+    value: [u32; Observation::FinBackward as usize + 1],
+    present: u8,
+}
+
+// Fail at compile time if another observation outgrows the mask.
+const _: () = assert!((Observation::FinBackward as u32) < u8::BITS);
+
+impl TcpSerials {
+    fn get(&self, which: Observation) -> Option<u32> {
+        (self.present & (1 << which as u8) != 0).then_some(self.value[which as usize])
+    }
+
+    fn set(&mut self, which: Observation, value: u32) {
+        self.value[which as usize] = value;
+        self.present |= 1 << which as u8;
+    }
+
+    fn keep_first(&mut self, which: Observation, value: u32) {
+        if self.get(which).is_none() {
+            self.set(which, value);
+        }
+    }
+}
+
 /// A basic flow that stores the basic features of a flow.
 /// A table hit usually needs the timestamps, expiry state and ACK tracking.
 /// Keep identifiers and teardown-only state after the common path.
@@ -64,25 +110,17 @@ pub struct BasicFlow {
     pub(crate) state_fwd: FlowState,
     pub(crate) state_bwd: FlowState,
     saw_syn_fwd: bool,
-    saw_syn_ack_bwd: bool,
     pub tcp_handshake_completed: bool,
     pub tcp_reset_before_handshake: bool,
     pub tcp_reset_after_handshake: bool,
     pub tcp_close_style: TcpCloseStyle,
     saw_fin_fwd: bool,
     saw_fin_bwd: bool,
-    highest_ack_fwd: Option<u32>,
-    highest_ack_bwd: Option<u32>,
-    handshake_ack_fwd: Option<u32>,
-    expected_handshake_ack_seq_fwd: Option<u32>,
-    expected_ack_seq_fwd: Option<u32>,
-    expected_ack_seq_bwd: Option<u32>,
-    fin_ack_fwd: Option<u32>,
-    fin_ack_bwd: Option<u32>,
+    acks: TcpSerials,
 
     /// Table entries already store the endpoints. Only caller-supplied
     /// labels need a separate string.
-    flow_id: Option<String>,
+    flow_id: Option<Box<str>>,
     /// The destination IP address of the flow.
     pub ip_destination: IpAddr,
     /// The source IP address of the flow.
@@ -125,15 +163,17 @@ impl BasicFlow {
             self.saw_syn_fwd = true;
         }
         if !forward && packet.has_flag(SYN_FLAG) && packet.has_flag(ACK_FLAG) {
-            self.saw_syn_ack_bwd = true;
-            self.expected_handshake_ack_seq_fwd = Some(packet.sequence_number.wrapping_add(1));
+            self.acks
+                .set(ExpectedHandshake, packet.sequence_number.wrapping_add(1));
         }
         if forward && packet.has_flag(ACK_FLAG) && !packet.has_flag(SYN_FLAG) {
-            self.handshake_ack_fwd = Some(packet.sequence_number_ack);
+            self.acks.set(HandshakeAck, packet.sequence_number_ack);
         }
         self.tcp_handshake_completed = self.saw_syn_fwd
-            && self.saw_syn_ack_bwd
-            && acknowledges(self.handshake_ack_fwd, self.expected_handshake_ack_seq_fwd);
+            && acknowledges(
+                self.acks.get(HandshakeAck),
+                self.acks.get(ExpectedHandshake),
+            );
     }
 
     fn update_tcp_close_style(&mut self, cause: FlowExpireCause) {
@@ -143,10 +183,10 @@ impl BasicFlow {
             TcpCloseStyle::Reset
         } else if self.saw_fin_fwd && self.saw_fin_bwd {
             if self.state_fwd == FlowState::FinAcked && self.state_bwd == FlowState::FinAcked {
-                if self.fin_ack_fwd.is_some()
-                    && self.fin_ack_bwd.is_some()
-                    && !acknowledges(self.fin_ack_fwd, self.expected_ack_seq_fwd)
-                    && !acknowledges(self.fin_ack_bwd, self.expected_ack_seq_bwd)
+                if self.acks.get(FinForward).is_some()
+                    && self.acks.get(FinBackward).is_some()
+                    && !acknowledges(self.acks.get(FinForward), self.acks.get(ExpectedForward))
+                    && !acknowledges(self.acks.get(FinBackward), self.acks.get(ExpectedBackward))
                 {
                     TcpCloseStyle::SimultaneousFin
                 } else {
@@ -180,12 +220,13 @@ impl BasicFlow {
         }
         if packet.has_flag(ACK_FLAG) {
             let highest = if forward {
-                &mut self.highest_ack_fwd
+                HighestForward
             } else {
-                &mut self.highest_ack_bwd
+                HighestBackward
             };
-            if highest.is_none() || acknowledges(Some(packet.sequence_number_ack), *highest) {
-                *highest = Some(packet.sequence_number_ack);
+            let previous = self.acks.get(highest);
+            if previous.is_none() || acknowledges(Some(packet.sequence_number_ack), previous) {
+                self.acks.set(highest, packet.sequence_number_ack);
             }
         }
         if packet.has_flag(FIN_FLAG) {
@@ -195,28 +236,35 @@ impl BasicFlow {
                 .wrapping_add(1);
             if forward {
                 self.saw_fin_fwd = true;
-                self.expected_ack_seq_bwd.get_or_insert(expected);
+                self.acks.keep_first(ExpectedBackward, expected);
                 if packet.has_flag(ACK_FLAG) {
-                    self.fin_ack_fwd.get_or_insert(packet.sequence_number_ack);
+                    self.acks.keep_first(FinForward, packet.sequence_number_ack);
                 }
             } else {
                 self.saw_fin_bwd = true;
-                self.expected_ack_seq_fwd.get_or_insert(expected);
+                self.acks.keep_first(ExpectedForward, expected);
                 if packet.has_flag(ACK_FLAG) {
-                    self.fin_ack_bwd.get_or_insert(packet.sequence_number_ack);
+                    self.acks
+                        .keep_first(FinBackward, packet.sequence_number_ack);
                 }
             }
         }
         // Re-evaluate both directions: the ACK may have arrived before its FIN.
         if self.saw_fin_fwd {
-            self.state_fwd = if acknowledges(self.highest_ack_bwd, self.expected_ack_seq_bwd) {
+            self.state_fwd = if acknowledges(
+                self.acks.get(HighestBackward),
+                self.acks.get(ExpectedBackward),
+            ) {
                 FlowState::FinAcked
             } else {
                 FlowState::FinSent
             };
         }
         if self.saw_fin_bwd {
-            self.state_bwd = if acknowledges(self.highest_ack_fwd, self.expected_ack_seq_fwd) {
+            self.state_bwd = if acknowledges(
+                self.acks.get(HighestForward),
+                self.acks.get(ExpectedForward),
+            ) {
                 FlowState::FinAcked
             } else {
                 FlowState::FinSent
@@ -292,7 +340,7 @@ impl Flow for BasicFlow {
         first_timestamp_us: i64,
     ) -> Self {
         BasicFlow {
-            flow_id: flow_id.into(),
+            flow_id: flow_id.into().map(String::into_boxed_str),
             ip_destination,
             ip_source,
             port_destination,
@@ -303,22 +351,14 @@ impl Flow for BasicFlow {
             flow_expire_cause: FlowExpireCause::None,
             state_fwd: FlowState::Established,
             state_bwd: FlowState::Established,
-            expected_ack_seq_fwd: None,
-            expected_ack_seq_bwd: None,
             saw_syn_fwd: false,
-            saw_syn_ack_bwd: false,
-            expected_handshake_ack_seq_fwd: None,
             tcp_handshake_completed: false,
             tcp_reset_before_handshake: false,
             tcp_reset_after_handshake: false,
             tcp_close_style: TcpCloseStyle::None,
             saw_fin_fwd: false,
             saw_fin_bwd: false,
-            highest_ack_fwd: None,
-            highest_ack_bwd: None,
-            fin_ack_fwd: None,
-            fin_ack_bwd: None,
-            handshake_ack_fwd: None,
+            acks: TcpSerials::default(),
         }
     }
 
