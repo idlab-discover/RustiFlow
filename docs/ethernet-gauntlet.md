@@ -235,6 +235,35 @@ absence of TCP retransmissions. Inspect `ipv6_packets`, `tcp_packets`,
 The tests in `scripts/ethernet/test_streams.py` decode generated headers
 and check their checksums without a verbs device.
 
+### TCP connection turnover
+
+Use `--verbs-profile mixed-sessions` with the same options to exercise
+connection creation, termination and CSV export during capture. UDP
+continues uninterrupted. Each TCP tuple repeatedly sends 1024 packets
+per connection, with a three-packet handshake, 1017 data packets in
+random directions and a four-packet FIN exchange. The tuple is reused
+immediately. Both directions are synthesized by a single TX worker.
+There is no peer TCP stack, congestion control or TIME_WAIT delay.
+The worker excludes its last 64 tuple selections, capped at half its
+tuple count rounded down. This reduces the risk of sending a new
+handshake in the same post as the previous connection's final ACK.
+Use at least 128 tuples per worker for the full separation.
+
+The frame profile applies to data packets. TCP control frames occupy
+64 bytes for IPv4 and 78 for IPv6 including FCS. The generator paces
+actual wire bytes in batches of 32. The controller derives the expected
+control proportion from each tuple's TX count, including incomplete
+connections. It checks the resulting rate, mean size and histogram.
+Use the default active timeout so that only TCP teardown and shutdown
+split the test connections.
+
+Review `tcp_handshakes`, `tcp_sessions`, `session_match`, `invalid_rows`
+and `bytes_before_stop` alongside the directional packet and byte digests.
+Every complete connection must have two SYNs, two FINs, a handshake,
+normal termination and `four_way_fin`. The last connection on a tuple may
+still be open at shutdown. Its flag counts must match its position in
+the exchange. Missing control packets may affect multiple later fields.
+
 ### Simultaneous traffic in both directions
 
 Install the same receiver, sender and scripts in the workdir on **both**

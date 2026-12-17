@@ -12,8 +12,36 @@
 #include <stdint.h>
 #include <string.h>
 
-enum packet_profile { UDP, TCP_PAIRS, MIXED_PAIRS, MIXED_STREAMS };
-enum { PORTS = 55535 };
+enum packet_profile { UDP, TCP_PAIRS, MIXED_PAIRS, MIXED_STREAMS, MIXED_SESSIONS };
+enum { PORTS = 55535, SESSION_PACKETS = 1024 };
+
+struct segment {
+    unsigned size, reverse;
+    uint32_t seq, ack;
+    uint8_t flags;
+};
+
+// Each tuple is owned by one TX queue. SYN and FIN each consume one byte
+// of sequence space in addition to the accumulated data in that direction.
+static inline struct segment session_segment(unsigned id, uint64_t ordinal, unsigned size,
+                                             unsigned reverse, uint64_t client, uint64_t server) {
+    unsigned step = ordinal % SESSION_PACKETS;
+    uint32_t base = 1 + 2 * (ordinal / SESSION_PACKETS);
+    uint32_t a = base + client + (step > 0) + (step > SESSION_PACKETS - 4);
+    uint32_t b = base + server + (step > 1) + (step > SESSION_PACKETS - 2);
+    // Logical length excludes FCS and Ethernet padding.
+    unsigned control = id & 2 ? 74 : 54;
+    switch (step) {
+    case 0: return (struct segment){control, 0, a, 0, TH_SYN};
+    case 1: return (struct segment){control, 1, b, a, TH_SYN | TH_ACK};
+    case 2: return (struct segment){control, 0, a, b, TH_ACK};
+    case SESSION_PACKETS - 4: return (struct segment){control, 0, a, b, TH_FIN | TH_ACK};
+    case SESSION_PACKETS - 3: return (struct segment){control, 1, b, a, TH_ACK};
+    case SESSION_PACKETS - 2: return (struct segment){control, 1, b, a, TH_FIN | TH_ACK};
+    case SESSION_PACKETS - 1: return (struct segment){control, 0, a, b, TH_ACK};
+    default: return (struct segment){size, reverse, reverse ? b : a, reverse ? a : b, TH_ACK};
+    }
+}
 
 // Called only on even-sized headers and pseudo-headers. Zero-filled
 // payloads, including those with an odd byte count, add nothing.
@@ -34,10 +62,10 @@ static uint16_t checksum(const void *data, size_t length, uint32_t sum) {
 
 // The caller provides zero-initialized storage. Fixed templates are built
 // once. Dynamic slots can have held a longer header on the previous lap.
-static unsigned build_frame(uint8_t *frame, struct ether_header eth, unsigned size,
-                            enum packet_profile profile, unsigned id, unsigned reverse,
-                            uint64_t sent_bytes, uint64_t peer_bytes) {
-    int streams = profile == MIXED_STREAMS;
+static unsigned build_frame(uint8_t *frame, struct ether_header eth, enum packet_profile profile,
+                            unsigned id, struct segment seg) {
+    int streams = profile == MIXED_STREAMS || profile == MIXED_SESSIONS;
+    unsigned reverse = seg.reverse;
     int tcp = profile == TCP_PAIRS || (profile != UDP && (id & 1));
     int v6 = streams && (id & 2);
     unsigned proto = tcp ? IPPROTO_TCP : IPPROTO_UDP;
@@ -48,7 +76,7 @@ static unsigned build_frame(uint8_t *frame, struct ether_header eth, unsigned si
     eth.ether_type = htons(v6 ? ETHERTYPE_IPV6 : ETHERTYPE_IP);
     memcpy(frame, &eth, sizeof(eth));
     uint8_t *body = frame + sizeof(eth);
-    unsigned length = size - sizeof(eth);
+    unsigned length = seg.size - sizeof(eth);
     uint32_t pseudo;
     if (v6) {
         // One address pair per tuple for address-only IPv6 RSS.
@@ -83,9 +111,10 @@ static unsigned build_frame(uint8_t *frame, struct ether_header eth, unsigned si
     }
     pseudo += proto + length;
     if (tcp) {
-        struct tcphdr segment = {.source = src, .dest = dst, .seq = htonl(1 + sent_bytes),
-                                 .ack_seq = htonl(1 + peer_bytes), .doff = 5, .ack = 1,
-                                 .window = htons(8192)};
+        struct tcphdr segment = {.source = src, .dest = dst, .seq = htonl(seg.seq),
+                                 .ack_seq = htonl(seg.ack), .doff = 5, .window = htons(8192),
+                                 .ack = !!(seg.flags & TH_ACK), .syn = !!(seg.flags & TH_SYN),
+                                 .fin = !!(seg.flags & TH_FIN)};
         segment.check = checksum(&segment, sizeof(segment), pseudo);
         memcpy(body, &segment, sizeof(segment));
         return length - sizeof(segment);

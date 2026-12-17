@@ -16,7 +16,8 @@ import sys
 import tempfile
 import time
 
-from calibrate import assess, counters, delta, port_sample, tuple_digest, wire_intervals
+from calibrate import (SESSION_PACKETS, STREAM_PROFILES, assess, counters, delta, port_sample,
+                       tuple_digest, wire_intervals)
 from gauntlet import NET, SIZES, capture_summary, export_path, start_capture, write_json
 
 
@@ -54,7 +55,7 @@ def prepare(args):
     if args.cpus is None:
         case["cpus"] = json.loads(query(args.sender, "python3", "-B", case["worker"],
                                         "--cpus", args.tx))
-        if args.verbs_profile == "mixed-streams":
+        if args.verbs_profile in STREAM_PROFILES:
             case["cpus"] = case["cpus"][:args.verbs_flows]
     return case
 
@@ -127,6 +128,7 @@ def receive(case):
     samples = []
     port = []
     placement = {}
+    track_live_csv = args.active_timeout is not None or case.get("verbs_profile") == "mixed-sessions"
     with ExitStack() as cleanup:
         child = start_capture(args, cleanup)
         if case.get("rx_cpus") or case.get("separate_aux"):
@@ -141,13 +143,13 @@ def receive(case):
             timeout = deadline - time.monotonic()
             if timeout <= 0:
                 raise TimeoutError("controller stopped responding")
-            if args.active_timeout is not None or port:
+            if track_live_csv or port:
                 timeout = min(timeout, 1)
             if select.select([sys.stdin], [], [], timeout)[0]:
                 break
             if port:
                 port.append(port_sample(args.rx, start))
-            if args.active_timeout is not None:
+            if track_live_csv:
                 samples.append([round(time.monotonic() - start, 3), export_path(args).stat().st_size])
         sys.stdin.readline()
         live_bytes = export_path(args).stat().st_size
@@ -178,7 +180,9 @@ def csv_summary(path, flows, profile="udp", active_timeout=None):
     test_rows = active_rows = active_packets = 0
     paired = profile != "udp"
     counts = [0] * ((flows or 0) * (2 if paired else 1))
-    streams = profile == "mixed-streams"
+    streams = profile in STREAM_PROFILES
+    sessions = profile == "mixed-sessions"
+    terminated = handshakes = 0
     payloads = [0] * len(counts) if streams else []
     peers = {"198.19.0.1", "2001:db8:19::1"} if streams else {"198.19.0.1"}
     first_v6 = int(ipaddress.IPv6Address("2001:db8:18::1"))
@@ -189,8 +193,12 @@ def csv_summary(path, flows, profile="udp", active_timeout=None):
         src, dst, proto, sport, count = [header.index(k) for k in
             ("source_ip", "destination_ip", "protocol", "source_port", "packet_count")]
         dport = header.index("destination_port")
-        if active_timeout is not None:
+        if active_timeout is not None or sessions:
             cause = header.index("flow_expire_cause")
+        if sessions:
+            handshake, style, syn, fin = [header.index(k) for k in (
+                "tcp_handshake_completed", "tcp_close_style", "total_syn_flag_count",
+                "total_fin_flag_count")]
         if paired:
             fwd, bwd, ack, retx = [header.index(k) for k in (
                 "fwd_packet_count", "bwd_packet_count", "total_ack_flag_count",
@@ -231,6 +239,23 @@ def csv_summary(path, flows, profile="udp", active_timeout=None):
                     # Paired templates repeat one TCP segment. Streams
                     # advance the sequence space on every data packet.
                     repeats = 0 if streams else packets - bool(forward) - bool(backward)
+                    expected_ack = packets if tcp else 0
+                    controls = 0
+                    bad_session = False
+                    if sessions and tcp:
+                        expected_ack -= 1  # only the opening SYN lacks ACK
+                        closed = packets == SESSION_PACKETS
+                        terminated += row[cause] == "TCP Normal Termination"
+                        handshakes += int(row[handshake])
+                        tail = max(0, packets - (SESSION_PACKETS - 4))
+                        controls = min(3, packets) + tail
+                        bad_session = (
+                            reverse or not 1 <= packets <= SESSION_PACKETS
+                            or int(row[syn]) != min(2, packets)
+                            or int(row[fin]) != (tail >= 1) + (tail >= 3)
+                            or int(row[handshake]) != (packets >= 3)
+                            or row[cause] != ("TCP Normal Termination" if closed else "Exporter Shutdown")
+                            or (closed and row[style] != "four_way_fin"))
                     bad_lengths = False
                     if streams:
                         fb, bb = float(row[fwd_bytes]), float(row[bwd_bytes])
@@ -243,10 +268,11 @@ def csv_summary(path, flows, profile="udp", active_timeout=None):
                         payloads[flows + index] += bb
                         transport = packets * (20 if tcp else 8)
                         expected = fb + bb + transport + packets * (40 if v6 else 20)
-                        bad_lengths = (fb < forward or bb < backward or float(row[data]) != fb + bb
+                        bad_lengths = ((not controls and (fb < forward or bb < backward))
+                                       or fb + bb < packets - controls or float(row[data]) != fb + bb
                                        or float(row[headers]) != transport or float(row[lengths]) != expected)
-                    if (bad_lengths or row[proto] != ("6" if tcp else "17") or forward + backward != packets
-                            or int(row[ack]) != (packets if tcp else 0)
+                    if (bad_session or bad_lengths or row[proto] != ("6" if tcp else "17")
+                            or forward + backward != packets or int(row[ack]) != expected_ack
                             or int(row[retx]) != (repeats if tcp else 0)):
                         invalid_rows += 1
                     if tcp:
@@ -262,6 +288,8 @@ def csv_summary(path, flows, profile="udp", active_timeout=None):
                 active_rows += 1
                 active_packets += packets
     summary = dict(csv_packets=total, exported=test)
+    if sessions:
+        summary.update(test_rows=test_rows, tcp_sessions=terminated, tcp_handshakes=handshakes)
     if active_timeout is not None:
         summary.update(test_rows=test_rows, active_rows=active_rows, active_packets=active_packets)
     if counts:
@@ -340,9 +368,13 @@ def summarize(case, out, tx, rx, metrics):
                                metrics["exported"] == tx["sent"])
         if case.get("verbs_flows"):
             summary["per_flow_match"] = metrics["counts_sha256"] == tx["counts_sha256"]
-            if case.get("verbs_profile") == "mixed-streams":
+            if case.get("verbs_profile") in STREAM_PROFILES:
                 summary["payload_match"] = metrics["payload_sha256"] == tx["payload_sha256"]
                 summary["per_flow_match"] &= summary["payload_match"]
+            if case.get("verbs_profile") == "mixed-sessions":
+                summary["session_match"] = all(metrics[key] == tx[key] for key in
+                                               ("tcp_sessions", "tcp_handshakes"))
+                summary["complete"] &= summary["session_match"]
             summary["complete"] &= summary["per_flow_match"] and not metrics.get("invalid_rows")
     write_json(out / "summary.json", summary)
     print(out, json.dumps(summary), flush=True)
@@ -448,7 +480,7 @@ def parse_args(argv):
     parser.add_argument("--binary", default="rustiflow", help="executable in the receiver workdir")
     parser.add_argument("--duplex", action="store_true", help="send concurrently in both directions")
     parser.add_argument("--verbs-flows", type=int, help="use verbs TX with N randomized tuples")
-    parser.add_argument("--verbs-profile", choices=("udp", "tcp-pairs", "mixed-pairs", "mixed-streams"),
+    parser.add_argument("--verbs-profile", choices=("udp", "tcp-pairs", "mixed-pairs", *STREAM_PROFILES),
                         default="udp", help="generate one-way UDP or both IP directions of each tuple")
     parser.add_argument("--verbs-queues", type=int, choices=(1, 2, 4, 8, 16, 32),
                         help="divert unicast IP traffic to hardware queues on an isolated receiver")
@@ -480,11 +512,13 @@ def parse_args(argv):
         if (not 1 <= args.verbs_flows <= 300000 or (args.cpus and len(args.cpus) > 32)
                 or args.burst != 1):
             parser.error("verbs TX requires at most 32 CPUs, 1–300000 tuples and --burst 1")
-        if args.verbs_profile == "mixed-streams":
+        if args.verbs_profile == "mixed-sessions" and args.active_timeout is not None:
+            parser.error("mixed-sessions checks intact TCP sessions and requires the default active timeout")
+        if args.verbs_profile in STREAM_PROFILES:
             if min(n for n, _ in SIZES[args.size]) < 79 or (args.cpus and len(args.cpus) > args.verbs_flows):
-                parser.error("mixed-streams needs frames of at least 79 bytes and one or more flows per CPU")
+                parser.error("stream data needs frames of at least 79 bytes and one or more flows per CPU")
         elif len(SIZES[args.size]) != 1:
-            parser.error("variable frame sizes with verbs TX require --verbs-profile mixed-streams")
+            parser.error("variable frame sizes with verbs TX require mixed-streams or mixed-sessions")
     if args.reserve_per_queue is not None and (args.reserve_per_queue < 0 or not args.verbs_queues):
         parser.error("--reserve-per-queue requires --verbs-queues and nonnegative capacity")
     if (args.rx_cpus or args.separate_aux) and not args.verbs_queues:

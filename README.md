@@ -462,7 +462,8 @@ packet totals for each tuple. Use `--verbs-profile tcp-pairs` or
 `mixed-pairs` to check two-way IP conversations on one ingress port.
 For variable sizes and advancing TCP sequences, use `--verbs-profile
 mixed-streams --size caida-b`. It checks per-direction packet and payload
-totals for both IPv4 and IPv6.
+totals for both IPv4 and IPv6. Use [`mixed-sessions`](docs/ethernet-gauntlet.md#tcp-connection-turnover)
+to include TCP handshakes, FIN exchanges and repeated tuple reuse.
 Add `--duplex` with explicit sender CPUs to
 measure simultaneous traffic on both hosts. Report each direction and the
 shared-interval aggregate separately.

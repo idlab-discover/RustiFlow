@@ -14,6 +14,24 @@ import time
 
 from gauntlet import NET, PG, SIZES, configure_pktgen, target_pps, wire_bytes, worker_totals
 
+STREAM_PROFILES = ("mixed-streams", "mixed-sessions")
+SESSION_PACKETS = 1024
+
+
+def session_totals(counts):
+    """Derive control-frame counts from TX counts, including unfinished sessions."""
+    flows = len(counts) // 2
+    controls = [0, 0]
+    sessions = handshakes = 0
+    for i in range(1, flows, 2):
+        complete, tail = divmod(counts[i] + counts[flows + i], SESSION_PACKETS)
+        sessions += complete
+        handshakes += complete + (tail >= 3)
+        controls[bool(i & 2)] += 7 * complete + min(3, tail) + max(0, tail - (SESSION_PACKETS - 4))
+    return dict(tcp_sessions=sessions, tcp_handshakes=handshakes,
+                control_ipv4=controls[0], control_ipv6=controls[1])
+
+
 
 def counters(raw):
     return {name: int(value) for name, value in
@@ -51,13 +69,19 @@ def wire_intervals(samples):
     return intervals
 
 
-def check_histogram(size, rx):
+def check_histogram(size, rx, control4=0, control6=0):
     """Match mlx5 physical size buckets, coalescing bins shared by two IMIX sizes."""
     bins = {64: "64", 127: "65_to_127", 255: "128_to_255", 511: "256_to_511",
             1023: "512_to_1023", 1518: "1024_to_1518", 2047: "1519_to_2047",
             4095: "2048_to_4095", 8191: "4096_to_8191", 10239: "8192_to_10239"}
     expected = {}
-    for frame, share in SIZES[size]:
+    data_share = 1 - control4 - control6
+    shares = [(frame, share * data_share) for frame, share in SIZES[size]]
+    if control4:
+        shares.append((64, 100 * control4))
+    if control6:
+        shares.append((78, 100 * control6))
+    for frame, share in shares:
         bucket = next(label for upper, label in bins.items() if frame <= upper)
         key = f"rx_{bucket}_bytes_phy"
         expected[key] = expected.get(key, 0) + share
@@ -75,7 +99,10 @@ def assess(case, tx, rx):
     gbps = (rx["rx_bytes_phy"] + 20 * received) * 8e-9 / elapsed
     mpps = received / elapsed / 1e6
     issues = []
-    if not check_histogram(case["size"], rx):
+    control4 = tx.get("control_ipv4", 0) / sent if sent else 0
+    control6 = tx.get("control_ipv6", 0) / sent if sent else 0
+    mean = (wire_bytes(case["size"]) * (1 - control4 - control6) + 84 * control4 + 98 * control6)
+    if not check_histogram(case["size"], rx, control4, control6):
         issues.append("frame histogram")
     source = "verbs" if case.get("verbs_flows") else "pktgen"
     if tx["errors"]:
@@ -86,9 +113,9 @@ def assess(case, tx, rx):
         issues.append("TX to RX gap")
     if abs(gbps / case["rate"] - 1) > .01:
         issues.append("wire rate")
-    if abs(mpps * 1e6 / target_pps(case["rate"], case["size"]) - 1) > .01:
+    if abs(mpps * 1e6 / round(case["rate"] * 1e9 / (8 * mean)) - 1) > .01:
         issues.append("packet rate")
-    if received and abs((rx["rx_bytes_phy"] / received + 20) / wire_bytes(case["size"]) - 1) > .01:
+    if received and abs((rx["rx_bytes_phy"] / received + 20) / mean - 1) > .01:
         issues.append("mean frame size")
     summary = dict(gbps=gbps, mpps=mpps, issues=issues, host_gap=received - rx["rx_packets"],
                    buffer_misses=rx["rx_out_of_buffer"], qualified=not issues)
@@ -121,7 +148,7 @@ def send_verbs(case):
     sizes = SIZES[case["size"]]
     profile = case.get("verbs_profile", "udp")
     frame = (",".join(f"{size}x{percent}" for size, percent in sizes)
-             if profile == "mixed-streams" else str(sizes[0][0]))
+             if profile in STREAM_PROFILES else str(sizes[0][0]))
     cmd = [str(exe), device.name, case["tx_mac"], case["rx_mac"], frame,
            str(case["verbs_flows"]), str(target_pps(case["rate"], case["size"])),
            str(case["seconds"])]
@@ -157,9 +184,13 @@ def send_verbs(case):
     if len(counts) != directions * case["verbs_flows"] or sum(counts) != result["sent"]:
         raise ValueError("inconsistent verbs packet totals")
     result["counts_sha256"] = tuple_digest(counts)
-    if profile == "mixed-streams":
+    if profile in STREAM_PROFILES:
         payloads = result.pop("payload_bytes")
-        if len(payloads) != len(counts) or any(b < n for b, n in zip(payloads, counts)):
+        if profile == "mixed-sessions":
+            result.update(session_totals(counts))
+        minimum = result["sent"] - result.get("control_ipv4", 0) - result.get("control_ipv6", 0)
+        if (len(payloads) != len(counts) or sum(payloads) < minimum or
+                (profile == "mixed-streams" and any(b < n for b, n in zip(payloads, counts)))):
             raise ValueError("inconsistent stream payload totals")
         result["payload_bytes"] = sum(payloads)
         result["payload_sha256"] = tuple_digest(payloads)

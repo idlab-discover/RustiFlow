@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from benchmark import csv_summary, parse_args, summarize
-from calibrate import tuple_digest
+from calibrate import SESSION_PACKETS, assess, session_totals, tuple_digest
 from verify_ingress import checksum
 
 
@@ -35,8 +35,8 @@ int main(void) {
     for (unsigned i = 0; i < sizeof(sizes) / sizeof(*sizes); i++)
         for (unsigned j = 0; j < sizeof(ids) / sizeof(*ids); j++)
             for (unsigned r = 0; r < 2; r++) {
-                unsigned n = build_frame(frame, eth, sizes[i], MIXED_STREAMS, ids[j], r,
-                                         0x100000001ull, 999);
+                struct segment seg = {sizes[i], r, 2, 1000, TH_ACK};
+                unsigned n = build_frame(frame, eth, MIXED_STREAMS, ids[j], seg);
                 if (n != sizes[i] - 14 - (ids[j] & 2 ? 40 : 20) - (ids[j] & 1 ? 20 : 8))
                     return 1;
                 fwrite(frame, 1, sizes[i], stdout);
@@ -81,6 +81,88 @@ int main(void) {
                         self.assertEqual(int.from_bytes(body[4:6], "big"), len(body))
                     self.assertFalse(any(body[20 if tcp else 8:]))
         self.assertEqual(frames.read(), b"")
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "Linux C headers required")
+    def test_tcp_sessions_preserve_sequence_space_and_control_lengths(self):
+        source = """
+#include "stream_packet.h"
+#include <stdio.h>
+int main(void) {
+    uint8_t frame[360] = {0};
+    struct ether_header eth = {0};
+    for (unsigned id = 1; id <= 3; id += 2) {
+        uint64_t bytes[] = {UINT32_MAX - 100, UINT32_MAX - 90};
+        for (unsigned i = 0; i < SESSION_PACKETS * 2 + 3; i++) {
+            struct segment seg = session_segment(id, i, 360, i & 1, bytes[0], bytes[1]);
+            bytes[seg.reverse] += build_frame(frame, eth, MIXED_SESSIONS, id, seg);
+            fwrite(frame, 1, seg.size < ETH_ZLEN ? ETH_ZLEN : seg.size, stdout);
+        }
+    }
+}
+"""
+        exe = self.directory / "sessions"
+        subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-I", Path(__file__).parent,
+                        "-x", "c", "-", "-o", exe], input=source, text=True, check=True)
+        frames = BytesIO(subprocess.check_output([exe]))
+        for version in (4, 6):
+            seq = [2**32 - 100, 2**32 - 90]
+            for i in range(2 * SESSION_PACKETS + 3):
+                step = i % SESSION_PACKETS
+                control = {0: (0, 2), 1: (1, 18), 2: (0, 16), SESSION_PACKETS - 4: (0, 17),
+                           SESSION_PACKETS - 3: (1, 16), SESSION_PACKETS - 2: (1, 17),
+                           SESSION_PACKETS - 1: (0, 16)}
+                direction, flags = control.get(step, (i % 2, 16))
+                size = (60 if version == 4 else 74) if step in control else 360
+                ip = frames.read(size)[14:]
+                if version == 4:
+                    length = int.from_bytes(ip[2:4], "big")
+                    self.assertFalse(any(ip[length:]))
+                    body = ip[20:length]
+                    pseudo = ip[12:20] + struct.pack("!BBH", 0, 6, len(body))
+                else:
+                    body = ip[40:]
+                    pseudo = ip[8:40] + struct.pack("!I3xB", len(body), 6)
+                self.assertEqual(checksum(pseudo + body), 0)
+                self.assertEqual(len(body) == 20, step in control)
+                self.assertEqual(int.from_bytes(body[:2], "big") != 9, bool(direction))
+                self.assertEqual(struct.unpack_from("!IIxB", body, 4),
+                                 (seq[direction], seq[1 - direction] if step else 0, flags))
+                seq[direction] = (seq[direction] + len(body) - 20 + bool(flags & 3)) % 2**32
+        self.assertEqual(frames.read(), b"")
+
+    def test_partial_sessions_and_control_frames_count_towards_wire_rate(self):
+        self.assertEqual(session_totals([1, 1024, 1, 1020, 0, 2, 3, 3]),
+                         dict(tcp_sessions=1, tcp_handshakes=2, control_ipv4=9, control_ipv6=6))
+        sizes = [(64, 2500), (78, 10000), (512, 87500)]
+        physical = sum(size * n for size, n in sizes)
+        rx = dict(rx_packets_phy=100000, rx_bytes_phy=physical, rx_out_of_buffer=0,
+                  rx_packets=100000, rx_64_bytes_phy=2500, rx_65_to_127_bytes_phy=10000,
+                  rx_512_to_1023_bytes_phy=87500)
+        tx = dict(seconds=(physical + 20 * 100000) * 8 / 200e9, sent=100000,
+                  counters={"tx_packets_phy": 100000}, errors=0, control_ipv4=2500, control_ipv6=10000)
+        case = dict(size="512", rate=200, verbs_flows=4, verbs_profile="mixed-sessions")
+        self.assertTrue(assess(case, tx, rx)["qualified"])
+        rx["rx_64_bytes_phy"] = 0
+        self.assertEqual(assess(case, tx, rx)["issues"], ["frame histogram"])
+
+    def test_verify_session_close_and_unfinished_handshake(self):
+        path = self.directory / "sessions.csv"
+        header = ("source_ip,source_port,destination_ip,destination_port,protocol,packet_count,"
+                  "fwd_packet_count,bwd_packet_count,total_ack_flag_count,flow_retransmission_count,"
+                  "fwd_payload_len_total,bwd_payload_len_total,payload_len_total,header_len_total,"
+                  "packet_len_total,flow_expire_cause,tcp_handshake_completed,tcp_close_style,"
+                  "total_syn_flag_count,total_fin_flag_count\n")
+        rows = ("198.18.0.1,9,198.19.0.1,10001,6,1024,512,512,1023,0,508,509,1017,20480,"
+                "41977,TCP Normal Termination,1,four_way_fin,2,2\n"
+                "198.18.0.1,9,198.19.0.1,10001,6,2,1,1,1,0,0,0,0,40,80,Exporter Shutdown,0,none,2,0\n")
+        path.write_text(header + rows)
+        result = csv_summary(path, 2, "mixed-sessions")
+        self.assertEqual((result["tcp_sessions"], result["tcp_handshakes"], result["invalid_rows"]),
+                         (1, 1, 0))
+        for value, bad in [("1023", "1024"), ("TCP Normal Termination", "TCP Reset"),
+                           ("four_way_fin", "none"), (",2,2\n", ",2,1\n"), (",0,none,", ",1,none,")]:
+            path.write_text(header + rows.replace(value, bad))
+            self.assertEqual(csv_summary(path, 2, "mixed-sessions")["invalid_rows"], 1)
 
     def test_streams_accept_imix_and_require_a_data_byte(self):
         args = ["--sender", "s", "--receiver", "r", "--tx", "a", "--rx", "b", "--out", "out",

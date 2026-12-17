@@ -18,6 +18,7 @@ struct worker {
     struct ibv_cq *cq;
     struct ibv_qp *qp;
     uint64_t *counts;
+    uint64_t *eligible;
     uint64_t sent, finish;
     unsigned cpu, rng;
     pthread_t thread;
@@ -30,7 +31,7 @@ static enum packet_profile profile;
 static struct ether_header eth;
 static uint64_t *payloads;
 static unsigned mix[100];
-static uint64_t pps, start;
+static uint64_t pps, bytes_per_second, start;
 static pthread_barrier_t ready;
 
 static void die(const char *what) {
@@ -74,6 +75,11 @@ static void parse_mix(char *text) {
         fprintf(stderr, "frame percentages must sum to 100\n");
         exit(1);
     }
+    // When control packets replace data, pace the actual Ethernet bytes.
+    uint64_t total = 0;
+    for (unsigned i = 0; i < used; i++)
+        total += mix[i] + 24; // FCS, preamble and interframe gap
+    bytes_per_second = pps * total / used;
 }
 
 static inline uint32_t random_value(uint32_t *state) {
@@ -87,6 +93,10 @@ static inline uint32_t random_value(uint32_t *state) {
 static void setup(struct worker *w, struct ibv_pd *pd) {
     w->counts = calloc(templates, sizeof(uint64_t));
     if (!w->counts) die("counts");
+    if (profile == MIXED_SESSIONS) {
+        w->eligible = calloc(flows / nworkers + 1, sizeof(uint64_t));
+        if (!w->eligible) die("session spacing");
+    }
     w->cq = ibv_create_cq(pd->context, DEPTH, NULL, NULL, 0);
     if (!w->cq) die("cq");
     struct ibv_qp_init_attr qa = {.send_cq = w->cq,
@@ -146,8 +156,12 @@ static void *send_loop(void *arg) {
     unsigned worker = w - workers;
     unsigned first = flows * worker / nworkers;
     unsigned owned = flows * (worker + 1) / nworkers - first;
+    unsigned spacing = owned < 128 ? owned / 2 : 64;
+    uint64_t wire = 0;
     for (;;) {
-        uint64_t target = start + ((__uint128_t)w->sent * nworkers * 1000000000) / pps;
+        uint64_t units = profile == MIXED_SESSIONS ? wire : w->sent;
+        uint64_t rate = profile == MIXED_SESSIONS ? bytes_per_second : pps;
+        uint64_t target = start + ((__uint128_t)units * nworkers * 1000000000) / rate;
         while (outstanding >= DEPTH)
             reap(w, &outstanding, deadline);
         uint64_t t;
@@ -156,21 +170,36 @@ static void *send_loop(void *arg) {
         if (t >= end) break;
         for (unsigned i = 0; i < BATCH; i++) {
             uint64_t choice = random_value(&x);
-            if (profile == MIXED_STREAMS) {
+            if (payloads) {
                 unsigned pick = (choice * (2 * owned)) >> 32;
+                if (w->eligible) {
+                    // A control exchange needs time between opposite directions.
+                    // Exclude the last few tuples, keeping at least half the
+                    // worker's partition eligible even on very small runs.
+                    uint64_t position = w->sent + i;
+                    while (w->eligible[pick / 2] > position)
+                        pick = ((uint64_t)random_value(&x) * (2 * owned)) >> 32;
+                    w->eligible[pick / 2] = position + spacing + 1;
+                }
                 unsigned id = first + pick / 2, reverse = pick & 1;
-                unsigned index = id + reverse * flows;
-                unsigned peer = id + (1 - reverse) * flows;
                 unsigned bytes = mix[((uint64_t)random_value(&x) * 100) >> 32];
+                struct segment seg;
+                if (profile == MIXED_SESSIONS && (id & 1)) {
+                    uint64_t ordinal = w->counts[id] + w->counts[id + flows];
+                    seg = session_segment(id, ordinal, bytes, reverse, payloads[id], payloads[id + flows]);
+                } else {
+                    seg = (struct segment){bytes, reverse, 1 + payloads[id + reverse * flows],
+                                           1 + payloads[id + (1 - reverse) * flows], TH_ACK};
+                }
                 // At most DEPTH sends can be outstanding, retired in BATCH
                 // order. A slot is never rewritten before its completion.
                 unsigned slot = worker * DEPTH + (w->sent + i) % DEPTH;
                 uint8_t *frame = (uint8_t *)mr->addr + (size_t)stride * slot;
-                unsigned data = build_frame(frame, eth, bytes, profile, id, reverse,
-                                            payloads[index], payloads[peer]);
-                payloads[index] += data;
+                unsigned index = id + seg.reverse * flows;
+                payloads[index] += build_frame(frame, eth, profile, id, seg);
                 w->counts[index]++;
-                scatter[i].length = bytes;
+                scatter[i].length = seg.size < ETH_ZLEN ? ETH_ZLEN : seg.size;
+                wire += scatter[i].length + 24;
                 scatter[i].addr = (uintptr_t)frame;
             } else {
                 unsigned id = (choice * templates) >> 32;
@@ -199,7 +228,7 @@ static void mac(const char *text, uint8_t *dest) {
 
 int main(int argc, char **argv) {
     if (argc < 9 || argc > 9 + MAX_WORKERS) {
-        fprintf(stderr, "verbs_tx DEVICE SRC_MAC DST_MAC FRAME_BYTES FLOWS PPS SECONDS [tcp-pairs|mixed-pairs|mixed-streams] CPU...\n");
+        fprintf(stderr, "verbs_tx DEVICE SRC_MAC DST_MAC FRAME_BYTES FLOWS PPS SECONDS [tcp-pairs|mixed-pairs|mixed-streams|mixed-sessions] CPU...\n");
         return 2;
     }
     mac(argv[2], eth.ether_shost);
@@ -210,14 +239,16 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[8], "tcp-pairs")) profile = TCP_PAIRS;
     if (!strcmp(argv[8], "mixed-pairs")) profile = MIXED_PAIRS;
     if (!strcmp(argv[8], "mixed-streams")) profile = MIXED_STREAMS;
-    if (profile == MIXED_STREAMS)
+    if (!strcmp(argv[8], "mixed-sessions")) profile = MIXED_SESSIONS;
+    int dynamic = profile == MIXED_STREAMS || profile == MIXED_SESSIONS;
+    if (dynamic)
         parse_mix(argv[4]);
     else
         size = number(argv[4], 64, 9018) - 4;
     stride = (size + 63) & ~63u;
     unsigned first_cpu = profile == UDP ? 8 : 9;
     nworkers = argc - first_cpu;
-    if (!nworkers || nworkers > MAX_WORKERS || (profile == MIXED_STREAMS && nworkers > flows))
+    if (!nworkers || nworkers > MAX_WORKERS || (dynamic && nworkers > flows))
         return 2;
     templates = flows * (profile == UDP ? 1 : 2);
     struct ibv_device **devices = ibv_get_device_list(NULL);
@@ -233,16 +264,17 @@ int main(int argc, char **argv) {
     ibv_free_device_list(devices);
     struct ibv_pd *pd = ibv_alloc_pd(ctx);
     if (!pd) die("pd");
-    size_t slots = profile == MIXED_STREAMS ? nworkers * DEPTH : templates;
+    size_t slots = dynamic ? nworkers * DEPTH : templates;
     size_t bytes = slots * stride;
     uint8_t *buffer = calloc(1, bytes);
     if (!buffer) die("packets");
-    if (profile == MIXED_STREAMS) {
+    if (dynamic) {
         payloads = calloc(templates, sizeof(uint64_t));
         if (!payloads) die("payload counters");
     } else {
         for (unsigned i = 0; i < templates; i++)
-            build_frame(buffer + i * (size_t)stride, eth, size, profile, i % flows, i >= flows, 0, 0);
+            build_frame(buffer + i * (size_t)stride, eth, profile, i % flows,
+                        (struct segment){size, i >= flows, 1, 1, TH_ACK});
     }
     mr = ibv_reg_mr(pd, buffer, bytes, 0);
     if (!mr) die("register packets");
@@ -298,8 +330,10 @@ int main(int argc, char **argv) {
         free(payloads);
     }
     puts("]}");
-    for (unsigned i = 0; i < nworkers; i++)
+    for (unsigned i = 0; i < nworkers; i++) {
+        free(workers[i].eligible);
         free(workers[i].counts);
+    }
     pthread_barrier_destroy(&ready);
     ibv_dereg_mr(mr);
     free(buffer);
