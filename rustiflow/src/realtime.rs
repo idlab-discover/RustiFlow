@@ -333,9 +333,7 @@ impl SourceBatcher {
         let Some(packet_features) = decode() else {
             return false;
         };
-        let shard_index = self
-            .shard_selector
-            .shard_index(packet_features.flow_key_value());
+        let shard_index = self.shard_selector.shard_index(&packet_features);
         if let (Some(stats), Some(event_start)) = (&self.stats, event_start) {
             stats.add_decode_and_shard_ns(elapsed_ns(event_start));
         }

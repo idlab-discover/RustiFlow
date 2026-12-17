@@ -59,10 +59,16 @@ mod tests {
             for src in addresses {
                 for dst in addresses {
                     for (a, b) in [(0, 0), (0, u16::MAX), (443, 55_000)] {
-                        let key = build_packet(src, a, dst, b).flow_key_value();
-                        let shard = selector.shard_index(key);
+                        let packet = build_packet(src, a, dst, b);
+                        let reversed = build_packet(dst, b, src, a);
+                        let shard = selector.shard_index(&packet);
                         assert!(shard < count);
-                        assert_eq!(shard, selector.shard_index(key.reverse()), "{key}");
+                        assert_eq!(
+                            shard,
+                            selector.shard_index(&reversed),
+                            "{}",
+                            packet.flow_key_value()
+                        );
                     }
                 }
             }

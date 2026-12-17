@@ -1,3 +1,4 @@
+use crate::packet_features::PacketFeatures;
 use std::{fmt, hash::BuildHasher, net::IpAddr, num::NonZeroUsize};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -104,29 +105,29 @@ impl ShardSelector {
 
     /// Canonicalize only the hash input. The table still checks full flow keys.
     #[inline]
-    pub fn shard_index(&self, key: FlowKey) -> usize {
+    pub fn shard_index(&self, packet: &PacketFeatures) -> usize {
         if self.shard_count.get() == 1 {
             return 0;
         }
-        let hash = match (key.source.ip, key.destination.ip) {
+        let hash = match (packet.source_ip, packet.destination_ip) {
             (IpAddr::V4(src), IpAddr::V4(dst)) => {
                 // Each endpoint fits in 48 bits. Sort with a single integer
                 // comparison and use the spare high bits for the protocol.
-                let a = (u64::from(src.to_bits()) << 16) | u64::from(key.source.port);
-                let b = (u64::from(dst.to_bits()) << 16) | u64::from(key.destination.port);
-                let first = a.min(b) | (u64::from(key.protocol) << 48);
+                let a = (u64::from(src.to_bits()) << 16) | u64::from(packet.source_port);
+                let b = (u64::from(dst.to_bits()) << 16) | u64::from(packet.destination_port);
+                let first = a.min(b) | (u64::from(packet.protocol) << 48);
                 self.hash_builder.hash_one((first, a.max(b)))
             }
             (IpAddr::V6(src), IpAddr::V6(dst)) => {
-                let a = (src.to_bits(), key.source.port);
-                let b = (dst.to_bits(), key.destination.port);
+                let a = (src.to_bits(), packet.source_port);
+                let b = (dst.to_bits(), packet.destination_port);
                 let (first, second) = if a <= b { (a, b) } else { (b, a) };
                 self.hash_builder
-                    .hash_one((first.0, second.0, first.1, second.1, key.protocol))
+                    .hash_one((first.0, second.0, first.1, second.1, packet.protocol))
             }
-            (IpAddr::V4(_), IpAddr::V6(_)) | (IpAddr::V6(_), IpAddr::V4(_)) => {
-                self.hash_builder.hash_one(key.canonical())
-            }
+            (IpAddr::V4(_), IpAddr::V6(_)) | (IpAddr::V6(_), IpAddr::V4(_)) => self
+                .hash_builder
+                .hash_one(packet.flow_key_value().canonical()),
         };
         // Scale a uniform 64-bit hash into the shard range without division.
         ((u128::from(hash) * self.shard_count.get() as u128) >> 64) as usize
