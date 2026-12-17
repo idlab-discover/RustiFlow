@@ -112,6 +112,15 @@ The workstation saves a manifest, TX reports, RX deltas and summary JSON in each
   fails validation. Compare physical and netdev packet deltas, keep the
   failed attempt and repeat in a fresh directory. The runner never assumes
   a decrease is a wrap or adds an inferred number of missing packets.
+- By default each capture-off window lasts as long as its capture. At very
+  high packet rates the kernel can miss billions of packets while RustiFlow
+  is detached. Use `--calibration-seconds 20 --seconds 300 --wire-samples`
+  to qualify the sender for 20 seconds before each five-minute capture.
+  The runner records the actual requested duration in each window's
+  `case.json` and rechecks the load over the entire live interval. Report
+  both durations. A short calibration alone establishes performance only
+  for that window. Both options accept 1–300 seconds. A calibration-only
+  run uses `--seconds`.
 - Add `--latency` to sample feature-update age every 1,021 packets per shard. The log2 histogram uses microseconds (bin 0 includes zero). `before_detach` includes the quiet interval between generator stop and capture shutdown. Check the histogram and maximum as well as `during_shutdown` to detect backlog.
 - With `--verbs-queues N`, add `--age-bound` to cover every parsed packet.
   It enables `--latency` and reports `age_bounds` in `summary.json`.

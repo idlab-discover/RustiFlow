@@ -469,7 +469,9 @@ to select and verify a multi-packet receive layout on a supported device.
 Try `--seconds 30 --active-timeout 4` to exercise live CSV turnover and
 measure how many packets are exported in expired flows. Add `--wire-samples`
 to save physical RX counters and approximately one-second rates during
-both calibration and capture.
+both calibration and capture. The two windows have the same duration by
+default. For a long capture on a host with a 32-bit miss counter, try
+`--calibration-seconds 20 --seconds 300` and report both durations.
 Use `--require-complete` to fail a benchmark if any capture loses packets
 or fails its flow checks, even when the counters explain the loss.
 Use [`--export parquet`](docs/ethernet-gauntlet.md#parquet-readback)

@@ -184,6 +184,40 @@ class BenchmarkTest(unittest.TestCase):
 
     @patch("benchmark.prepare")
     @patch("benchmark.trial")
+    def test_shorter_calibration_still_gates_each_full_length_capture(self, trial, prepare_case):
+        self.args.repeat = 3
+        self.args.seconds = 300
+        self.args.calibration_seconds = 20
+        settings = dict(seconds=300, rate=200, duplex=True, wire_samples=True)
+        prepare_case.return_value = settings.copy()
+        ready = dict(qualified=True)
+        captured = dict(ready, reconciled=True, complete=True)
+        trial.side_effect = [ready, captured, dict(qualified=False), ready, captured]
+        self.assertEqual(campaign(self.args), 2)
+        self.assertEqual(prepare_case.return_value, settings)
+        off = dict(settings, seconds=20, capture_seconds=300)
+        self.assertEqual(trial.call_args_list, [
+            call(off, self.args.out / "1-baseline", live=False),
+            call(settings, self.args.out / "1-capture", live=True),
+            call(off, self.args.out / "2-baseline", live=False),
+            call(off, self.args.out / "3-baseline", live=False),
+            call(settings, self.args.out / "3-capture", live=True),
+        ])
+
+    @patch("sys.stderr")
+    def test_calibration_duration_requires_two_windows_and_valid_bounds(self, _stderr):
+        args = ["--sender", "s", "--receiver", "r", "--tx", "tx", "--rx", "rx",
+                "--workdir", "lab", "--out", "test", "--rate", "1"]
+        self.assertIsNone(parse_args(args).calibration_seconds)
+        for seconds in (1, 300):
+            self.assertEqual(parse_args([*args, "--calibration-seconds", str(seconds)]).calibration_seconds,
+                             seconds)
+        for options in (["0"], ["301"], ["10", "--calibrate-only"]):
+            with self.subTest(options=options), self.assertRaises(SystemExit):
+                parse_args([*args, "--calibration-seconds", *options])
+
+    @patch("benchmark.prepare")
+    @patch("benchmark.trial")
     def test_mismatched_submission_and_export_counts_fail(self, trial, _prepare):
         self.args.repeat = 1
         trial.side_effect = [dict(qualified=True), dict(qualified=True, reconciled=False)]

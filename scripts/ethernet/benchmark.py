@@ -596,7 +596,11 @@ def campaign(args):
     incomplete = False
     for index in range(1, args.repeat + 1):
         case = prepare(args)
-        baseline = trial(case, args.out / f"{index}-baseline", live=False)
+        calibration = case
+        if args.calibration_seconds is not None:
+            # Keep the requested live duration even when calibration fails.
+            calibration = dict(case, seconds=args.calibration_seconds, capture_seconds=args.seconds)
+        baseline = trial(calibration, args.out / f"{index}-baseline", live=False)
         if not baseline["qualified"]:
             status = max(status, 2)
             continue
@@ -622,6 +626,8 @@ def parse_args(argv):
     parser.add_argument("--burst", type=int, choices=[1, 2, 4, 8, 16], default=1)
     parser.add_argument("--rate", type=float, required=True, help="offered Gb/s")
     parser.add_argument("--seconds", type=int, default=5)
+    parser.add_argument("--calibration-seconds", type=int,
+                        help="duration of each capture-off window (default: same as --seconds)")
     parser.add_argument("--active-timeout", type=int,
                         help="force periodic flow turnover during capture (whole seconds)")
     parser.add_argument("--prime", help="sender link-local IPv6 to ping from RX before sampling")
@@ -673,6 +679,11 @@ def parse_args(argv):
         parser.error(str(error))
     if not 1 <= args.seconds <= 300 or not 1 <= args.rate <= 800:
         parser.error("use 1–300 seconds and 1–800 Gb/s")
+    if args.calibration_seconds is not None:
+        if not 1 <= args.calibration_seconds <= 300:
+            parser.error("--calibration-seconds must be in 1–300")
+        if args.calibrate_only:
+            parser.error("use --seconds for the duration of a --calibrate-only run")
     if args.active_timeout is not None and args.active_timeout < 1:
         parser.error("--active-timeout must be positive")
     if args.duplex and (not args.verbs_flows or args.cpus is None):
