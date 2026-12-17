@@ -22,6 +22,23 @@ The later [mlx5 raw Ethernet experiment](verbs.md) uses the opt-in
 `verbs-ingress` feature and `RUSTIFLOW_EXPERIMENT_INGRESS=verbs`.
 It diverts traffic on a dedicated test interface.
 
+## Compact flow state
+
+Build with `--features compact-flow` to change the in-memory representation
+of `-f rustiflow` across pcap, replay and realtime capture. This option is
+independent of the receive backend. Compare against the same build without
+that feature. All output fields and their order stay the same.
+
+An uninterrupted forward UDP stream has identical forward and aggregate
+interarrival and payload statistics, a single open bulk, one subflow and
+one active period. Update one set of these statistics in arrival order,
+including variable packet sizes. A reply, timestamp regression, period
+boundary, zero packet length or exact integer accumulation limit restores
+ordinary state before applying the next packet. Snapshots expand independently
+and `BasicFlow` continues to control expiry. Other protocols start with full
+state. The smaller inline entry trades extra allocation on expanded flows
+for better locality on streams. Test the actual protocol and direction mix.
+
 ## Results
 
 1. **AVX2 flow keys.** Basic replay gains depended on long bursts. Full-feature

@@ -4,7 +4,7 @@ use crate::{flows::util::FlowExpireCause, packet_features::PacketFeatures};
 use super::util::{safe_per_second_rate, FeatureStats, FlowFeature};
 
 const MIN_BULK_PACKETS: i64 = 4;
-const BULK_IDLE_US: i64 = 1_000_000;
+pub(in crate::flows) const BULK_IDLE_US: i64 = 1_000_000;
 
 #[derive(Clone)]
 struct BulkState {
@@ -69,6 +69,24 @@ impl BulkStats {
     /// Get the rate of bulk packet bytes in the forward direction per second.
     /// Zero total duration returns zero as an undefined-rate fallback. A positive
     /// bulk count with zero duration distinguishes this case from no bulk.
+    /// Restore a single open forward bulk before its first boundary.
+    #[cfg(feature = "compact-flow")]
+    pub(in crate::flows) fn start_forward(
+        &mut self,
+        start_time: i64,
+        last_time: i64,
+        packet_count: i64,
+        size: u64,
+    ) {
+        self.current = Some(BulkState {
+            forward: true,
+            start_time,
+            last_time,
+            packet_count,
+            size,
+        });
+    }
+
     pub fn fwd_bulk_rate(&self) -> f64 {
         safe_per_second_rate(
             self.fwd_bulk_payload_size.get_total(),

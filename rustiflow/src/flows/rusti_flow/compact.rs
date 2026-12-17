@@ -1,0 +1,301 @@
+//! An uninterrupted forward UDP stream has one timing range, one open
+//! bulk and one subflow. Its forward and total IAT and payload samples
+//! are identical. Keep one live copy and expand at the first divergence.
+use super::{
+    ip_protocol, ActiveIdleStats, BasicFlow, Flow, FlowExpireCause, FlowFeature, HeaderLengthStats,
+    IpAddr, PacketFeatures, Record, RustiFlow,
+};
+use crate::flows::features::{
+    active_idle_stats::ACTIVE_IDLE_TIMEOUT_US, bulk_stats::BULK_IDLE_US,
+    subflow_stats::SUBFLOW_TIMEOUT, util::FeatureStats,
+};
+
+// Keep the measurements and the beginning of BasicFlow (timestamps and
+// lifecycle state) adjacent to the flow table key. Identifiers come last.
+#[derive(Clone)]
+#[repr(C)]
+pub(crate) struct ForwardStream {
+    intervals: FeatureStats,
+    packets: FeatureStats<u16>,
+    payload: FeatureStats<u16>,
+    headers: HeaderLengthStats,
+    nonempty: i64,
+    basic: BasicFlow,
+}
+
+impl ForwardStream {
+    fn observe(&mut self, packet: &PacketFeatures) -> bool {
+        let previous = self.basic.last_timestamp_us;
+        let gap = packet.timestamp_us.saturating_sub(previous);
+        let limit = ACTIVE_IDLE_TIMEOUT_US
+            .min(SUBFLOW_TIMEOUT)
+            .min(BULK_IDLE_US);
+        let count = self.packets.get_count();
+        // Keep the packet byte total exactly representable in f64 so it
+        // also gives the u64 bulk size for all possible u16 samples.
+        if packet.protocol != ip_protocol::UDP
+            || packet.length == 0
+            || !(0..=limit).contains(&gap)
+            || (count == 0 && gap != 0)
+            || count >= 1 << 37
+        {
+            return false;
+        }
+        self.basic.update_flow(packet, true);
+        if count != 0 {
+            self.intervals.add_value(gap as f64 / 1_000.0);
+        }
+        self.packets.add_value(packet.length);
+        self.payload.add_value(packet.data_length);
+        self.headers.update(packet, true, previous);
+        self.nonempty += i64::from(packet.data_length != 0);
+        true
+    }
+
+    fn expand(&self) -> RustiFlow {
+        let mut flow = RustiFlow::from_basic(self.basic.clone());
+        let count = self.packets.get_count();
+        if count == 0 {
+            return flow;
+        }
+        let first = self.basic.first_timestamp_us;
+        let last = self.basic.last_timestamp_us;
+        flow.iat_stats.timing.observe(first, true);
+        flow.iat_stats.timing.observe(last, true);
+        flow.iat_stats.iat = self.intervals.clone();
+        flow.iat_stats.fwd_iat = self.intervals.clone();
+        flow.packet_len_stats.fwd_packet_len = self.packets.clone();
+        flow.payload_len_stats.payload_len = self.payload.clone();
+        flow.payload_len_stats.fwd_payload_len = self.payload.clone();
+        flow.payload_len_stats.fwd_non_zero_payload_packets = self.nonempty;
+        flow.header_len_stats = self.headers.clone();
+        flow.bulk_stats
+            .start_forward(first, last, count, self.packets.get_total() as u64);
+        flow.active_idle_stats = ActiveIdleStats::uninterrupted(first, last);
+        flow.subflow_stats.subflow_count = 1;
+        flow
+    }
+}
+
+// Storing the common case inline avoids an allocation and an extra
+// pointer chase on every packet. A full record is several times larger.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone)]
+pub(crate) enum CompactFlow {
+    Stream(ForwardStream),
+    Full(Box<RustiFlow>),
+}
+
+impl CompactFlow {
+    fn basic(&self) -> &BasicFlow {
+        match self {
+            Self::Stream(stream) => &stream.basic,
+            Self::Full(flow) => &flow.basic_flow,
+        }
+    }
+
+    fn expand(&mut self) -> &mut RustiFlow {
+        if let Self::Stream(stream) = self {
+            *self = Self::Full(Box::new(stream.expand()));
+        }
+        let Self::Full(flow) = self else {
+            unreachable!()
+        };
+        flow
+    }
+}
+
+impl Flow for CompactFlow {
+    fn new(
+        flow_id: impl Into<Option<String>>,
+        src: IpAddr,
+        sport: u16,
+        dst: IpAddr,
+        dport: u16,
+        protocol: u8,
+        timestamp_us: i64,
+    ) -> Self {
+        let basic = BasicFlow::new(flow_id, src, sport, dst, dport, protocol, timestamp_us);
+        if protocol == ip_protocol::UDP {
+            Self::Stream(ForwardStream {
+                intervals: FeatureStats::new(),
+                packets: FeatureStats::for_u16(),
+                payload: FeatureStats::for_u16(),
+                headers: HeaderLengthStats::new(),
+                nonempty: 0,
+                basic,
+            })
+        } else {
+            Self::Full(Box::new(RustiFlow::from_basic(basic)))
+        }
+    }
+
+    fn update_flow(&mut self, packet: &PacketFeatures, fwd: bool) -> bool {
+        if let Self::Stream(stream) = self {
+            if fwd && stream.observe(packet) {
+                return false;
+            }
+        }
+        self.expand().update_flow(packet, fwd)
+    }
+
+    fn close_flow(&mut self, timestamp_us: i64, cause: FlowExpireCause) {
+        self.expand().close_flow(timestamp_us, cause);
+    }
+
+    fn write_fields(&self, output: &mut impl Record) {
+        match self {
+            Self::Stream(stream) => stream.expand().write_fields(output),
+            Self::Full(flow) => flow.write_fields(output),
+        }
+    }
+
+    fn write_clean_fields(&self, output: &mut impl Record) {
+        match self {
+            Self::Stream(stream) => stream.expand().write_clean_fields(output),
+            Self::Full(flow) => flow.write_clean_fields(output),
+        }
+    }
+
+    fn get_features() -> String {
+        RustiFlow::get_features()
+    }
+    fn get_features_without_contamination() -> String {
+        RustiFlow::get_features_without_contamination()
+    }
+    fn get_first_timestamp_us(&self) -> i64 {
+        self.basic().first_timestamp_us
+    }
+    fn is_expired(&self, ts: i64, active: u64, idle: u64) -> (bool, FlowExpireCause) {
+        self.basic().is_expired(ts, active, idle)
+    }
+
+    #[cfg(feature = "experiment-deadline-index")]
+    fn expiration_deadline_us(&self, active: u64, idle: u64) -> Option<i64> {
+        self.basic().expiration_deadline_us(active, idle)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    fn flow<T: Flow>(protocol: u8) -> T {
+        T::new(
+            Some("custom id".to_owned()),
+            Ipv4Addr::LOCALHOST.into(),
+            42,
+            Ipv4Addr::UNSPECIFIED.into(),
+            53,
+            protocol,
+            1_000_000,
+        )
+    }
+
+    fn assert_equivalent(reference: &RustiFlow, compact: &CompactFlow) {
+        assert_eq!(compact.dump(), reference.dump());
+        assert_eq!(
+            compact.dump_without_contamination(),
+            reference.dump_without_contamination()
+        );
+        let next = reference.basic_flow.last_timestamp_us + 3_000_001;
+        for (active, idle) in [(0, 0), (12, 2), (60, 60)] {
+            assert_eq!(
+                compact.is_expired(next, active, idle),
+                reference.is_expired(next, active, idle)
+            );
+            #[cfg(feature = "experiment-deadline-index")]
+            assert_eq!(
+                compact.expiration_deadline_us(active, idle),
+                reference.expiration_deadline_us(active, idle)
+            );
+        }
+    }
+
+    #[test]
+    fn continuous_udp_exports_and_transitions_are_exact() {
+        for (boundary, gap, reverse, zero_len) in [
+            (0, 0, true, false),
+            (0, 1, false, false),
+            (1, -3, false, false),
+            (3, 0, true, false),
+            (4, 17, true, false),
+            (5, 1_000_001, false, false),
+            (6, 5_000_001, false, false),
+            (11, 0, false, true),
+            (99, 0, false, false),
+        ] {
+            let mut reference = flow::<RustiFlow>(ip_protocol::UDP);
+            let mut compact = flow::<CompactFlow>(ip_protocol::UDP);
+            assert_equivalent(&reference, &compact);
+            let mut t = 1_000_000;
+            for i in 0..32 {
+                t += if i == boundary {
+                    gap
+                } else {
+                    [0, 1, 299, 1_000_000][i % 4]
+                };
+                let fwd = i < boundary || !reverse || (i - boundary) % 3 == 2;
+                let packet = PacketFeatures {
+                    protocol: ip_protocol::UDP,
+                    timestamp_us: t,
+                    length: if i == boundary && zero_len {
+                        0
+                    } else {
+                        [64, 82, 9000, u16::MAX][i % 4]
+                    },
+                    header_length: if i < 8 { 8 } else { 12 },
+                    data_length: [0, 1, 128, 0, 340, u16::MAX][i % 6],
+                    ..PacketFeatures::default()
+                };
+                assert_eq!(
+                    compact.update_flow(&packet, fwd),
+                    reference.update_flow(&packet, fwd)
+                );
+                assert_eq!(matches!(compact, CompactFlow::Stream(_)), i < boundary);
+                assert_equivalent(&reference, &compact);
+                let mut snapshot = compact.clone();
+                let mut expected = reference.clone();
+                let cause = [
+                    FlowExpireCause::None,
+                    FlowExpireCause::IdleTimeout,
+                    FlowExpireCause::ExporterShutdown,
+                ][i % 3];
+                snapshot.close_flow(t + 7, cause);
+                expected.close_flow(t + 7, cause);
+                assert_equivalent(&expected, &snapshot);
+            }
+        }
+    }
+
+    #[test]
+    fn other_protocols_retain_full_state_and_schema() {
+        assert_eq!(CompactFlow::get_features(), RustiFlow::get_features());
+        assert_eq!(
+            CompactFlow::get_features_without_contamination(),
+            RustiFlow::get_features_without_contamination()
+        );
+        for protocol in [ip_protocol::TCP, ip_protocol::ICMP, ip_protocol::ICMPV6] {
+            let mut reference = flow::<RustiFlow>(protocol);
+            let mut compact = flow::<CompactFlow>(protocol);
+            assert!(matches!(compact, CompactFlow::Full(_)));
+            for (i, flags) in [2, 18, 16, 24, 20].into_iter().enumerate() {
+                let packet = PacketFeatures {
+                    protocol,
+                    timestamp_us: 1_000_000 + i as i64,
+                    flags,
+                    icmp_type: Some(8),
+                    length: 60,
+                    ..PacketFeatures::default()
+                };
+                let fwd = i % 2 == 0;
+                assert_eq!(
+                    compact.update_flow(&packet, fwd),
+                    reference.update_flow(&packet, fwd)
+                );
+                assert_equivalent(&reference, &compact);
+            }
+        }
+    }
+}

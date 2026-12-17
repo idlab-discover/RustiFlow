@@ -3,7 +3,7 @@ use crate::{flows::util::FlowExpireCause, packet_features::PacketFeatures};
 
 use super::util::{FeatureStats, FlowFeature};
 
-const ACTIVE_IDLE_TIMEOUT_US: i64 = 5_000_000; // 5s
+pub(in crate::flows) const ACTIVE_IDLE_TIMEOUT_US: i64 = 5_000_000; // 5s
 
 #[derive(Clone)]
 pub struct ActiveIdleStats {
@@ -14,6 +14,14 @@ pub struct ActiveIdleStats {
 }
 
 impl ActiveIdleStats {
+    #[cfg(feature = "compact-flow")]
+    pub(in crate::flows) fn uninterrupted(first: i64, last: i64) -> Self {
+        Self {
+            active_end: last,
+            ..Self::new(first)
+        }
+    }
+
     pub fn new(timestamp_us: i64) -> Self {
         ActiveIdleStats {
             active_start: timestamp_us,

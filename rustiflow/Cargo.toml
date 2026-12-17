@@ -49,6 +49,7 @@ io-uring = { version = "0.7.17", optional = true }
 cc = { version = "1", optional = true }
 
 [features]
+compact-flow = []
 verbs-ingress = ["dep:cc"]
 io-uring-prefetch = ["dep:io-uring"]
 staged-flow-lookup = ["dep:hashbrown"]

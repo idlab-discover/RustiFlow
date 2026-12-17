@@ -3,7 +3,7 @@ use crate::{flows::util::FlowExpireCause, packet_features::PacketFeatures};
 
 use super::util::FlowFeature;
 
-const SUBFLOW_TIMEOUT: i64 = 1_000_000; // 1s
+pub(in crate::flows) const SUBFLOW_TIMEOUT: i64 = 1_000_000; // 1s
 
 #[derive(Clone)]
 pub struct SubflowStats {

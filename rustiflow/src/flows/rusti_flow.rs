@@ -1,3 +1,6 @@
+#[cfg(feature = "compact-flow")]
+pub(crate) mod compact;
+
 use crate::flows::row::Record;
 use common::ip_protocol;
 use std::net::IpAddr;
@@ -45,26 +48,11 @@ pub struct RustiFlow {
     pub bulk_stats: BulkStats,
 }
 
-impl Flow for RustiFlow {
-    fn new(
-        flow_id: impl Into<Option<String>>,
-        ipv4_source: IpAddr,
-        port_source: u16,
-        ipv4_destination: IpAddr,
-        port_destination: u16,
-        protocol: u8,
-        timestamp_us: i64,
-    ) -> Self {
-        RustiFlow {
-            basic_flow: BasicFlow::new(
-                flow_id,
-                ipv4_source,
-                port_source,
-                ipv4_destination,
-                port_destination,
-                protocol,
-                timestamp_us,
-            ),
+impl RustiFlow {
+    fn from_basic(basic_flow: BasicFlow) -> Self {
+        let timestamp_us = basic_flow.first_timestamp_us;
+        Self {
+            basic_flow,
             packet_len_stats: PacketLengthStats::new(),
             iat_stats: IATStats::new(),
             tcp_flags_stats: TcpFlagStats::new(),
@@ -78,6 +66,28 @@ impl Flow for RustiFlow {
             tcp_quality_stats: TcpQualityStats::new(),
             window_size_stats: WindowSizeStats::new(),
         }
+    }
+}
+
+impl Flow for RustiFlow {
+    fn new(
+        flow_id: impl Into<Option<String>>,
+        ipv4_source: IpAddr,
+        port_source: u16,
+        ipv4_destination: IpAddr,
+        port_destination: u16,
+        protocol: u8,
+        timestamp_us: i64,
+    ) -> Self {
+        Self::from_basic(BasicFlow::new(
+            flow_id,
+            ipv4_source,
+            port_source,
+            ipv4_destination,
+            port_destination,
+            protocol,
+            timestamp_us,
+        ))
     }
 
     fn update_flow(&mut self, packet: &PacketFeatures, fwd: bool) -> bool {
