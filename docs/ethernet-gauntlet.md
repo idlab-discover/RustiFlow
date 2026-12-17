@@ -31,7 +31,7 @@ bench=(python3 -B scripts/ethernet/benchmark.py
   --sender "$SENDER" --receiver "$RECEIVER" --tx "$TX" --rx "$RX"
   --workdir "$WORKDIR" --prime "$SENDER_LINK_LOCAL")
 root="target/tier2-$(date -u +%Y%m%dT%H%M%SZ)"
-"${bench[@]}" --rate 1 --repeat 1 --out "$root/smoke"
+"${bench[@]}" --rate 1 --repeat 1 --require-complete --out "$root/smoke"
 "${bench[@]}" --rate 100 --out "$root/reference"
 ```
 
@@ -129,6 +129,12 @@ The workstation saves a manifest, TX reports, RX deltas and summary JSON in each
   compare peak RSS, live file growth, update latency and misses. A deeper
   queue cannot correct a sustained deficit in writing throughput.
 - Exit 2 flags an unqualified load. Exit 3 flags failed reconciliation. A failed baseline skips that repetition's capture. Keep all trials and report measured Gb/s, Mpps, loss and duration. Short trials establish neither sustained performance nor per-second pacing stability.
+- Add `--require-complete` for a lossless acceptance test. If the load and
+  reconciliation checks pass, exit 4 flags any capture with `complete=false`,
+  including either direction of a duplex trial. The runner still finishes
+  all repetitions. Exit 3 takes precedence over 2, and both take precedence
+  over 4. The default allows reconciled losses for capacity sweeps.
+  `--calibrate-only` skips capture and cannot use this check.
 
 ### Parquet readback
 

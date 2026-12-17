@@ -189,6 +189,34 @@ class BenchmarkTest(unittest.TestCase):
         trial.side_effect = [dict(qualified=True), dict(qualified=True, reconciled=False)]
         self.assertEqual(campaign(self.args), 3)
 
+    @patch("benchmark.prepare")
+    @patch("benchmark.trial")
+    def test_require_complete_checks_every_capture_without_masking_failures(self, trial, _prepare):
+        baseline = dict(qualified=True)
+        passed = dict(qualified=True, reconciled=True, complete=True)
+        lost = dict(passed, complete=False)
+        self.args.repeat = 2
+        for index, (strict, first, last, expected) in enumerate([
+            (False, lost, passed, 0), (True, passed, passed, 0),
+            (True, lost, passed, 4), (True, passed, lost, 4),
+            (True, lost, dict(lost, qualified=False), 2),
+            (True, dict(lost, reconciled=False), lost, 3),
+        ]):
+            with self.subTest(strict=strict, first=first, last=last):
+                self.args.out = self.args.out.with_name(f"check-{index}")
+                self.args.require_complete = strict
+                trial.side_effect = [baseline, first, baseline, last]
+                self.assertEqual(campaign(self.args), expected)
+                self.assertEqual(trial.call_count, 4)
+                trial.reset_mock()
+
+    @patch("sys.stderr")
+    def test_calibration_has_no_completeness_check(self, _stderr):
+        with self.assertRaises(SystemExit):
+            parse_args(["--sender", "s", "--receiver", "r", "--tx", "tx", "--rx", "rx",
+                        "--workdir", "lab", "--out", "test", "--rate", "1",
+                        "--calibrate-only", "--require-complete"])
+
     def test_feature_update_counts_and_age_histogram(self):
         log = ("[INFO] Realtime feature updates before_detach=3100 during_shutdown=5 "
                "stride=1021 samples=3 max_age_us=6 age_us_log2=[0, 1, 2]\n")

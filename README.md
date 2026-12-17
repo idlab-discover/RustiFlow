@@ -467,6 +467,8 @@ to select and verify a multi-packet receive layout on a supported device.
 Try `--seconds 30 --active-timeout 4` to exercise live CSV turnover and
 measure how many packets are exported in expired flows. Add `--wire-samples`
 to save physical RX rates for approximately one-second intervals.
+Use `--require-complete` to fail a benchmark if any capture loses packets
+or fails its flow checks, even when the counters explain the loss.
 Use [`--export parquet`](docs/ethernet-gauntlet.md#parquet-readback)
 to verify the full Parquet file on the controller. Add
 `--parquet-queue-capacity N` to queue up to N flows per shard.

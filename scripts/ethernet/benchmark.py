@@ -568,6 +568,7 @@ def campaign(args):
         raise RuntimeError("Parquet readback requires the Python duckdb package on the controller")
     args.out.mkdir(parents=True, exist_ok=False)
     status = 0
+    incomplete = False
     for index in range(1, args.repeat + 1):
         case = prepare(args)
         baseline = trial(case, args.out / f"{index}-baseline", live=False)
@@ -580,7 +581,9 @@ def campaign(args):
                 status = max(status, 2)
             if not result["reconciled"]:
                 status = 3
-    return status
+            if args.require_complete and not result["complete"]:
+                incomplete = True
+    return status or (4 if incomplete else 0)
 
 
 def parse_args(argv):
@@ -630,7 +633,10 @@ def parse_args(argv):
                         help="also bound the feature age of every update group on verbs ingress")
     parser.add_argument("--wire-samples", action="store_true",
                         help="record approximately one-second physical RX intervals during capture")
-    parser.add_argument("--calibrate-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--calibrate-only", action="store_true")
+    mode.add_argument("--require-complete", action="store_true",
+                      help="also fail if any qualified and reconciled capture is incomplete")
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
