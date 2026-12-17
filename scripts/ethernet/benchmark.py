@@ -6,6 +6,7 @@ import csv
 import hashlib
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -228,6 +229,7 @@ def csv_summary(path, flows, profile="udp", active_timeout=None):
             handshake, style, syn, fin = [header.index(k) for k in (
                 "tcp_handshake_completed", "tcp_close_style", "total_syn_flag_count",
                 "total_fin_flag_count")]
+            active, idle, iat = [header.index(k) for k in ("active_total", "idle_total", "iat_total")]
         if paired:
             fwd, bwd, ack, retx = [header.index(k) for k in (
                 "fwd_packet_count", "bwd_packet_count", "total_ack_flag_count",
@@ -278,8 +280,13 @@ def csv_summary(path, flows, profile="udp", active_timeout=None):
                         handshakes += int(row[handshake])
                         tail = max(0, packets - (SESSION_PACKETS - 4))
                         controls = min(3, packets) + tail
+                        # Both clocks advance from the first observed packet.
+                        # A late packet can move the minimum timestamp earlier,
+                        # so use total IAT instead of the extreme-to-extreme span.
+                        covered = float(row[active]) + float(row[idle])
                         bad_session = (
                             reverse or not 1 <= packets <= SESSION_PACKETS
+                            or not math.isclose(covered, float(row[iat]), abs_tol=1e-6)
                             or int(row[syn]) != min(2, packets)
                             or int(row[fin]) != (tail >= 1) + (tail >= 3)
                             or int(row[handshake]) != (packets >= 3)

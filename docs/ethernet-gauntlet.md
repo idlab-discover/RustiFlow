@@ -287,7 +287,10 @@ and `bytes_before_stop` alongside the directional packet and byte digests.
 Every complete connection must have two SYNs, two FINs, a handshake,
 normal termination and `four_way_fin`. The last connection on a tuple may
 still be open at shutdown. Its flag counts must match its position in
-the exchange. Missing control packets may affect multiple later fields.
+the exchange. The active and idle durations must add up to the total
+interarrival time for both closed and partial TCP connections. This
+check catches an omitted final active period even if packet counts match.
+Missing control packets may affect multiple later fields.
 
 ### Simultaneous traffic in both directions
 

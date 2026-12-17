@@ -151,16 +151,17 @@ int main(void) {
                   "fwd_packet_count,bwd_packet_count,total_ack_flag_count,flow_retransmission_count,"
                   "fwd_payload_len_total,bwd_payload_len_total,payload_len_total,header_len_total,"
                   "packet_len_total,flow_expire_cause,tcp_handshake_completed,tcp_close_style,"
-                  "total_syn_flag_count,total_fin_flag_count\n")
+                  "total_syn_flag_count,total_fin_flag_count,active_total,idle_total,iat_total\n")
         rows = ("198.18.0.1,9,198.19.0.1,10001,6,1024,512,512,1023,0,508,509,1017,20480,"
-                "41977,TCP Normal Termination,1,four_way_fin,2,2\n"
-                "198.18.0.1,9,198.19.0.1,10001,6,2,1,1,1,0,0,0,0,40,80,Exporter Shutdown,0,none,2,0\n")
+                "41977,TCP Normal Termination,1,four_way_fin,2,2,31.25,6000,6031.249999999\n"
+                "198.18.0.1,9,198.19.0.1,10001,6,2,1,1,1,0,0,0,0,40,80,Exporter Shutdown,0,none,2,0,0,0,0\n")
         path.write_text(header + rows)
         result = csv_summary(path, 2, "mixed-sessions")
         self.assertEqual((result["tcp_sessions"], result["tcp_handshakes"], result["invalid_rows"]),
                          (1, 1, 0))
         for value, bad in [("1023", "1024"), ("TCP Normal Termination", "TCP Reset"),
-                           ("four_way_fin", "none"), (",2,2\n", ",2,1\n"), (",0,none,", ",1,none,")]:
+                           ("four_way_fin", "none"), (",2,2,31", ",2,1,31"), (",0,none,", ",1,none,"),
+                           ("31.25,6000", "0,6000")]:
             path.write_text(header + rows.replace(value, bad))
             self.assertEqual(csv_summary(path, 2, "mixed-sessions")["invalid_rows"], 1)
 
