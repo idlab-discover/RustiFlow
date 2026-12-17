@@ -134,6 +134,26 @@ detect an omission and a duplicate within the same tuple. Sender duration
 starts at a common monotonic deadline and includes draining all outstanding
 send completions. A completion error aborts the trial.
 
+### Two-way IP traffic on one ingress
+
+The default `--verbs-profile udp` sends one-way datagrams. Use
+`--verbs-profile tcp-pairs` for TCP or `--verbs-profile mixed-pairs` for
+even-numbered UDP and odd-numbered TCP tuples, starting at zero. With
+either paired profile, the generator chooses a tuple and an IP direction
+for every packet. Ethernet frames always target the receiver MAC. This
+tests whether opposite directions share one worker and one biflow.
+
+Each TCP direction repeats one checksummed data segment with the ACK flag
+set, sequence and ACK numbers of 1, and an 8192-byte advertised window.
+This is a synthetic overlap workload. It does not simulate connection
+setup, congestion control or application traffic. The manifest records
+the selected profile. The digest covers both directional counts per
+tuple after correcting for whichever packet arrived first. Each TCP row
+must have one ACK per packet and one retransmission for every segment
+after the first in each observed direction. UDP rows must have zero of
+both. Review `tcp_packets`, `retransmissions` and `invalid_rows`. Any
+invalid row disqualifies a complete capture.
+
 ### Simultaneous traffic in both directions
 
 Install the same receiver, sender and scripts in the workdir on **both**

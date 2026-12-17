@@ -91,9 +91,13 @@ def send_verbs(case):
         raise ValueError("unexpected verbs port")
     exe = Path(__file__).resolve().with_name("verbs_tx")
     frame = SIZES[case["size"]][0][0]
+    profile = case.get("verbs_profile", "udp")
     cmd = [str(exe), device.name, case["tx_mac"], case["rx_mac"], str(frame),
            str(case["verbs_flows"]), str(target_pps(case["rate"], case["size"])),
-           str(case["seconds"]), *map(str, case["cpus"])]
+           str(case["seconds"])]
+    if profile != "udp":
+        cmd.append(profile)
+    cmd.extend(map(str, case["cpus"]))
     stats = ["ethtool", "-S", case["tx"]]
     before = counters(subprocess.check_output(stats, text=True))
     timeout = case["seconds"] + 20
@@ -119,7 +123,8 @@ def send_verbs(case):
     time.sleep(.5)
     result["counters"] = delta(before, counters(subprocess.check_output(stats, text=True)))
     counts = result.pop("counts")
-    if len(counts) != case["verbs_flows"] or sum(counts) != result["sent"]:
+    directions = 1 if profile == "udp" else 2
+    if len(counts) != directions * case["verbs_flows"] or sum(counts) != result["sent"]:
         raise ValueError("inconsistent verbs packet totals")
     result["counts_sha256"] = tuple_digest(counts)
     result["generator_sha256"] = hashlib.sha256(exe.read_bytes()).hexdigest()

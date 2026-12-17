@@ -1,4 +1,4 @@
-// Tier 2 fixed-frame UDP source for an isolated test cable.
+// Tier 2 fixed-frame IPv4 source for an isolated test cable.
 // One independent random flow selection per packet, batched doorbells.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -7,6 +7,7 @@
 #include <infiniband/verbs.h>
 #include <net/ethernet.h>
 #include <netinet/ip.h>
+#include <netinet/tcp.h>
 #include <netinet/udp.h>
 #include <pthread.h>
 #include <sched.h>
@@ -28,7 +29,8 @@ struct worker {
 
 static struct worker workers[MAX_WORKERS];
 static struct ibv_mr *mr;
-static unsigned size, stride, flows, nworkers, seconds;
+static unsigned size, stride, flows, templates, nworkers, seconds;
+static enum { UDP, TCP_PAIRS, MIXED_PAIRS } profile;
 static uint64_t pps, start;
 static pthread_barrier_t ready;
 
@@ -53,31 +55,50 @@ static unsigned number(const char *text, unsigned min, unsigned max) {
     return val;
 }
 
-static void template(uint8_t *frame, const struct ether_header *eth, unsigned id) {
+static uint16_t checksum(const void *data, size_t length, uint32_t sum) {
+    const uint8_t *bytes = data;
+    for (size_t i = 0; i < length; i += 2)
+        sum += (bytes[i] << 8) | bytes[i + 1];
+    while (sum >> 16)
+        sum = (sum & 0xffff) + (sum >> 16);
+    return htons(~sum);
+}
+
+static void template(uint8_t *frame, const struct ether_header *eth, unsigned index) {
+    unsigned id = index % flows;
+    int reverse = index >= flows;
+    int tcp = profile == TCP_PAIRS || (profile == MIXED_PAIRS && (id & 1));
+    uint32_t a = 0xc6120001 + id / PORTS, b = 0xc6130001;
+    uint16_t port = 10000 + id % PORTS;
+    uint16_t src = htons(reverse ? port : 9), dst = htons(reverse ? 9 : port);
     struct iphdr ip = {.version = 4,
                        .ihl = 5,
                        .tot_len = htons(size - sizeof(*eth)),
                        .ttl = 64,
-                       .protocol = IPPROTO_UDP,
-                       .saddr = htonl(0xc6120001 + id / PORTS),
-                       .daddr = htonl(0xc6130001)};
-    const uint8_t *bytes = (const uint8_t *)&ip;
-    unsigned sum = 0;
-    for (unsigned i = 0; i < sizeof(ip); i += 2)
-        sum += (bytes[i] << 8) | bytes[i + 1];
-    while (sum >> 16)
-        sum = (sum & 0xffff) + (sum >> 16);
-    ip.check = htons(~sum);
-    struct udphdr udp = {.source = htons(9),
-                         .dest = htons(10000 + id % PORTS),
-                         .len = htons(size - sizeof(*eth) - sizeof(ip))};
+                       .protocol = tcp ? IPPROTO_TCP : IPPROTO_UDP,
+                       .saddr = htonl(reverse ? b : a),
+                       .daddr = htonl(reverse ? a : b)};
+    ip.check = checksum(&ip, sizeof(ip), 0);
     memcpy(frame, eth, sizeof(*eth));
     memcpy(frame + sizeof(*eth), &ip, sizeof(ip));
-    memcpy(frame + sizeof(*eth) + sizeof(ip), &udp, sizeof(udp));
+    uint8_t *body = frame + sizeof(*eth) + sizeof(ip);
+    unsigned length = size - sizeof(*eth) - sizeof(ip);
+    if (tcp) {
+        // Repeat one data segment per direction. The all-zero payload
+        // contributes zero to the checksum even with an odd byte count.
+        struct tcphdr segment = {.source = src, .dest = dst, .seq = htonl(1), .ack_seq = htonl(1),
+                                 .doff = 5, .ack = 1, .window = htons(8192)};
+        uint32_t pseudo = (a >> 16) + (a & 0xffff) + (b >> 16) + (b & 0xffff) + IPPROTO_TCP + length;
+        segment.check = checksum(&segment, sizeof(segment), pseudo);
+        memcpy(body, &segment, sizeof(segment));
+    } else {
+        struct udphdr udp = {.source = src, .dest = dst, .len = htons(length)};
+        memcpy(body, &udp, sizeof(udp));
+    }
 }
 
 static void setup(struct worker *w, struct ibv_pd *pd) {
-    w->counts = calloc(flows, sizeof(uint64_t));
+    w->counts = calloc(templates, sizeof(uint64_t));
     if (!w->counts) die("counts");
     w->cq = ibv_create_cq(pd->context, DEPTH, NULL, NULL, 0);
     if (!w->cq) die("cq");
@@ -148,7 +169,7 @@ static void *send_loop(void *arg) {
             x ^= x << 13;
             x ^= x >> 17;
             x ^= x << 5;
-            unsigned id = ((uint64_t)x * flows) >> 32;
+            unsigned id = ((uint64_t)x * templates) >> 32;
             w->counts[id]++;
             scatter[i].addr = (uintptr_t)mr->addr + (size_t)stride * id;
         }
@@ -172,8 +193,8 @@ static void mac(const char *text, uint8_t *dest) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 9 || argc > 8 + MAX_WORKERS) {
-        fprintf(stderr, "verbs_tx DEVICE SRC_MAC DST_MAC FRAME_BYTES FLOWS PPS SECONDS CPU...\n");
+    if (argc < 9 || argc > 9 + MAX_WORKERS) {
+        fprintf(stderr, "verbs_tx DEVICE SRC_MAC DST_MAC FRAME_BYTES FLOWS PPS SECONDS [tcp-pairs|mixed-pairs] CPU...\n");
         return 2;
     }
     struct ether_header eth = {.ether_type = htons(ETHERTYPE_IP)};
@@ -184,7 +205,12 @@ int main(int argc, char **argv) {
     flows = number(argv[5], 1, 300000);
     pps = number(argv[6], 1, 1200000000);
     seconds = number(argv[7], 1, 300);
-    nworkers = argc - 8;
+    if (!strcmp(argv[8], "tcp-pairs")) profile = TCP_PAIRS;
+    if (!strcmp(argv[8], "mixed-pairs")) profile = MIXED_PAIRS;
+    unsigned first_cpu = profile == UDP ? 8 : 9;
+    nworkers = argc - first_cpu;
+    if (!nworkers || nworkers > MAX_WORKERS) return 2;
+    templates = flows * (profile == UDP ? 1 : 2);
     struct ibv_device **devices = ibv_get_device_list(NULL);
     if (!devices) die("device list");
     struct ibv_context *ctx = NULL;
@@ -198,10 +224,10 @@ int main(int argc, char **argv) {
     ibv_free_device_list(devices);
     struct ibv_pd *pd = ibv_alloc_pd(ctx);
     if (!pd) die("pd");
-    size_t bytes = (size_t)flows * stride;
+    size_t bytes = (size_t)templates * stride;
     uint8_t *buffer = calloc(1, bytes);
     if (!buffer) die("packets");
-    for (unsigned i = 0; i < flows; i++)
+    for (unsigned i = 0; i < templates; i++)
         template(buffer + i * (size_t)stride, &eth, i);
     mr = ibv_reg_mr(pd, buffer, bytes, 0);
     if (!mr) die("register packets");
@@ -212,7 +238,7 @@ int main(int argc, char **argv) {
     }
     for (unsigned i = 0; i < nworkers; i++) {
         struct worker *w = &workers[i];
-        w->cpu = number(argv[8 + i], 0, CPU_SETSIZE - 1);
+        w->cpu = number(argv[first_cpu + i], 0, CPU_SETSIZE - 1);
         w->rng = 0x9e3779b9u * (i + 1);
         setup(w, pd);
         err = pthread_create(&w->thread, NULL, send_loop, w);
@@ -241,14 +267,14 @@ int main(int argc, char **argv) {
         if (w->finish > finish) finish = w->finish;
         sent += w->sent;
         if (i)
-            for (unsigned j = 0; j < flows; j++)
+            for (unsigned j = 0; j < templates; j++)
                 workers[0].counts[j] += w->counts[j];
         ibv_destroy_qp(w->qp);
         ibv_destroy_cq(w->cq);
     }
     printf("{\"sent\":%" PRIu64 ",\"seconds\":%.9f,\"errors\":0,\"post_batch\":%d,\"counts\":[",
            sent, (finish - start) * 1e-9, BATCH);
-    for (unsigned j = 0; j < flows; j++)
+    for (unsigned j = 0; j < templates; j++)
         printf("%s%" PRIu64, j ? "," : "", workers[0].counts[j]);
     puts("]}");
     for (unsigned i = 0; i < nworkers; i++)

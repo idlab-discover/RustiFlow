@@ -99,40 +99,74 @@ def receive(case):
         if latency["before_detach"] + latency["during_shutdown"] != expected:
             raise RuntimeError("feature update counts differ from capture totals")
         summary["latency"] = latency
-    summary.update(csv_summary(export_path(args), case.get("verbs_flows")))
+    summary.update(csv_summary(export_path(args), case.get("verbs_flows"),
+                               case.get("verbs_profile", "udp")))
     summary.update(remote_dir=str(args.out),
                    binary_sha256=hashlib.sha256(Path(args.binary).read_bytes()).hexdigest())
     print(json.dumps(summary))
 
 
-def csv_summary(path, flows):
+def csv_summary(path, flows, profile="udp"):
     total = test = 0
-    counts = [0] * (flows or 0)
+    paired = profile != "udp"
+    counts = [0] * ((flows or 0) * (2 if paired else 1))
+    tcp_packets = retransmissions = invalid_rows = 0
     with path.open() as stream:
         rows = csv.reader(stream)
         header = next(rows)
         src, dst, proto, sport, count = [header.index(k) for k in
             ("source_ip", "destination_ip", "protocol", "source_port", "packet_count")]
         dport = header.index("destination_port")
+        if paired:
+            fwd, bwd, ack, retx = [header.index(k) for k in (
+                "fwd_packet_count", "bwd_packet_count", "total_ack_flag_count",
+                "flow_retransmission_count")]
         for row in rows:
             packets = int(row[count])
             total += packets
-            if (row[dst], row[proto], row[sport]) != ("198.19.0.1", "17", "9"):
+            # RustiFlow takes the orientation of the first data packet.
+            reverse = paired and row[src] == "198.19.0.1"
+            a, b, p, q = (dst, src, dport, sport) if reverse else (src, dst, sport, dport)
+            if (row[b], row[p]) != ("198.19.0.1", "9"):
+                continue
+            if not paired and row[proto] != "17":
                 continue
             if counts:
-                address = int(ipaddress.IPv4Address(row[src])) - 0xc6120001
-                port = int(row[dport]) - 10000
+                address = int(ipaddress.IPv4Address(row[a])) - 0xc6120001
+                port = int(row[q]) - 10000
                 index = address * 55535 + port
-                if not 0 <= port < 55535 or not 0 <= index < len(counts):
+                if not 0 <= port < 55535 or not 0 <= index < flows:
                     raise ValueError("unexpected test tuple")
-                counts[index] += packets
+                if paired:
+                    tcp = profile == "tcp-pairs" or index % 2 == 1
+                    forward, backward = int(row[fwd]), int(row[bwd])
+                    if reverse:
+                        forward, backward = backward, forward
+                    counts[index] += forward
+                    counts[flows + index] += backward
+                    # Each direction repeats one data-bearing TCP segment.
+                    repeats = packets - bool(forward) - bool(backward)
+                    if (row[proto] != ("6" if tcp else "17") or forward + backward != packets
+                            or int(row[ack]) != (packets if tcp else 0)
+                            or int(row[retx]) != (repeats if tcp else 0)):
+                        invalid_rows += 1
+                    if tcp:
+                        tcp_packets += packets
+                        retransmissions += int(row[retx])
+                else:
+                    counts[index] += packets
                 test += packets
             elif row[src] == "198.18.0.1":
                 test += packets
     summary = dict(csv_packets=total, exported=test)
     if counts:
         summary["counts_sha256"] = tuple_digest(counts)
-        summary["active_tuples"] = sum(bool(n) for n in counts)
+        if paired:
+            active = sum(bool(counts[i] or counts[flows + i]) for i in range(flows))
+            summary.update(active_tuples=active, tcp_packets=tcp_packets,
+                           retransmissions=retransmissions, invalid_rows=invalid_rows)
+        else:
+            summary["active_tuples"] = sum(bool(n) for n in counts)
     return summary
 
 
@@ -195,7 +229,7 @@ def summarize(case, out, tx, rx, metrics):
                                metrics["exported"] == tx["sent"])
         if case.get("verbs_flows"):
             summary["per_flow_match"] = metrics["counts_sha256"] == tx["counts_sha256"]
-            summary["complete"] &= summary["per_flow_match"]
+            summary["complete"] &= summary["per_flow_match"] and not metrics.get("invalid_rows")
     write_json(out / "summary.json", summary)
     print(out, json.dumps(summary), flush=True)
     return summary
@@ -298,6 +332,8 @@ def parse_args(argv):
     parser.add_argument("--binary", default="rustiflow", help="executable in the receiver workdir")
     parser.add_argument("--duplex", action="store_true", help="send concurrently in both directions")
     parser.add_argument("--verbs-flows", type=int, help="use verbs TX with N randomized tuples")
+    parser.add_argument("--verbs-profile", choices=("udp", "tcp-pairs", "mixed-pairs"),
+                        default="udp", help="generate one-way UDP or both IP directions of each tuple")
     parser.add_argument("--verbs-queues", type=int, choices=(1, 2, 4, 8, 16, 32),
                         help="divert unicast IP traffic to hardware queues on an isolated receiver")
     parser.add_argument("--reserve-per-queue", type=int, help="initial flow capacity per verbs queue")
@@ -310,6 +346,8 @@ def parse_args(argv):
         parser.error("use 1–300 seconds and 1–800 Gb/s")
     if args.duplex and (not args.verbs_flows or args.cpus is None):
         parser.error("--duplex requires --verbs-flows and explicit --cpus on both machines")
+    if args.verbs_profile != "udp" and not args.verbs_flows:
+        parser.error("paired profiles require --verbs-flows")
     if args.verbs_flows is not None and (not 1 <= args.verbs_flows <= 300000 or
                                         (args.cpus and len(args.cpus) > 32) or
                                         args.burst != 1 or len(SIZES[args.size]) != 1):

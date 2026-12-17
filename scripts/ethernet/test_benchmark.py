@@ -134,6 +134,24 @@ class BenchmarkTest(unittest.TestCase):
             csv_summary(path, 55535)
         self.assertEqual(csv_summary(path, None), dict(csv_packets=18, exported=4))
 
+    def test_paired_traffic_checks_orientation_tcp_flags_and_sequence_overlap(self):
+        from benchmark import csv_summary
+        from calibrate import tuple_digest
+        path = self.args.out.with_suffix(".csv")
+        header = ("source_ip,source_port,destination_ip,destination_port,protocol,packet_count,"
+                  "fwd_packet_count,bwd_packet_count,total_ack_flag_count,flow_retransmission_count\n")
+        rows = ("198.18.0.1,9,198.19.0.1,10000,17,7,3,4,0,0\n"
+                "198.19.0.1,10001,198.18.0.1,9,6,5,4,1,5,3\n"
+                "198.18.0.1,9,198.19.0.1,10001,6,2,2,0,2,1\n")
+        path.write_text(header + rows)
+        self.assertEqual(csv_summary(path, 2, "mixed-pairs"),
+                         dict(csv_packets=14, exported=14, active_tuples=2,
+                              counts_sha256=tuple_digest([3, 3, 4, 4]),
+                              tcp_packets=7, retransmissions=4, invalid_rows=0))
+        for bad in ["4,1,5,2", "4,1,4,3", "3,1,5,3"]:
+            path.write_text(header + rows.replace("4,1,5,3", bad))
+            self.assertEqual(csv_summary(path, 2, "mixed-pairs")["invalid_rows"], 1)
+
     @patch("benchmark.assess")
     @patch("benchmark.query")
     @patch("benchmark.capture")
