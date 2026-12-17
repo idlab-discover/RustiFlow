@@ -254,10 +254,6 @@ impl PacketFeatures {
             self.protocol,
         )
     }
-
-    pub fn biflow_key_value(&self) -> FlowKey {
-        self.flow_key_value().canonical()
-    }
 }
 
 fn get_tcp_flag(value: u8, flag: u8) -> u8 {

@@ -516,9 +516,7 @@ impl ShardDispatcher {
 
     /// Only a full batch needs an asynchronous channel send.
     fn push(&mut self, packet_features: PacketFeatures) -> Option<usize> {
-        let shard_index = self
-            .selector
-            .shard_index(&packet_features.biflow_key_value());
+        let shard_index = self.selector.shard_index(packet_features.flow_key_value());
         let batch = &mut self.pending[shard_index];
         batch.push(packet_features);
         (batch.len() >= SHARD_BATCH_SIZE).then_some(shard_index)

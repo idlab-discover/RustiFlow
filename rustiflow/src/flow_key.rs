@@ -87,7 +87,7 @@ impl fmt::Display for FlowKey {
 /// correlate their bucket choices.
 pub type FlowKeyHashBuilder = foldhash::quality::RandomState;
 
-/// Assigns biflow keys to a fixed set of shards.
+/// Assigns both directions of a flow to the same shard.
 #[derive(Clone)]
 pub struct ShardSelector {
     hash_builder: FlowKeyHashBuilder,
@@ -102,11 +102,30 @@ impl ShardSelector {
         }
     }
 
-    /// Returns the shard for `biflow_key`, in `0..shard_count`. Callers must pass
-    /// the canonical key so both directions of a flow land on the same shard.
-    pub fn shard_index(&self, biflow_key: &FlowKey) -> usize {
+    /// Canonicalize only the hash input. The table still checks full flow keys.
+    #[inline]
+    pub fn shard_index(&self, key: FlowKey) -> usize {
+        let hash = match (key.source.ip, key.destination.ip) {
+            (IpAddr::V4(src), IpAddr::V4(dst)) => {
+                // Each endpoint fits in 48 bits. Sort with a single integer
+                // comparison and use the spare high bits for the protocol.
+                let a = (u64::from(src.to_bits()) << 16) | u64::from(key.source.port);
+                let b = (u64::from(dst.to_bits()) << 16) | u64::from(key.destination.port);
+                let first = a.min(b) | (u64::from(key.protocol) << 48);
+                self.hash_builder.hash_one((first, a.max(b)))
+            }
+            (IpAddr::V6(src), IpAddr::V6(dst)) => {
+                let a = (src.to_bits(), key.source.port);
+                let b = (dst.to_bits(), key.destination.port);
+                let (first, second) = if a <= b { (a, b) } else { (b, a) };
+                self.hash_builder
+                    .hash_one((first.0, second.0, first.1, second.1, key.protocol))
+            }
+            (IpAddr::V4(_), IpAddr::V6(_)) | (IpAddr::V6(_), IpAddr::V4(_)) => {
+                self.hash_builder.hash_one(key.canonical())
+            }
+        };
         // Scale a uniform 64-bit hash into the shard range without division.
-        let hash = self.hash_builder.hash_one(biflow_key);
         ((u128::from(hash) * self.shard_count.get() as u128) >> 64) as usize
     }
 }

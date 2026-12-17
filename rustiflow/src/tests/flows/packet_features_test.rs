@@ -5,7 +5,7 @@ mod tests {
     use common::{EbpfEventIpv4, EbpfEventIpv6};
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-    use crate::packet_features::PacketFeatures;
+    use crate::{flow_key::ShardSelector, packet_features::PacketFeatures};
 
     fn build_packet(
         source_ip: IpAddr,
@@ -32,10 +32,9 @@ mod tests {
         let forward = build_packet(client_ip, 55000, server_ip, 443);
         let backward = build_packet(server_ip, 443, client_ip, 55000);
 
-        assert_eq!(forward.biflow_key_value(), backward.biflow_key_value());
         assert_eq!(
-            forward.biflow_key_value().to_string(),
-            backward.biflow_key_value().to_string()
+            forward.flow_key_value().canonical(),
+            backward.flow_key_value().canonical()
         );
         assert_eq!(
             backward.flow_key_value().to_string(),
@@ -45,6 +44,27 @@ mod tests {
             forward.flow_key_value().to_string(),
             "192.168.0.10:55000-192.168.0.20:443-6"
         );
+    }
+
+    #[test]
+    fn both_directions_select_the_same_shard_even_when_addresses_match() {
+        let addresses = [
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            IpAddr::V4(Ipv4Addr::BROADCAST),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+            IpAddr::V6(Ipv6Addr::from_bits(u128::MAX)),
+        ];
+        let selector = ShardSelector::new(std::num::NonZeroUsize::new(13).unwrap());
+        for src in addresses {
+            for dst in addresses {
+                for (a, b) in [(0, 0), (0, u16::MAX), (443, 55_000)] {
+                    let key = build_packet(src, a, dst, b).flow_key_value();
+                    let shard = selector.shard_index(key);
+                    assert!(shard < 13);
+                    assert_eq!(shard, selector.shard_index(key.reverse()), "{key}");
+                }
+            }
+        }
     }
 
     fn build_ipv6_packet(next_header: u8, payload: &[u8]) -> Vec<u8> {

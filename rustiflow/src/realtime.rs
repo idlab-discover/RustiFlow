@@ -328,7 +328,7 @@ impl SourceBatcher {
         };
         let shard_index = self
             .shard_selector
-            .shard_index(&packet_features.biflow_key_value());
+            .shard_index(packet_features.flow_key_value());
         if let (Some(stats), Some(event_start)) = (&self.stats, event_start) {
             stats.add_decode_and_shard_ns(elapsed_ns(event_start));
         }
