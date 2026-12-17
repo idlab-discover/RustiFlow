@@ -31,8 +31,10 @@ that feature. All output fields and their order stay the same.
 
 An uninterrupted forward UDP stream has identical forward and aggregate
 interarrival and payload statistics, a single open bulk, one subflow and
-one active period. Update one set of these statistics in arrival order,
-including variable packet sizes. A reply, timestamp regression, period
+one active period. Update one set of these statistics in arrival order.
+Unchanged packet, header and payload sizes share one count. The first
+size change restores all three distributions from the constant prefix
+before recording the new sample. A reply, timestamp regression, period
 boundary, zero packet length or exact integer accumulation limit restores
 ordinary state before applying the next packet. Snapshots expand independently
 and `BasicFlow` continues to control expiry. Other protocols start with full

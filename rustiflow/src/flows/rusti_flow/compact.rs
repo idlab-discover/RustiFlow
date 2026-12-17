@@ -2,12 +2,12 @@
 //! bulk and one subflow. Its forward and total IAT and payload samples
 //! are identical. Keep one live copy and expand at the first divergence.
 use super::{
-    ip_protocol, ActiveIdleStats, BasicFlow, Flow, FlowExpireCause, FlowFeature, HeaderLengthStats,
-    IpAddr, PacketFeatures, Record, RustiFlow,
+    ip_protocol, ActiveIdleStats, BasicFlow, Flow, FlowExpireCause, IpAddr, PacketFeatures, Record,
+    RustiFlow,
 };
 use crate::flows::features::{
     active_idle_stats::ACTIVE_IDLE_TIMEOUT_US, bulk_stats::BULK_IDLE_US,
-    subflow_stats::SUBFLOW_TIMEOUT, util::FeatureStats,
+    forward_lengths::ForwardLengths, subflow_stats::SUBFLOW_TIMEOUT, util::FeatureStats,
 };
 
 // Keep the measurements and the beginning of BasicFlow (timestamps and
@@ -16,10 +16,7 @@ use crate::flows::features::{
 #[repr(C)]
 pub(crate) struct ForwardStream {
     intervals: FeatureStats,
-    packets: FeatureStats<u16>,
-    payload: FeatureStats<u16>,
-    headers: HeaderLengthStats,
-    nonempty: i64,
+    lengths: ForwardLengths,
     basic: BasicFlow,
 }
 
@@ -30,7 +27,7 @@ impl ForwardStream {
         let limit = ACTIVE_IDLE_TIMEOUT_US
             .min(SUBFLOW_TIMEOUT)
             .min(BULK_IDLE_US);
-        let count = self.packets.get_count();
+        let count = self.lengths.count();
         // Keep the packet byte total exactly representable in f64 so it
         // also gives the u64 bulk size for all possible u16 samples.
         if packet.protocol != ip_protocol::UDP
@@ -45,16 +42,13 @@ impl ForwardStream {
         if count != 0 {
             self.intervals.add_value(gap as f64 / 1_000.0);
         }
-        self.packets.add_value(packet.length);
-        self.payload.add_value(packet.data_length);
-        self.headers.update(packet, true, previous);
-        self.nonempty += i64::from(packet.data_length != 0);
+        self.lengths.observe(packet, previous);
         true
     }
 
     fn expand(&self) -> RustiFlow {
         let mut flow = RustiFlow::from_basic(self.basic.clone());
-        let count = self.packets.get_count();
+        let count = self.lengths.count();
         if count == 0 {
             return flow;
         }
@@ -64,13 +58,14 @@ impl ForwardStream {
         flow.iat_stats.timing.observe(last, true);
         flow.iat_stats.iat = self.intervals.clone();
         flow.iat_stats.fwd_iat = self.intervals.clone();
-        flow.packet_len_stats.fwd_packet_len = self.packets.clone();
-        flow.payload_len_stats.payload_len = self.payload.clone();
-        flow.payload_len_stats.fwd_payload_len = self.payload.clone();
-        flow.payload_len_stats.fwd_non_zero_payload_packets = self.nonempty;
-        flow.header_len_stats = self.headers.clone();
+        let lengths = self.lengths.summaries();
         flow.bulk_stats
-            .start_forward(first, last, count, self.packets.get_total() as u64);
+            .start_forward(first, last, count, lengths.packets.get_total() as u64);
+        flow.packet_len_stats.fwd_packet_len = lengths.packets;
+        flow.payload_len_stats.payload_len = lengths.payload.clone();
+        flow.payload_len_stats.fwd_payload_len = lengths.payload;
+        flow.payload_len_stats.fwd_non_zero_payload_packets = lengths.nonempty;
+        flow.header_len_stats = lengths.headers;
         flow.active_idle_stats = ActiveIdleStats::uninterrupted(first, last);
         flow.subflow_stats.subflow_count = 1;
         flow
@@ -119,10 +114,7 @@ impl Flow for CompactFlow {
         if protocol == ip_protocol::UDP {
             Self::Stream(ForwardStream {
                 intervals: FeatureStats::new(),
-                packets: FeatureStats::for_u16(),
-                payload: FeatureStats::for_u16(),
-                headers: HeaderLengthStats::new(),
-                nonempty: 0,
+                lengths: ForwardLengths::new(),
                 basic,
             })
         } else {

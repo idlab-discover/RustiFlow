@@ -12,6 +12,17 @@ pub struct HeaderLengthStats {
 }
 
 impl HeaderLengthStats {
+    #[cfg(feature = "compact-flow")]
+    pub(super) fn forward(length: u8, count: i64) -> Self {
+        Self {
+            lengths: DirectionalStats::Constant {
+                value: u16::from(length),
+                fwd: count,
+                bwd: 0,
+            },
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             lengths: DirectionalStats::new(),

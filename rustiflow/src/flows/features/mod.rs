@@ -3,6 +3,8 @@ pub(crate) mod application;
 pub mod bulk_stats;
 pub(crate) mod connection_history;
 mod directional_stats;
+#[cfg(feature = "compact-flow")]
+pub(crate) mod forward_lengths;
 pub mod header_stats;
 pub mod iat_stats;
 pub mod icmp_stats;
