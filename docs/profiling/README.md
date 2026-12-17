@@ -123,8 +123,9 @@ to the capture process. Leave it unset for the control run.
 To try grouping workers by event ring, prefix the runner or a live capture
 with `RUSTIFLOW_EXPERIMENT_SHARD_BY_RING=1`. Both hooks must use classifiers
 with the same symmetric queue selection. With eight workers each ring has
-one destination. With twelve workers each ring distributes its flows among
-three workers. This can reduce the cost of sending small batches, at the
+one destination. With twelve workers each ring splits its flows between
+two workers, with [weights that balance the workers across rings](experiments.md#grouping-workers-by-event-ring).
+This can reduce the cost of sending small batches, at the
 expense of fewer workers sharing the load of a busy ring. The default
 distributes flows across all workers. Offline files and replay are unchanged.
 

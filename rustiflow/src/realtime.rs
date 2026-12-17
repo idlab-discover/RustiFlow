@@ -40,6 +40,7 @@ use promiscuous::PromiscuousMembership;
 use ring_drain::{DrainPolicy, RingStats};
 use source_reactors::{
     unexpected_source_exit, ReactorCount, RingRouting, RingSource, RingSourcePipeline, Shutdown,
+    SourceSelector,
 };
 use tokio::sync::watch;
 use tokio::{
@@ -293,7 +294,7 @@ impl EventDecoder {
 /// shard, and hand batches to the source's own dispatcher task so draining
 /// never waits on a shard queue directly.
 struct SourceBatcher {
-    shard_selector: ShardSelector,
+    shard_selector: SourceSelector,
     shard_batch_size: usize,
     pending_batches: Vec<PendingShardBatch>,
     dispatch_sender: Sender<ShardDispatchBatch>,
@@ -317,7 +318,7 @@ impl SourceBatcher {
     fn new(
         handle_set: &mut JoinSet<anyhow::Result<()>>,
         shard_senders: &[ShardBatchSender],
-        shard_selector: &ShardSelector,
+        shard_selector: SourceSelector,
         settings: &PipelineSettings,
         stats: Option<Arc<RealtimeSourceStats>>,
     ) -> Self {
@@ -331,7 +332,7 @@ impl SourceBatcher {
             stats.clone(),
         );
         Self {
-            shard_selector: shard_selector.clone(),
+            shard_selector,
             shard_batch_size: settings.shard_batch_size,
             pending_batches: shard_senders
                 .iter()
@@ -767,7 +768,7 @@ mod tests {
         let mut batcher = SourceBatcher::new(
             &mut sources,
             &senders,
-            &ShardSelector::new(count),
+            SourceSelector::all(ShardSelector::new(count)),
             &settings,
             Some(stats.clone()),
         );

@@ -22,7 +22,7 @@ use super::{
     compute_realtime_offset_us, finish_shard_workers, log_source_stats, queue_label, read_clock_us,
     source_reactors::finish_sources, spawn_shard_workers, BatchProgress, EventDecoder,
     FlowTableSettings, PipelineMode, PipelineSettings, RealtimeSourceStats, Shutdown,
-    SourceBatcher,
+    SourceBatcher, SourceSelector,
 };
 use crate::{
     args::{ExportConfig, ReplayBenchArgs},
@@ -102,7 +102,7 @@ pub async fn replay_bench<T: Flow>(
         SourceBatcher::new(
             handle_set,
             &shard_senders,
-            &shard_selector,
+            SourceSelector::all(shard_selector.clone()),
             &settings,
             stats,
         )

@@ -18,7 +18,7 @@ use tokio::{
 };
 
 use super::{
-    read_env_usize, DrainPolicy, EventDecoder, PacketGraphState, PipelineSettings,
+    read_env_usize, DrainPolicy, EventDecoder, PacketFeatures, PacketGraphState, PipelineSettings,
     RealtimeSourceStats, ShardSelector, SourceBatcher,
 };
 
@@ -61,9 +61,35 @@ pub(super) struct RingSource {
 /// Assign each ring a smaller set of workers. Ingress and egress must use
 /// the same sets and the same hash seed within a set.
 pub(super) struct RingRouting {
-    groups: usize,
-    width: usize,
+    rings: usize,
+    shards: usize,
     selector: ShardSelector,
+}
+
+/// Select a local index in a source's slice of workers.
+pub(super) struct SourceSelector {
+    selector: ShardSelector,
+    offset: usize,
+    shift: u32,
+}
+
+impl SourceSelector {
+    pub(super) fn all(selector: ShardSelector) -> Self {
+        Self {
+            selector,
+            offset: 0,
+            shift: 0,
+        }
+    }
+
+    fn local_index(&self, slot: usize) -> usize {
+        (self.offset + slot) >> self.shift
+    }
+
+    #[inline(always)]
+    pub(super) fn shard_index(&self, packet: &PacketFeatures) -> usize {
+        self.local_index(self.selector.shard_index(packet))
+    }
 }
 
 impl RingRouting {
@@ -78,23 +104,33 @@ impl RingRouting {
     }
 
     fn new(shards: NonZeroUsize, rings: usize) -> Self {
-        // Keep equal numbers of both rings and workers per group, e.g.
-        // eight rings and twelve workers give four groups of three workers.
-        let groups = (2..=rings)
-            .rev()
-            .find(|&n| rings.is_multiple_of(n) && shards.get().is_multiple_of(n))
-            .unwrap_or(1);
-        let width = shards.get() / groups;
+        assert!(rings.is_power_of_two());
         Self {
-            groups,
-            width,
-            selector: ShardSelector::new(NonZeroUsize::new(width).unwrap()),
+            rings,
+            shards: shards.get(),
+            selector: ShardSelector::new(shards),
         }
     }
 
-    fn workers(&self, index: usize) -> Range<usize> {
-        let start = (index % self.groups) * self.width;
-        start..start + self.width
+    /// Divide a line of rings × shards slots into contiguous ranges. Each
+    /// ring owns `shards` slots and each worker receives `rings` slots. With
+    /// 8 rings and 12 workers, ring 0 splits 8:4 between workers 0 and 1
+    /// and ring 1 splits 4:8 between workers 1 and 2.
+    fn route(&self, index: usize) -> (Range<usize>, SourceSelector) {
+        let start = (index % self.rings) * self.shards;
+        let workers = start / self.rings..(start + self.shards).div_ceil(self.rings);
+        // No hashing is needed if this ring fits inside a single worker.
+        let selector = if workers.len() == 1 {
+            ShardSelector::new(NonZeroUsize::MIN)
+        } else {
+            self.selector.clone()
+        };
+        let route = SourceSelector {
+            selector,
+            offset: start % self.rings,
+            shift: self.rings.trailing_zeros(),
+        };
+        (workers, route)
     }
 }
 
@@ -207,10 +243,11 @@ impl RingSourcePipeline {
             let ring = unsafe { AsyncFd::register(ring) }
                 .map_err(|error| error.into_parts().1)
                 .context("registering event ring")?;
+            let (workers, selector) = self.routing.route(index);
             let batcher = SourceBatcher::new(
                 tasks,
-                &self.shard_senders[self.routing.workers(index)],
-                &self.routing.selector,
+                &self.shard_senders[workers],
+                selector,
                 &self.settings,
                 stats,
             );
@@ -305,7 +342,6 @@ pub(super) fn unexpected_source_exit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::packet_features::PacketFeatures;
 
     #[test]
     fn ring_groups_cover_every_worker_equally_and_keep_both_directions_together() {
@@ -326,25 +362,39 @@ mod tests {
             ..Default::default()
         };
 
-        for (shards, width) in [(1, 1), (3, 3), (4, 1), (8, 1), (12, 3), (16, 2), (24, 3)] {
+        let rings = common::REALTIME_EVENT_QUEUE_COUNT;
+        for shards in 1..=usize::from(u8::MAX) {
             let count = NonZeroUsize::new(shards).unwrap();
             let all = RingRouting::new(count, 1);
-            let routing = RingRouting::new(count, 8);
+            let routing = RingRouting::new(count, rings);
             let mut visits = vec![0; shards];
-            for index in 0..8 {
-                assert_eq!(all.workers(index), 0..shards);
-                let workers = routing.workers(index);
-                assert_eq!(workers.len(), width);
-                for worker in workers {
-                    visits[worker] += 1;
+            let mut destinations = 0;
+            for index in 0..rings {
+                let (full, selector) = all.route(index);
+                assert_eq!(full, 0..shards);
+                assert_eq!(
+                    selector.shard_index(&forward),
+                    all.selector.shard_index(&forward)
+                );
+
+                let (workers, ingress) = routing.route(index);
+                let (same, egress) = routing.route(index);
+                assert_eq!(workers, same);
+                assert!(workers.end <= shards && !workers.is_empty());
+                destinations += workers.len();
+                assert_eq!(ingress.shard_index(&forward), egress.shard_index(&reverse));
+                for slot in 0..shards {
+                    let local = ingress.local_index(slot);
+                    assert!(local < workers.len());
+                    visits[workers.start + local] += 1;
                 }
-                let route = |packet: &PacketFeatures| {
-                    let local = routing.selector.clone().shard_index(packet);
-                    routing.workers(index).nth(local).unwrap()
-                };
-                assert_eq!(route(&forward), route(&reverse));
             }
-            assert_eq!(visits, vec![8 * width / shards; shards]);
+            assert_eq!(visits, vec![rings; shards]);
+            // Each worker boundary inside a ring adds just one destination.
+            let shared = (1..shards)
+                .filter(|n| !(n * rings).is_multiple_of(shards))
+                .count();
+            assert_eq!(destinations, rings + shared);
         }
     }
 }

@@ -80,14 +80,32 @@ history: `git show 2cd5df81:docs/profiling/overnight-<name>.md`.
 
 ## Grouping workers by event ring
 
-The December 17 live experiment uses `RUSTIFLOW_EXPERIMENT_SHARD_BY_RING=1`.
-It divides the rings and workers into as many equal groups as possible.
-Each ring sends to the workers in its group, with the same hash seed on
-both hooks. A group with one worker skips shard hashing altogether.
+With `RUSTIFLOW_EXPERIMENT_SHARD_BY_RING=1`, both hooks use the same
+worker assignment and hash seed for a given ring index. Think of one row
+of slots for each ring, one slot per worker. Lay the rows end to end and
+divide them into equal consecutive ranges, one per worker. The flow hash
+selects a slot in its ring's row. With eight rings and twelve workers,
+ring 0 sends two thirds of its keys to worker 0 and one third to worker 1.
+Ring 1 sends one third to worker 1 and two thirds to worker 2. Each worker
+gets eight slots. A ring assigned to a single worker skips shard hashing.
 The default keeps all workers available to every ring, which can help if
 traffic concentrates on one ring.
 
-On the Ryzen 9 5950X, four alternating pairs with the [veth runner](README.md#isolated-veth-throughput)
+The first version split rings and workers into as many equal groups as
+possible. With eleven workers, every ring still had eleven destinations.
+The weighted split cuts this to two or three. In two alternating pairs on
+the Ryzen, median capture CPU per frame fell from 852 to 739 ns with 11
+workers, 852 to 721 with 13, and 854 to 729 with 15. With 16 workers both
+methods used two destinations and cost 741 and 751 ns respectively.
+The [XDP sender](README.md#sending-standard-frames-with-xdp) used CPUs
+0–7 and 16–23. Capture used the remaining CPUs, split TC classifiers,
+staged userspace lookup and latency statistics. Set `--workers` as above
+and add `--mixed --flows 100000 --senders 16 --passes 800` and
+`--frame-bytes 1514 --pace-gbps 150`. Every run processed all 160 million
+frames before shutdown. Rates through writer close were 147.48–148.11 Gbit/s.
+
+On the Ryzen 9 5950X, four alternating pairs comparing the first version
+with the default using the [veth runner](README.md#isolated-veth-throughput)
 used `--mixed --workers 12 --senders 8 --frame-bytes 1514 --passes 1400`.
 The 28 million frames per trial took a median 921 ns (913–924) of capture
 process CPU each with the switch unset and 778 ns (777–780) with it enabled.
