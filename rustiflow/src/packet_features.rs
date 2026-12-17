@@ -256,6 +256,9 @@ fn skip_ipv6_extension_headers(
     Some((next_header, payload, fragmented))
 }
 
+// Both IP parsers pass a partially filled PacketFeatures by value. Inline
+// the transport step so they can build the result in one place.
+#[inline(always)]
 fn extract_packet_features_transport(
     mut features: PacketFeatures,
     packet: &[u8],
