@@ -245,7 +245,7 @@ async fn run_with_config(config: Config) -> anyhow::Result<()> {
                         }
                     };
 
-                    if let Err(err) = read_pcap_file::<$flow_ty>(
+                    let result = read_pcap_file::<$flow_ty>(
                         &path,
                         exporter,
                         threads,
@@ -254,12 +254,9 @@ async fn run_with_config(config: Config) -> anyhow::Result<()> {
                         config.config.early_export,
                         config.config.expiration_check_interval,
                     )
-                    .await
-                    {
-                        error!("Error: {:?}", err);
-                    }
+                    .await;
 
-                    // Wait for the output task to finish
+                    // Finish the valid prefix before reporting a read error.
                     output_task.await??;
 
                     export_profile::log_summary("offline");
@@ -275,6 +272,7 @@ async fn run_with_config(config: Config) -> anyhow::Result<()> {
                         "Duration: {:?} milliseconds",
                         end.duration_since(start).as_millis()
                     );
+                    result?;
                 }};
             }
 

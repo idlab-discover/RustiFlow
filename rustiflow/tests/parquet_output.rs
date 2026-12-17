@@ -331,6 +331,35 @@ fn check_replay_parquet_tail(mut command: Command) {
 }
 
 #[test]
+fn corrupt_input_fails_after_closing_the_valid_parquet_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut bytes = fs::read(FIXTURE).unwrap();
+    // Keep the first classic pcap record intact and corrupt the second
+    // record's timestamp fraction in the little-endian fixture.
+    let first_len = u32::from_le_bytes(bytes[32..36].try_into().unwrap()) as usize;
+    let second = 24 + 16 + first_len;
+    bytes[second + 4..second + 8].copy_from_slice(&1_000_000_u32.to_le_bytes());
+    fs::write(dir.path().join("bad.pcap"), bytes).unwrap();
+
+    let result = Command::new(env!("CARGO_BIN_EXE_rustiflow"))
+        .current_dir(dir.path())
+        .args(["-f", "rustiflow", "--threads", "2", "pcap", "bad.pcap"])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{error}");
+    assert!(
+        error.contains(&format!("corrupt record at offset {second}")),
+        "{error}"
+    );
+    let reader = ParquetRecordBatchReaderBuilder::try_new(
+        File::open(dir.path().join("output.parquet")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(reader.metadata().file_metadata().num_rows(), 1);
+}
+
+#[test]
 fn config_can_omit_output_and_implicit_path_preserves_existing_files() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("config.toml"), "[config]\nfeatures='Basic'\nactive_timeout=3600\nidle_timeout=120\nexpiration_check_interval=60\n").unwrap();
