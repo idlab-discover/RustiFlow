@@ -25,7 +25,7 @@ use crate::output::FlowSink;
 use crate::realtime_mode::{PacketGraphMode, PromiscuousMode};
 use crate::{
     flow_key::ShardSelector,
-    flow_table::{BatchCanonicalizer, FlowTable},
+    flow_table::{finish_shard_workers, BatchCanonicalizer, FlowTable},
     flows::flow::Flow,
     packet_features::PacketFeatures,
 };
@@ -253,25 +253,6 @@ fn spawn_shard_workers<T: Flow>(
         .collect();
     debug!("Sharded FlowTables created");
     (shard_senders, workers)
-}
-
-/// Keep draining the remaining shards after a failure so their writers can
-/// finalize. A panic or cancellation must invalidate the packet count.
-async fn finish_shard_workers(mut workers: JoinSet<u64>) -> anyhow::Result<u64> {
-    let mut processed = 0;
-    let mut failure = None;
-    while let Some(result) = workers.join_next().await {
-        match result {
-            Ok(count) => processed += count,
-            Err(error) => {
-                failure.get_or_insert(error);
-            }
-        }
-    }
-    if let Some(error) = failure {
-        return Err(error).context("joining flow shard");
-    }
-    Ok(processed)
 }
 
 /// Decodes one raw ring-buffer record into packet features.

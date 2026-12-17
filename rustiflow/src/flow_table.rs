@@ -16,9 +16,11 @@ use crate::{
     packet_features::{PacketFeatures, ACK_FLAG, SYN_FLAG},
     Flow,
 };
+use anyhow::Context;
 #[cfg(feature = "staged-flow-lookup")]
 use hashbrown::HashTable;
 use log::debug;
+use tokio::task::JoinSet;
 
 #[cfg(feature = "experiment-deadline-index")]
 mod deadline_index;
@@ -30,6 +32,25 @@ mod deadline_index;
 mod staged_lookup;
 #[cfg(feature = "experiment-deadline-index")]
 use deadline_index::{DeadlineBucket, DeadlineIndex};
+
+/// Keep draining the remaining shards after a failure so their writers can
+/// finalize. A panic or cancellation must invalidate the packet count.
+pub(crate) async fn finish_shard_workers(mut workers: JoinSet<u64>) -> anyhow::Result<u64> {
+    let mut processed = 0;
+    let mut failure = None;
+    while let Some(result) = workers.join_next().await {
+        match result {
+            Ok(count) => processed += count,
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    if let Some(error) = failure {
+        return Err(error).context("joining flow shard");
+    }
+    Ok(processed)
+}
 
 enum FlowUpdate {
     Active,

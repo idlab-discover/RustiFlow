@@ -113,7 +113,8 @@ microsecond behavior. A file that ends inside a record is read up to that
 record, with a warning. A corrupt record, an invalid timestamp fraction, or an
 out-of-range timestamp stops the read with an error naming the file offset.
 RustiFlow finishes exporting earlier packets and exits with a nonzero status
-on a read error.
+on a read error. A successful read requires all flow workers to finish and
+their combined packet count to match the number of decoded packets.
 
 ### TCP lifecycle
 

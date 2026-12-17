@@ -4,7 +4,10 @@ use std::num::{NonZeroU64, NonZeroUsize};
 use crate::flow_key::ShardSelector;
 use crate::output::FlowSink;
 use crate::Flow;
-use crate::{flow_table::FlowTable, packet_features::PacketFeatures};
+use crate::{
+    flow_table::{finish_shard_workers, FlowTable},
+    packet_features::PacketFeatures,
+};
 use anyhow::{anyhow, bail, Context};
 use chrono::{DateTime, Utc};
 use common::wire::{
@@ -13,7 +16,7 @@ use common::wire::{
 use log::{debug, error, warn};
 use pcap_parser::traits::PcapReaderIterator;
 use pcap_parser::{create_reader, Block, OptionCode, PcapBlockOwned, PcapError, PcapNGOption};
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, task::JoinSet};
 use zerocopy::FromBytes;
 
 #[cfg(all(
@@ -40,70 +43,77 @@ where
 
     debug!("Opening the pcap file: {:?} ...", path);
 
-    let mut pcap_capture = match CaptureReader::open(path) {
-        Ok(c) => c,
-        Err(e) => {
-            error!("Error opening file: {:?}", e);
-            return Err(e);
-        }
-    };
-
-    // Create sharded FlowTables each in their own task and route packets to them in batches
-    let mut dispatcher = ShardDispatcher::new(
-        shard_count,
-        create_shard_senders::<T>(
-            num_threads,
-            exporter,
-            active_timeout,
-            idle_timeout,
-            early_export,
-            expiration_check_interval,
-        ),
+    let capture = CaptureReader::open(path)?;
+    let (senders, workers) = spawn_shard_workers::<T>(
+        num_threads,
+        exporter,
+        active_timeout,
+        idle_timeout,
+        early_export,
+        expiration_check_interval,
     );
+    let dispatcher = ShardDispatcher::new(shard_count, senders);
+    let read = dispatch_packets(
+        capture,
+        dispatcher,
+        T::CAPTURE_TCP_PAYLOAD,
+        (expiration_check_interval * 1_000_000) as i64,
+    )
+    .await;
+    // No dispatchers remain, even on a read error. Let every worker finalize
+    // its valid prefix and check for a panic before accepting the export.
+    let processed = finish_shard_workers(workers).await?;
+    let decoded = read.with_context(|| format!("stopped reading {path}"))?;
+    anyhow::ensure!(
+        processed == decoded,
+        "offline capture decoded {decoded} packets but flow shards processed {processed}",
+    );
+    debug!("Finished reading the pcap file: {path:?}");
+    Ok(())
+}
 
-    debug!("Reading the pcap file: {:?} ...", path);
+async fn dispatch_packets(
+    mut capture: CaptureReader,
+    mut dispatcher: ShardDispatcher,
+    capture_tcp_payload: bool,
+    check_interval_us: i64,
+) -> anyhow::Result<u64> {
     // A corrupt record ends the read like end of file, but is reported once
     // the packets before it have been dispatched.
-    let mut read_error = None;
+    let mut decoded = 0;
     let mut next_check_time_us = None;
     let mut last_timestamp_us = None;
-    let check_interval_us = (expiration_check_interval * 1_000_000) as i64;
-    loop {
-        let packet = match pcap_capture.next_packet() {
+    let result = loop {
+        let packet = match capture.next_packet() {
             Ok(Some(packet)) => packet,
-            Ok(None) => break,
-            Err(e) => {
-                read_error = Some(e);
-                break;
-            }
+            Ok(None) => break Ok(decoded),
+            Err(error) => break Err(error),
         };
         // CaptureReader validates the timestamp before returning a packet.
         let timestamp_us = packet.ts_sec * 1_000_000 + packet.ts_usec;
         last_timestamp_us = Some(timestamp_us);
         if next_check_time_us.is_none_or(|next_check| timestamp_us >= next_check) {
-            dispatcher.expire(timestamp_us).await;
+            dispatcher.expire(timestamp_us).await?;
             next_check_time_us = Some(timestamp_us.saturating_add(check_interval_us));
         }
 
-        if let Some(features) = decode_frame(packet.data, timestamp_us, T::CAPTURE_TCP_PAYLOAD) {
+        if let Some(features) = decode_frame(packet.data, timestamp_us, capture_tcp_payload) {
+            decoded += 1;
             if let Some(shard) = dispatcher.push(features) {
-                dispatcher.send_pending(shard).await;
+                dispatcher.send_pending(shard).await?;
             }
         }
-    }
+    };
     if let Some(timestamp_us) = last_timestamp_us {
-        dispatcher.expire(timestamp_us).await;
+        dispatcher.expire(timestamp_us).await?;
         for sender in &dispatcher.senders {
-            if let Err(e) = sender.send(ShardMessage::Finish(timestamp_us)).await {
-                error!("Failed to finish offline shard: {e}");
-            }
+            sender
+                .send(ShardMessage::Finish(timestamp_us))
+                .await
+                .context("finishing offline shard")?;
         }
     }
-    if let Some(e) = read_error {
-        return Err(e.context(format!("stopped reading {path}")));
-    }
-    debug!("Finished reading the pcap file: {:?}", path);
-    Ok(())
+    result
 }
 
 /// libpcap's `MAXIMUM_SNAPLEN`: no Ethernet or Linux cooked capture record
@@ -536,38 +546,36 @@ impl ShardDispatcher {
     }
 
     /// Sends every partially filled batch.
-    async fn flush(&mut self) {
+    async fn flush(&mut self) -> anyhow::Result<()> {
         for shard_index in 0..self.pending.len() {
             if !self.pending[shard_index].is_empty() {
-                self.send_pending(shard_index).await;
+                self.send_pending(shard_index).await?;
             }
         }
+        Ok(())
     }
 
     /// Flush packets before sending the same capture-clock sweep to every shard.
-    async fn expire(&mut self, timestamp_us: i64) {
-        self.flush().await;
+    async fn expire(&mut self, timestamp_us: i64) -> anyhow::Result<()> {
+        self.flush().await?;
         for sender in &self.senders {
-            if let Err(e) = sender.send(ShardMessage::Expire(timestamp_us)).await {
-                error!("Failed to expire offline shard: {e}");
-            }
+            sender
+                .send(ShardMessage::Expire(timestamp_us))
+                .await
+                .context("expiring offline shard")?;
         }
+        Ok(())
     }
 
-    async fn send_pending(&mut self, shard_index: usize) {
+    async fn send_pending(&mut self, shard_index: usize) -> anyhow::Result<()> {
         let batch = std::mem::replace(
             &mut self.pending[shard_index],
             Vec::with_capacity(SHARD_BATCH_SIZE),
         );
-        if let Err(e) = self.senders[shard_index]
+        self.senders[shard_index]
             .send(ShardMessage::Packets(batch))
             .await
-        {
-            error!(
-                "Failed to send packet batch to shard {}: {}",
-                shard_index, e
-            );
-        }
+            .with_context(|| format!("sending packets to offline shard {shard_index}"))
     }
 }
 
@@ -615,18 +623,19 @@ fn decode_frame(
 }
 
 /// Creates shard channels to FlowTables and spawns processing tasks for each shard.
-fn create_shard_senders<T>(
+fn spawn_shard_workers<T>(
     num_shards: u8,
     exporter: impl FlowSink<T>,
     active_timeout: u64,
     idle_timeout: u64,
     early_export: Option<NonZeroU64>,
     expiration_check_interval: u64,
-) -> Vec<mpsc::Sender<ShardMessage>>
+) -> (Vec<mpsc::Sender<ShardMessage>>, JoinSet<u64>)
 where
     T: Flow,
 {
     debug!("Creating {} sharded FlowTables...", num_shards);
+    let mut workers = JoinSet::new();
     let mut shard_senders = Vec::with_capacity(num_shards as usize);
     for shard in 0..num_shards {
         let (tx, mut rx) = mpsc::channel::<ShardMessage>(SHARD_QUEUE_CAPACITY);
@@ -638,10 +647,12 @@ where
             expiration_check_interval,
         );
 
-        tokio::spawn(async move {
+        workers.spawn(async move {
+            let mut processed = 0;
             while let Some(message) = rx.recv().await {
                 match message {
                     ShardMessage::Packets(packets) => {
+                        processed += packets.len() as u64;
                         for packet in packets {
                             flow_table
                                 .process_packet_without_expiration_scan(&packet)
@@ -659,10 +670,11 @@ where
                     }
                 }
             }
+            processed
         });
         shard_senders.push(tx);
     }
     debug!("Sharded FlowTables created");
 
-    shard_senders
+    (shard_senders, workers)
 }

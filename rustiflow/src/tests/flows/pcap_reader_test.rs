@@ -123,6 +123,7 @@ mod tests {
             error.contains(&format!("corrupt record at offset {corrupt_offset}")),
             "{error}"
         );
+        assert!(rx.is_closed(), "a shard outlived the failed capture");
         let mut flow_keys = Vec::new();
         while let Some(flow) = rx.recv().await {
             flow_keys.push(flow.basic_flow.flow_key);
@@ -181,6 +182,7 @@ mod tests {
             read_pcap_file::<RustiFlow>(path.to_str().unwrap(), tx, threads, 3600, 120, None, 60)
                 .await
                 .unwrap();
+            assert!(rx.is_closed(), "a shard outlived the capture");
             let mut rows = Vec::new();
             let mut idle_count = 0;
             while let Some(flow) = rx.recv().await {
