@@ -148,7 +148,7 @@ where
     /// Processes a packet when the caller schedules expiration scans separately.
     pub(crate) async fn process_packet_without_expiration_scan(&mut self, packet: &PacketFeatures) {
         let lookup = self.packet_lookup(packet);
-        self.apply_lookup(packet, lookup).await;
+        self.apply_lookup(packet, lookup, []).await;
     }
 
     fn packet_lookup(&self, packet: &PacketFeatures) -> PacketLookup {
@@ -187,6 +187,20 @@ where
         packets: &[PacketFeatures],
         canonicalizer: &mut BatchCanonicalizer,
     ) {
+        // A queue dominated by one flow often delivers long runs of
+        // adjacent packets for the same key. Keep their table entry live
+        // until a key change, export or scheduled sweep.
+        let mut packets = packets;
+        while let [first, second, ..] = packets {
+            let lookup = self.packet_lookup(first);
+            if lookup.key != second.flow_key_value().canonical() {
+                break;
+            }
+            self.check_and_export_expired_flows(first.timestamp_us)
+                .await;
+            let consumed = self.apply_lookup(first, lookup, &packets[1..]).await;
+            packets = &packets[consumed..];
+        }
         #[cfg(all(feature = "staged-flow-lookup", target_arch = "x86_64"))]
         if self.staged_lookup {
             self.process_staged_batch(packets, staged_lookup::Sweep::PerPacket)
@@ -210,7 +224,7 @@ where
                     #[cfg(feature = "staged-flow-lookup")]
                     bucket_hint: None,
                 };
-                self.apply_lookup(packet, lookup).await;
+                self.apply_lookup(packet, lookup, []).await;
             }
             return;
         }
@@ -219,14 +233,24 @@ where
         }
     }
 
-    async fn apply_lookup(&mut self, packet: &PacketFeatures, lookup: PacketLookup) {
+    /// Reuse an occupied entry for adjacent packets of either direction.
+    /// The caller checks the first sweep boundary. An empty array of
+    /// successors specializes this to a single update for ordinary lookups.
+    async fn apply_lookup<'a>(
+        &mut self,
+        mut packet: &'a PacketFeatures,
+        mut lookup: PacketLookup,
+        following: impl IntoIterator<Item = &'a PacketFeatures>,
+    ) -> usize {
+        let mut following = following.into_iter();
+        let mut consumed = 1;
         let PacketLookup {
             key: biflow_key,
-            orientation,
             #[cfg(feature = "staged-flow-lookup")]
             hash,
             #[cfg(feature = "staged-flow-lookup")]
             bucket_hint,
+            ..
         } = lookup;
         // An earlier packet or expiration sweep may have moved or removed the
         // entry. Validate the hinted slot against the full key before using it.
@@ -249,7 +273,7 @@ where
             Entry::Vacant(_) => Err(()),
         };
         match occupied {
-            Ok(mut occupied) => {
+            Ok(mut occupied) => loop {
                 let entry = occupied.get_mut();
                 let (is_expired, cause) = entry.flow.is_expired(
                     packet.timestamp_us,
@@ -267,15 +291,33 @@ where
                     expired.flow.close_flow(packet.timestamp_us, cause);
                     self.output.export(expired.flow).await;
                     self.create_and_insert_flow(packet, lookup).await;
-                    return;
+                    return consumed;
                 }
 
-                let is_forward = entry.forward_orientation == orientation;
+                let is_forward = entry.forward_orientation == lookup.orientation;
                 match Self::apply_packet_to_flow(entry, packet, is_forward, self.early_export_us) {
-                    FlowUpdate::Active => {}
+                    FlowUpdate::Active => {
+                        let Some(next) = following.next() else {
+                            break;
+                        };
+                        if self
+                            .next_check_time_us
+                            .is_none_or(|t| next.timestamp_us >= t)
+                        {
+                            break;
+                        }
+                        let (key, direction) = next.flow_key_value().canonicalize();
+                        if key != biflow_key {
+                            break;
+                        }
+                        packet = next;
+                        lookup.orientation = direction;
+                        consumed += 1;
+                    }
                     FlowUpdate::EarlyExport => {
                         let snapshot = Self::snapshot(&entry.flow, packet.timestamp_us);
                         self.output.export(snapshot).await;
+                        break;
                     }
                     FlowUpdate::Terminated => {
                         #[cfg(feature = "staged-flow-lookup")]
@@ -286,13 +328,15 @@ where
                         self.deadlines
                             .remove(&biflow_key, terminated.deadline_bucket);
                         self.output.export(terminated.flow).await;
+                        break;
                     }
                 }
-            }
+            },
             Err(_) => {
                 self.create_and_insert_flow(packet, lookup).await;
             }
         }
+        consumed
     }
 
     /// Create a flow for the given packet and insert it unless it terminated immediately.

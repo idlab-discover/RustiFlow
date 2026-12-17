@@ -199,6 +199,63 @@ mod tests {
         ]
     }
 
+    #[tokio::test]
+    async fn repeated_keys_match_scalar_updates_across_exports_and_key_reuse() {
+        use crate::{flow_table::BatchCanonicalizer, packet_features::RST_FLAG, Flow};
+        use std::num::NonZeroU64;
+
+        async fn rows(packets: &[PacketFeatures], batch: Option<usize>) -> Vec<String> {
+            let (tx, mut rx) = mpsc::channel::<RustiFlow>(packets.len() * 2);
+            let mut table = FlowTable::new(12, 2, NonZeroU64::new(1), tx, 5);
+            if let Some(size) = batch {
+                let mut keys = BatchCanonicalizer::new(true);
+                for chunk in packets.chunks(size) {
+                    table.process_batch(chunk, &mut keys).await;
+                }
+            } else {
+                for packet in packets {
+                    table.process_packet(packet).await;
+                }
+            }
+            table
+                .export_all_flows(packets.last().unwrap().timestamp_us)
+                .await;
+            drop(table);
+            let mut result = Vec::new();
+            while let Some(flow) = rx.recv().await {
+                result.push(flow.dump());
+            }
+            result
+        }
+
+        let mut packets = Vec::new();
+        for (family, start) in [(Family::Ipv4, 0), (Family::Ipv6, 6_000_000)] {
+            let mut segments = clean_connection(u32::MAX - 3, 10);
+            segments.extend([
+                segment(1_000, ClientToServer, ACK_FLAG, 1, 2, 1),
+                segment(2_000, ServerToClient, ACK_FLAG, 2, 2, 0),
+                // Expire before the next sweep. The replacement starts in reverse.
+                segment(3_100_000, ServerToClient, ACK_FLAG, 5, 6, 1),
+                segment(4_100_000, ClientToServer, ACK_FLAG, 6, 6, 1),
+                segment(5_000_000, ServerToClient, ACK_FLAG, 6, 7, 0),
+                segment(5_100_000, ClientToServer, RST_FLAG, 7, 7, 0),
+                segment(5_200_000, ServerToClient, SYN_FLAG | ACK_FLAG, 1, 1, 0),
+            ]);
+            for mut arrival in segments {
+                arrival.timestamp_us += start;
+                packets.push(decode(family, &arrival));
+            }
+        }
+        let expected = rows(&packets, None).await;
+        for size in 1..=packets.len() {
+            assert_eq!(
+                rows(&packets, Some(size)).await,
+                expected,
+                "batch size {size}"
+            );
+        }
+    }
+
     fn expected_clean_close(family: Family) -> FlowSummary {
         FlowSummary {
             source_ip: client_ip(family),
