@@ -48,8 +48,38 @@ impl TcpCloseStyle {
 }
 
 /// A basic flow that stores the basic features of a flow.
+/// A table hit usually needs the timestamps, expiry state and ACK tracking.
+/// Keep identifiers and teardown-only state after the common path.
+#[repr(C)]
 #[derive(Clone)]
 pub struct BasicFlow {
+    /// The first timestamp of the flow.
+    pub first_timestamp_us: i64,
+    /// The last timestamp of the flow.
+    pub last_timestamp_us: i64,
+    /// The protocol of the flow.
+    pub protocol: u8,
+    /// The reason this flow expired.
+    pub flow_expire_cause: FlowExpireCause,
+    pub(crate) state_fwd: FlowState,
+    pub(crate) state_bwd: FlowState,
+    saw_syn_fwd: bool,
+    saw_syn_ack_bwd: bool,
+    pub tcp_handshake_completed: bool,
+    pub tcp_reset_before_handshake: bool,
+    pub tcp_reset_after_handshake: bool,
+    pub tcp_close_style: TcpCloseStyle,
+    saw_fin_fwd: bool,
+    saw_fin_bwd: bool,
+    highest_ack_fwd: Option<u32>,
+    highest_ack_bwd: Option<u32>,
+    handshake_ack_fwd: Option<u32>,
+    expected_handshake_ack_seq_fwd: Option<u32>,
+    expected_ack_seq_fwd: Option<u32>,
+    expected_ack_seq_bwd: Option<u32>,
+    fin_ack_fwd: Option<u32>,
+    fin_ack_bwd: Option<u32>,
+
     /// The unique identifier of the flow.
     pub flow_key: String,
     /// The destination IP address of the flow.
@@ -60,34 +90,6 @@ pub struct BasicFlow {
     pub port_destination: u16,
     /// The source port of the flow.
     pub port_source: u16,
-    /// The protocol of the flow.
-    pub protocol: u8,
-    /// The first timestamp of the flow.
-    pub first_timestamp_us: i64, // Microseconds since epoch
-    /// The last timestamp of the flow.
-    pub last_timestamp_us: i64,
-    /// The reason this flow expired
-    pub flow_expire_cause: FlowExpireCause,
-
-    // Tracking TCP Flow Termination
-    pub(crate) state_fwd: FlowState,
-    pub(crate) state_bwd: FlowState,
-    expected_ack_seq_fwd: Option<u32>,
-    expected_ack_seq_bwd: Option<u32>,
-    saw_syn_fwd: bool,
-    saw_syn_ack_bwd: bool,
-    expected_handshake_ack_seq_fwd: Option<u32>,
-    pub tcp_handshake_completed: bool,
-    pub tcp_reset_before_handshake: bool,
-    pub tcp_reset_after_handshake: bool,
-    pub tcp_close_style: TcpCloseStyle,
-    saw_fin_fwd: bool,
-    saw_fin_bwd: bool,
-    highest_ack_fwd: Option<u32>,
-    highest_ack_bwd: Option<u32>,
-    fin_ack_fwd: Option<u32>,
-    fin_ack_bwd: Option<u32>,
-    handshake_ack_fwd: Option<u32>,
 }
 
 impl BasicFlow {

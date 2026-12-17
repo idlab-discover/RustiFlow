@@ -38,10 +38,12 @@ enum FlowUpdate {
 }
 
 /// A tracked flow, stored under its canonical biflow key.
+/// Keep the orientation with the key. A hit can then check direction without
+/// loading the far end of a large entry.
+#[repr(C)]
 struct FlowEntry<T> {
     #[cfg(feature = "staged-flow-lookup")]
     key: FlowKey,
-    flow: T,
     /// Orientation of the initiator inferred at creation; packets with the same
     /// orientation travel in the flow's forward direction.
     forward_orientation: KeyOrientation,
@@ -50,6 +52,7 @@ struct FlowEntry<T> {
     next_early_export_us: i64,
     #[cfg(feature = "experiment-deadline-index")]
     deadline_bucket: Option<DeadlineBucket>,
+    flow: T,
 }
 
 pub struct FlowTable<T> {
