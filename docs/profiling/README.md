@@ -73,6 +73,11 @@ to try larger batches. At 88 bytes per packet and the default 512 queue
 slots, a full shard queue can then hold 88 MiB of packet data. Allow
 additional memory for source queues, spare buffers and active flows.
 
+For the x86-64 staged lookup trial, add `--features staged-flow-lookup`
+when building RustiFlow and prefix the runner with
+`RUSTIFLOW_EXPERIMENT_STAGED_FLOW_LOOKUP=1`. The runner passes the switch
+to the capture process. Leave it unset for the control run.
+
 ### Generating more distinct flows per send
 
 When the sender limits the veth rate, try `--fanout 32`. This requires

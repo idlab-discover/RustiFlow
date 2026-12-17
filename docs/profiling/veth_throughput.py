@@ -124,6 +124,7 @@ def main():
             "-v", f"{work}:/bench:ro", "-v", f"{binary}:/rustiflow:ro", "-v", f"{objects}:/objects:ro",
             "-e", "RUSTIFLOW_EBPF_DIR=/objects", "-e", "RUST_LOG=info",
             "-e", "RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE",
+            "-e", "RUSTIFLOW_EXPERIMENT_STAGED_FLOW_LOOKUP",
             "archlinux:base", "bash", "-c", TRIAL, "trial", args.capture_cpus,
             str(args.senders), str(args.passes), str(args.frame_bytes), str(seeds),
             "both" if args.both_hooks else "ingress", str(args.fanout),
