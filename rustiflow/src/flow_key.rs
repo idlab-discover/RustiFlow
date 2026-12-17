@@ -105,6 +105,9 @@ impl ShardSelector {
     /// Canonicalize only the hash input. The table still checks full flow keys.
     #[inline]
     pub fn shard_index(&self, key: FlowKey) -> usize {
+        if self.shard_count.get() == 1 {
+            return 0;
+        }
         let hash = match (key.source.ip, key.destination.ip) {
             (IpAddr::V4(src), IpAddr::V4(dst)) => {
                 // Each endpoint fits in 48 bits. Sort with a single integer

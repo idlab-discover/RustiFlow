@@ -54,14 +54,16 @@ mod tests {
             IpAddr::V6(Ipv6Addr::LOCALHOST),
             IpAddr::V6(Ipv6Addr::from_bits(u128::MAX)),
         ];
-        let selector = ShardSelector::new(std::num::NonZeroUsize::new(13).unwrap());
-        for src in addresses {
-            for dst in addresses {
-                for (a, b) in [(0, 0), (0, u16::MAX), (443, 55_000)] {
-                    let key = build_packet(src, a, dst, b).flow_key_value();
-                    let shard = selector.shard_index(key);
-                    assert!(shard < 13);
-                    assert_eq!(shard, selector.shard_index(key.reverse()), "{key}");
+        for count in [1, 13] {
+            let selector = ShardSelector::new(std::num::NonZeroUsize::new(count).unwrap());
+            for src in addresses {
+                for dst in addresses {
+                    for (a, b) in [(0, 0), (0, u16::MAX), (443, 55_000)] {
+                        let key = build_packet(src, a, dst, b).flow_key_value();
+                        let shard = selector.shard_index(key);
+                        assert!(shard < count);
+                        assert_eq!(shard, selector.shard_index(key.reverse()), "{key}");
+                    }
                 }
             }
         }
