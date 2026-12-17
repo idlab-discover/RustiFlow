@@ -139,8 +139,8 @@ mod tests {
     struct FlowSummary {
         source_ip: IpAddr,
         source_port: u16,
-        packets: u32,
-        fwd_packets: u32,
+        packets: i64,
+        fwd_packets: i64,
         duration_us: i64,
         handshake_completed: bool,
         expire_cause: FlowExpireCause,

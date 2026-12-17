@@ -3,7 +3,7 @@ use crate::{flows::util::FlowExpireCause, packet_features::PacketFeatures};
 
 use super::util::{safe_per_second_rate, FeatureStats, FlowFeature};
 
-const MIN_BULK_PACKETS: u32 = 4;
+const MIN_BULK_PACKETS: i64 = 4;
 const BULK_IDLE_US: i64 = 1_000_000;
 
 #[derive(Clone)]
@@ -12,7 +12,7 @@ struct BulkState {
     // Timestamps retain integer microseconds from PacketFeatures.
     start_time: i64,
     last_time: i64,
-    packet_count: u32,
+    packet_count: i64,
     size: u64,
 }
 

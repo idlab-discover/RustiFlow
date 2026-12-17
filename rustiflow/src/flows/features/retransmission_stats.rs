@@ -14,8 +14,8 @@ const MAX_SEQUENCE_RANGES: usize = 1024;
 
 #[derive(Clone)]
 pub struct RetransmissionStats {
-    pub fwd_retransmission_count: u32,
-    pub bwd_retransmission_count: u32,
+    pub fwd_retransmission_count: i64,
+    pub bwd_retransmission_count: i64,
     fwd_history: SequenceHistory,
     bwd_history: SequenceHistory,
 }
@@ -111,7 +111,7 @@ impl RetransmissionStats {
         }
     }
 
-    fn update_direction(history: &mut SequenceHistory, count: &mut u32, packet: &PacketFeatures) {
+    fn update_direction(history: &mut SequenceHistory, count: &mut i64, packet: &PacketFeatures) {
         let length = u32::from(packet.data_length)
             + u32::from(packet.flags & SYN_FLAG != 0)
             + u32::from(packet.flags & FIN_FLAG != 0);

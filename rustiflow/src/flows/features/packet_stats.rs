@@ -57,7 +57,7 @@ impl PacketLengthStats {
         self.fwd_packet_len.get_total() + self.bwd_packet_len.get_total()
     }
 
-    pub fn flow_count(&self) -> u32 {
+    pub fn flow_count(&self) -> i64 {
         self.fwd_packet_len.get_count() + self.bwd_packet_len.get_count()
     }
 

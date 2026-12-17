@@ -11,7 +11,7 @@ mod tests {
     };
 
     /// Replays a small workload and summarizes what reached the exporter.
-    async fn replay_and_summarize(ipv6: bool) -> (usize, u32, u32, bool) {
+    async fn replay_and_summarize(ipv6: bool) -> (usize, i64, i64, bool) {
         let replay_args = ReplayBenchArgs {
             packets: NonZeroU64::new(20_000).unwrap(),
             flows: 300,

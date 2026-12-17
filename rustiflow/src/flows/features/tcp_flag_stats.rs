@@ -12,23 +12,23 @@ use super::util::FlowFeature;
 #[derive(Clone)]
 pub struct TcpFlagStats {
     /// The number of flags in the forward direction.
-    pub fwd_fin_flag_count: u32,
-    pub fwd_syn_flag_count: u32,
-    pub fwd_rst_flag_count: u32,
-    pub fwd_psh_flag_count: u32,
-    pub fwd_ack_flag_count: u32,
-    pub fwd_urg_flag_count: u32,
-    pub fwd_cwr_flag_count: u32,
-    pub fwd_ece_flag_count: u32,
+    pub fwd_fin_flag_count: i64,
+    pub fwd_syn_flag_count: i64,
+    pub fwd_rst_flag_count: i64,
+    pub fwd_psh_flag_count: i64,
+    pub fwd_ack_flag_count: i64,
+    pub fwd_urg_flag_count: i64,
+    pub fwd_cwr_flag_count: i64,
+    pub fwd_ece_flag_count: i64,
     /// The number of flags in the backward direction.
-    pub bwd_fin_flag_count: u32,
-    pub bwd_syn_flag_count: u32,
-    pub bwd_rst_flag_count: u32,
-    pub bwd_psh_flag_count: u32,
-    pub bwd_ack_flag_count: u32,
-    pub bwd_urg_flag_count: u32,
-    pub bwd_cwr_flag_count: u32,
-    pub bwd_ece_flag_count: u32,
+    pub bwd_fin_flag_count: i64,
+    pub bwd_syn_flag_count: i64,
+    pub bwd_rst_flag_count: i64,
+    pub bwd_psh_flag_count: i64,
+    pub bwd_ack_flag_count: i64,
+    pub bwd_urg_flag_count: i64,
+    pub bwd_cwr_flag_count: i64,
+    pub bwd_ece_flag_count: i64,
 }
 
 impl TcpFlagStats {
@@ -92,23 +92,23 @@ impl TcpFlagStats {
 impl FlowFeature for TcpFlagStats {
     fn update(&mut self, packet: &PacketFeatures, is_forward: bool, _last_timestamp_us: i64) {
         if is_forward {
-            self.fwd_fin_flag_count += u32::from(packet.has_flag(FIN_FLAG));
-            self.fwd_syn_flag_count += u32::from(packet.has_flag(SYN_FLAG));
-            self.fwd_rst_flag_count += u32::from(packet.has_flag(RST_FLAG));
-            self.fwd_psh_flag_count += u32::from(packet.has_flag(PSH_FLAG));
-            self.fwd_ack_flag_count += u32::from(packet.has_flag(ACK_FLAG));
-            self.fwd_urg_flag_count += u32::from(packet.has_flag(URG_FLAG));
-            self.fwd_cwr_flag_count += u32::from(packet.has_flag(CWR_FLAG));
-            self.fwd_ece_flag_count += u32::from(packet.has_flag(ECE_FLAG));
+            self.fwd_fin_flag_count += i64::from(packet.has_flag(FIN_FLAG));
+            self.fwd_syn_flag_count += i64::from(packet.has_flag(SYN_FLAG));
+            self.fwd_rst_flag_count += i64::from(packet.has_flag(RST_FLAG));
+            self.fwd_psh_flag_count += i64::from(packet.has_flag(PSH_FLAG));
+            self.fwd_ack_flag_count += i64::from(packet.has_flag(ACK_FLAG));
+            self.fwd_urg_flag_count += i64::from(packet.has_flag(URG_FLAG));
+            self.fwd_cwr_flag_count += i64::from(packet.has_flag(CWR_FLAG));
+            self.fwd_ece_flag_count += i64::from(packet.has_flag(ECE_FLAG));
         } else {
-            self.bwd_fin_flag_count += u32::from(packet.has_flag(FIN_FLAG));
-            self.bwd_syn_flag_count += u32::from(packet.has_flag(SYN_FLAG));
-            self.bwd_rst_flag_count += u32::from(packet.has_flag(RST_FLAG));
-            self.bwd_psh_flag_count += u32::from(packet.has_flag(PSH_FLAG));
-            self.bwd_ack_flag_count += u32::from(packet.has_flag(ACK_FLAG));
-            self.bwd_urg_flag_count += u32::from(packet.has_flag(URG_FLAG));
-            self.bwd_cwr_flag_count += u32::from(packet.has_flag(CWR_FLAG));
-            self.bwd_ece_flag_count += u32::from(packet.has_flag(ECE_FLAG));
+            self.bwd_fin_flag_count += i64::from(packet.has_flag(FIN_FLAG));
+            self.bwd_syn_flag_count += i64::from(packet.has_flag(SYN_FLAG));
+            self.bwd_rst_flag_count += i64::from(packet.has_flag(RST_FLAG));
+            self.bwd_psh_flag_count += i64::from(packet.has_flag(PSH_FLAG));
+            self.bwd_ack_flag_count += i64::from(packet.has_flag(ACK_FLAG));
+            self.bwd_urg_flag_count += i64::from(packet.has_flag(URG_FLAG));
+            self.bwd_cwr_flag_count += i64::from(packet.has_flag(CWR_FLAG));
+            self.bwd_ece_flag_count += i64::from(packet.has_flag(ECE_FLAG));
         }
     }
 

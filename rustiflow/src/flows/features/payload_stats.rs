@@ -8,8 +8,8 @@ pub struct PayloadLengthStats {
     pub payload_len: FeatureStats<u16>,
     pub fwd_payload_len: FeatureStats<u16>,
     pub bwd_payload_len: FeatureStats<u16>,
-    pub fwd_non_zero_payload_packets: u32,
-    pub bwd_non_zero_payload_packets: u32,
+    pub fwd_non_zero_payload_packets: i64,
+    pub bwd_non_zero_payload_packets: i64,
 }
 
 impl PayloadLengthStats {

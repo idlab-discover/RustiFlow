@@ -36,7 +36,9 @@ pub struct FeatureStats<T = f64> {
     max: T,
     mean: f64,
     m2: f64,
-    count: u32,
+    // Match the integer export type. A single busy flow can pass 2^32
+    // packets before the default one-hour active timeout.
+    count: i64,
 }
 
 impl FeatureStats {
@@ -99,7 +101,7 @@ impl<T: Copy + PartialOrd + Into<f64>> FeatureStats<T> {
         }
     }
 
-    pub fn get_count(&self) -> u32 {
+    pub fn get_count(&self) -> i64 {
         self.count
     }
 
@@ -147,7 +149,7 @@ pub fn safe_div(numerator: f64, denominator: f64) -> f64 {
 }
 
 /// Safely performs integer division, returning 0.0 if denominator is 0
-pub fn safe_div_int(numerator: u32, denominator: u32) -> f64 {
+pub fn safe_div_int(numerator: i64, denominator: i64) -> f64 {
     if denominator == 0 {
         0.0
     } else {
@@ -158,4 +160,32 @@ pub fn safe_div_int(numerator: u32, denominator: u32) -> f64 {
 /// Safely calculates per-second rate, handling zero duration
 pub fn safe_per_second_rate(value: f64, duration_usec: f64) -> f64 {
     safe_div(value, duration_usec / 1_000_000.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flows::features::packet_stats::PacketLengthStats;
+
+    #[test]
+    fn packet_counts_cross_the_32_bit_boundary() {
+        let mut lengths = PacketLengthStats::new();
+        // Seed the state reached by a long run of packets with length 64.
+        let mut sample = FeatureStats::for_u16();
+        sample.add_value(64);
+        sample.count = i64::from(u32::MAX);
+        sample.total = 64.0 * f64::from(u32::MAX);
+        lengths.fwd_packet_len = sample;
+        lengths.bwd_packet_len.add_value(64);
+        assert_eq!(lengths.flow_count(), 1 << 32);
+        lengths.fwd_packet_len.add_value(64);
+        assert_eq!(
+            (
+                lengths.flow_count(),
+                lengths.flow_mean(),
+                lengths.flow_std()
+            ),
+            ((1 << 32) + 1, 64.0, 0.0),
+        );
+    }
 }

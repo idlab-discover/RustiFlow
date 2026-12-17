@@ -76,7 +76,7 @@ mod tests {
                     flow.icmp_stats.echo_request_count,
                     flow.icmp_stats.echo_reply_count
                 ),
-                (u32::from(is_icmp), u32::from(is_icmp))
+                (i64::from(is_icmp), i64::from(is_icmp))
             );
             for (headers, row) in [
                 (RustiFlow::get_features(), flow.dump()),

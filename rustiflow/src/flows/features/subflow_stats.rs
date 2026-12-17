@@ -7,24 +7,19 @@ const SUBFLOW_TIMEOUT: i64 = 1_000_000; // 1s
 
 #[derive(Clone)]
 pub struct SubflowStats {
-    pub subflow_count: u32,
-    seen_packet: bool,
+    pub subflow_count: i64,
 }
 
 impl SubflowStats {
     pub fn new() -> Self {
-        SubflowStats {
-            subflow_count: 0,
-            seen_packet: false,
-        }
+        SubflowStats { subflow_count: 0 }
     }
 }
 
 impl FlowFeature for SubflowStats {
     fn update(&mut self, packet: &PacketFeatures, _is_forward: bool, last_timestamp_us: i64) {
-        if !self.seen_packet {
+        if self.subflow_count == 0 {
             self.subflow_count = 1;
-            self.seen_packet = true;
             return;
         }
 

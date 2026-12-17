@@ -16,10 +16,10 @@ struct AckObservation {
 
 #[derive(Clone)]
 pub struct TcpQualityStats {
-    pub fwd_duplicate_ack_count: u32,
-    pub bwd_duplicate_ack_count: u32,
-    pub fwd_zero_window_count: u32,
-    pub bwd_zero_window_count: u32,
+    pub fwd_duplicate_ack_count: i64,
+    pub bwd_duplicate_ack_count: i64,
+    pub fwd_zero_window_count: i64,
+    pub bwd_zero_window_count: i64,
     last_fwd_ack: Option<AckObservation>,
     last_bwd_ack: Option<AckObservation>,
 }
@@ -42,7 +42,7 @@ impl TcpQualityStats {
 
     fn update_duplicate_ack_state(
         last_ack: &mut Option<AckObservation>,
-        duplicate_ack_count: &mut u32,
+        duplicate_ack_count: &mut i64,
         packet: &PacketFeatures,
     ) {
         if !Self::is_duplicate_ack_candidate(packet) {

@@ -9,10 +9,10 @@ pub struct IcmpStats {
     pub first_packet: bool,
     pub icmp_type: Option<u8>,
     pub icmp_code: Option<u8>,
-    pub echo_request_count: u32,
-    pub echo_reply_count: u32,
-    pub error_count: u32,
-    pub destination_unreachable_count: u32,
+    pub echo_request_count: i64,
+    pub echo_reply_count: i64,
+    pub error_count: i64,
+    pub destination_unreachable_count: i64,
 }
 
 impl IcmpStats {

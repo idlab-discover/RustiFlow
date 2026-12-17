@@ -361,7 +361,7 @@ mod tests {
         let expected_std = population_std(&values);
 
         for stats in [&forward, &reverse] {
-            assert_eq!(stats.get_count(), values.len() as u32);
+            assert_eq!(stats.get_count(), values.len() as i64);
             assert!((stats.get_total() - expected_total).abs() < f64::EPSILON);
             assert!((stats.get_mean() - expected_mean).abs() < f64::EPSILON);
             assert!((stats.get_std() - expected_std).abs() < f64::EPSILON);
