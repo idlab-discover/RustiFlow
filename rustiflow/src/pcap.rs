@@ -689,11 +689,7 @@ where
                 match message {
                     ShardMessage::Packets(packets) => {
                         processed += packets.len() as u64;
-                        for packet in packets {
-                            flow_table
-                                .process_packet_without_expiration_scan(&packet)
-                                .await;
-                        }
+                        flow_table.process_offline_batch(&packets).await;
                     }
                     ShardMessage::Expire(timestamp_us) => {
                         flow_table.export_expired_flows(timestamp_us).await;

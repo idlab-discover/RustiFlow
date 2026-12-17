@@ -163,6 +163,23 @@ where
         }
     }
 
+    /// Offline workers receive explicit capture-clock sweeps between batches.
+    pub(crate) async fn process_offline_batch(&mut self, packets: &[PacketFeatures]) {
+        #[cfg(all(
+            feature = "staged-flow-lookup",
+            target_os = "linux",
+            target_arch = "x86_64"
+        ))]
+        if self.staged_lookup {
+            self.process_staged_batch(packets, staged_lookup::Sweep::External)
+                .await;
+            return;
+        }
+        for packet in packets {
+            self.process_packet_without_expiration_scan(packet).await;
+        }
+    }
+
     /// Processes one already ordered realtime shard batch.
     #[cfg(target_os = "linux")]
     pub(crate) async fn process_batch(
@@ -172,7 +189,8 @@ where
     ) {
         #[cfg(all(feature = "staged-flow-lookup", target_arch = "x86_64"))]
         if self.staged_lookup {
-            self.process_staged_batch(packets).await;
+            self.process_staged_batch(packets, staged_lookup::Sweep::PerPacket)
+                .await;
             return;
         }
         if let Some(orientations) = canonicalizer.prepare(packets) {

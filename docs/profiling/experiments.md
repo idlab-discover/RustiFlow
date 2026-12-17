@@ -54,6 +54,11 @@ history: `git show 2cd5df81:docs/profiling/overnight-<name>.md`.
    (four alternating 20-million-event trials per version, Parquet to
    `/dev/null`). The default table still won at 4,096 flows on nuccore,
    60.27 versus 52.73 Mpps. This remains opt-in.
+   The same switch enables prefetch in pcap batches. Offline workers
+   still wait for the reader's shared expiration sweeps. With one shard
+   and the two-million-frame mixed fixture, staged pcap updates raised
+   throughput from 8.08 to 9.26 Mpps on the Ryzen and 8.63 to 10.82 on
+   nuccore. At the default five shards the reader limited throughput.
 6. **Deadline index.** With one-second expiration checks, ordered mostly-live
    replay rose from 2.10 to 3.02 Mpps and churn from 1.40 to 1.82 Mpps. At the
    default 60-second interval it cost 6.8% more cycles per packet and ran 4.6%

@@ -9,6 +9,11 @@ const LOOKAHEAD: usize = 3;
 // statistics on x86-64, leaving the colder tail to demand loads.
 const PREFETCH_BYTES: usize = 11 * 64;
 
+pub(super) enum Sweep {
+    External,
+    PerPacket,
+}
+
 impl<T: Flow> FlowTable<T> {
     fn stage_lookup(&self, packet: &PacketFeatures) -> PacketLookup {
         let mut lookup = self.packet_lookup(packet);
@@ -27,7 +32,7 @@ impl<T: Flow> FlowTable<T> {
         lookup
     }
 
-    pub(super) async fn process_staged_batch(&mut self, packets: &[PacketFeatures]) {
+    pub(super) async fn process_staged_batch(&mut self, packets: &[PacketFeatures], sweep: Sweep) {
         // Stage packet i + LOOKAHEAD before applying packet i. Only keys and
         // bucket indices survive a table mutation, never entry references.
         let mut future = packets.iter();
@@ -37,8 +42,10 @@ impl<T: Flow> FlowTable<T> {
             let next = future.next().map(|packet| self.stage_lookup(packet));
             let lookup = std::mem::replace(&mut pending[index % LOOKAHEAD], next)
                 .expect("each packet was staged once");
-            self.check_and_export_expired_flows(packet.timestamp_us)
-                .await;
+            if let Sweep::PerPacket = sweep {
+                self.check_and_export_expired_flows(packet.timestamp_us)
+                    .await;
+            }
             self.apply_lookup(packet, lookup).await;
         }
     }
@@ -92,7 +99,7 @@ mod tests {
             packet(1, 2_100_000), // final pending lookup
         ];
         if staged {
-            table.process_staged_batch(&batch).await;
+            table.process_staged_batch(&batch, Sweep::PerPacket).await;
         } else {
             for packet in &batch {
                 table.process_packet(packet).await;
@@ -119,8 +126,10 @@ mod tests {
         let mut lookup = table.packet_lookup(&second);
         lookup.bucket_hint = Some(wrong_slot);
         table.apply_lookup(&second, lookup).await;
-        table.process_staged_batch(&[]).await;
-        table.process_staged_batch(&[packet(2, 2)]).await;
+        table.process_staged_batch(&[], Sweep::PerPacket).await;
+        table
+            .process_staged_batch(&[packet(2, 2)], Sweep::PerPacket)
+            .await;
         table.export_all_flows(2).await;
         drop(table);
         let mut counts = Vec::new();
@@ -131,6 +140,29 @@ mod tests {
             ));
         }
         assert_eq!(counts, [(first.source_ip, 1), (second.source_ip, 2)]);
+    }
+
+    #[tokio::test]
+    async fn staged_offline_batches_wait_for_the_shared_sweep() {
+        let (sender, mut receiver) = mpsc::channel(4);
+        let mut table = FlowTable::<RustiFlow>::new(60, 2, None, sender, 1);
+        table.staged_lookup = true;
+        // A shard-local scan at five seconds would split flow 1 before
+        // its late packet. Offline sweeps arrive as separate messages.
+        table
+            .process_offline_batch(&[packet(1, 0), packet(2, 5_000_000), packet(1, 500_000)])
+            .await;
+        assert!(receiver.is_empty());
+        table.export_expired_flows(5_000_000).await;
+        let flow = receiver.try_recv().unwrap();
+        assert_eq!(
+            (
+                flow.packet_len_stats.flow_count(),
+                flow.basic_flow.flow_expire_cause
+            ),
+            (2, FlowExpireCause::IdleTimeout)
+        );
+        assert!(receiver.is_empty());
     }
 
     #[tokio::test]
