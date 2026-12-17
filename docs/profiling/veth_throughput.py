@@ -39,7 +39,7 @@ for i in {1..300}; do
     sleep 0.02
 done
 grep -q 'Waiting for Ctrl-C' /tmp/capture.log
-/bench/sender "${@:2}" >&2
+taskset -c "$SENDER_CPUS" /bench/sender "${@:2}" >&2
 kill -INT "$pid"
 wait "$pid"
 echo "close_ns=$(/bench/sender)" >&2
@@ -98,13 +98,15 @@ def main():
     parser.add_argument("--flows", type=int, default=10_000, help="bidirectional flow count")
     parser.add_argument("--fanout", type=int, default=1, help="distinct port pairs per seed frame")
     parser.add_argument("--passes", type=int, default=500, help="two packets per flow per pass")
-    parser.add_argument("--senders", type=int, default=8, help="pin senders starting at CPU 0")
+    parser.add_argument("--senders", type=int, default=8, help="number of pinned senders")
+    parser.add_argument("--sender-cpus", help="taskset CPU list for senders (default: start at CPU 0)")
     parser.add_argument("--capture-cpus", default="8-15,24-31")
     args = parser.parse_args()
     args.mixed = args.mixed or args.ack_replies
     reply_bytes = HEADER_BYTES if args.ack_replies else args.frame_bytes
-    if not (62 <= args.frame_bytes <= 9014 and 1 <= args.passes <= 30_000 and 1 <= args.senders <= 16):
-        parser.error("requires 62–9014 bytes, 1–30000 passes and 1–16 senders")
+    if not (62 <= args.frame_bytes <= 9014 and 1 <= args.passes <= 30_000 and 1 <= args.senders <= 64):
+        parser.error("requires 62–9014 bytes, 1–30000 passes and 1–64 senders")
+    sender_cpus = args.sender_cpus or f"0-{args.senders - 1}"
     if args.mixed and args.frame_bytes <= HEADER_BYTES:
         parser.error("mixed traffic needs at least 75 bytes for IPv6 with TCP data")
     if not 1 <= args.fanout <= 128:
@@ -144,6 +146,7 @@ def main():
             "--sysctl", "net.ipv6.conf.all.disable_ipv6=1",
             "-v", f"{work}:/bench:ro", "-v", f"{binary}:/rustiflow:ro", "-v", f"{objects}:/objects:ro",
             "-e", "RUSTIFLOW_EBPF_DIR=/objects", "-e", "RUST_LOG=info",
+            "-e", f"SENDER_CPUS={sender_cpus}",
             "-e", "RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE",
             "-e", "RUSTIFLOW_EXPERIMENT_STAGED_FLOW_LOOKUP",
             "archlinux:base", "bash", "-c", TRIAL, "trial", args.capture_cpus,

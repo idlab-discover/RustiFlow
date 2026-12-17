@@ -42,6 +42,19 @@ and PERFMON and loads the TC classifiers on the capture peer. Use trusted
 binaries and objects. Override the defaults with `--binary` and `--objects`
 for paired trials. Choose a new output path per run.
 
+By default the sender pins one thread on each CPU starting at zero.
+`--sender-cpus` accepts a `taskset -c` list. The sender takes the first
+`--senders` available CPUs in numerical order, up to 64. Use `lscpu -e`
+to keep the two hardware threads of each core on the same side of the
+test. For instance, on a host with 16 cores and SMT siblings 16 CPUs
+apart, the following sends 300 million frames without cloning.
+
+```bash
+uv run --no-project --with duckdb python -B docs/profiling/veth_throughput.py \
+  --senders 26 --sender-cpus 0-12,16-28 --capture-cpus 13-15,29-31 \
+  --frame-bytes 1514 --mixed --passes 15000 target/standard.parquet
+```
+
 Each pass sends one packet in each direction of 10,000 synthetic flows, half
 IPv4 and half IPv6. Both directions enter through TC ingress by default.
 Add `--both-hooks` to send reverse packets through the capture interface's

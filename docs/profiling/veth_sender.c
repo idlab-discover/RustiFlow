@@ -16,7 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { batch = 128, max_workers = 16, max_header = 14 + 40 + 20, max_frame = 9014 };
+enum { batch = 128, max_workers = 64, max_header = 14 + 40 + 20, max_frame = 9014 };
 enum hook { ingress, egress, generator };
 static pthread_barrier_t ready;
 static unsigned char *frames;
@@ -27,6 +27,10 @@ static bool both_hooks, fanout, short_replies;
 struct tcp_segment {
     unsigned char *header;
     unsigned seq_delta, ack_delta;
+};
+
+struct worker {
+    int index, cpu;
 };
 
 static void check(int ok, const char *what) {
@@ -78,10 +82,10 @@ static int open_sender(enum hook hook) {
 }
 
 static void *send_frames(void *arg) {
-    int cpu = *(int *)arg;
+    struct worker worker = *(struct worker *)arg;
     cpu_set_t mask;
     CPU_ZERO(&mask);
-    CPU_SET(cpu, &mask);
+    CPU_SET(worker.cpu, &mask);
     check(sched_setaffinity(0, sizeof(mask), &mask) == 0, "affinity");
     int forward_fd = open_sender(fanout ? generator : ingress);
     int reverse_fd = both_hooks && !fanout ? open_sender(egress) : forward_fd;
@@ -93,7 +97,7 @@ static void *send_frames(void *arg) {
     check(iov && tcp, "allocation");
     int count = 0, segments = 0;
     for (int i = 0; i < 2 * flows; ++i) {
-        if ((i % flows / 2) % workers != cpu)
+        if ((i % flows / 2) % workers != worker.index)
             continue;
         // All bytes after the longest header are zero. Gather them from
         // one shared buffer so even a large flow set fits in memory.
@@ -168,12 +172,20 @@ int main(int argc, char **argv) {
     frames = mmap(NULL, st.st_size, PROT_READ | PROT_WRITE, MAP_PRIVATE, file, 0);
     check(frames != MAP_FAILED, "mmap");
     close(file);
+    // The launcher selects a possibly non-contiguous set of CPUs. Assign
+    // flow pairs by worker index, independently of the physical CPU numbers.
+    cpu_set_t allowed;
+    check(sched_getaffinity(0, sizeof(allowed), &allowed) == 0, "sender CPU set");
+    check(CPU_COUNT(&allowed) >= workers, "too few available sender CPUs");
     pthread_t threads[max_workers];
-    int cpus[max_workers];
+    struct worker assignments[max_workers];
     check(pthread_barrier_init(&ready, NULL, workers + 1) == 0, "barrier");
+    int cpu = 0;
     for (int i = 0; i < workers; ++i) {
-        cpus[i] = i;
-        check(pthread_create(&threads[i], NULL, send_frames, &cpus[i]) == 0, "thread");
+        while (!CPU_ISSET(cpu, &allowed))
+            ++cpu;
+        assignments[i] = (struct worker){i, cpu++};
+        check(pthread_create(&threads[i], NULL, send_frames, &assignments[i]) == 0, "thread");
     }
     // Exclude per-worker socket setup and construction of the frame vectors.
     // The second barrier releases every sender after we start the clock.
