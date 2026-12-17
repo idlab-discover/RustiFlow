@@ -55,6 +55,22 @@ impl FeatureStats<u16> {
     pub fn for_u16() -> Self {
         Self::empty(u16::MAX, u16::MIN)
     }
+
+    /// The mean of a nonempty constant run is its single value. Its
+    /// second moment about that mean is zero, independent of the count.
+    pub(super) fn repeated(value: u16, count: i64) -> Self {
+        if count == 0 {
+            return Self::for_u16();
+        }
+        Self {
+            count,
+            total: f64::from(value) * count as f64,
+            mean: f64::from(value),
+            m2: 0.0,
+            min: value,
+            max: value,
+        }
+    }
 }
 
 impl<T: Copy + PartialOrd + Into<f64>> FeatureStats<T> {

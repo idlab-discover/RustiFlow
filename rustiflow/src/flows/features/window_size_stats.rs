@@ -1,43 +1,37 @@
 use crate::flows::row::Record;
 use crate::{flows::util::FlowExpireCause, packet_features::PacketFeatures};
 
-use super::util::{FeatureStats, FlowFeature};
+use super::{
+    directional_stats::DirectionalStats,
+    util::{FeatureStats, FlowFeature},
+};
 
 #[derive(Clone)]
 pub struct WindowSizeStats {
-    pub fwd_init_window_size: u16,
-    pub bwd_init_window_size: u16,
-    pub window_size: FeatureStats<u16>,
-    pub fwd_window_size: FeatureStats<u16>,
-    pub bwd_window_size: FeatureStats<u16>,
+    fwd_init_window_size: Option<u16>,
+    bwd_init_window_size: Option<u16>,
+    windows: DirectionalStats,
 }
 
 impl WindowSizeStats {
     pub fn new() -> Self {
-        WindowSizeStats {
-            fwd_init_window_size: 0,
-            bwd_init_window_size: 0,
-            window_size: FeatureStats::for_u16(),
-            fwd_window_size: FeatureStats::for_u16(),
-            bwd_window_size: FeatureStats::for_u16(),
+        Self {
+            fwd_init_window_size: None,
+            bwd_init_window_size: None,
+            windows: DirectionalStats::new(),
         }
     }
 }
 
 impl FlowFeature for WindowSizeStats {
     fn update(&mut self, packet: &PacketFeatures, is_forward: bool, _last_timestamp_us: i64) {
-        self.window_size.add_value(packet.window_size);
-        if is_forward {
-            if self.fwd_window_size.get_count() == 0 {
-                self.fwd_init_window_size = packet.window_size;
-            }
-            self.fwd_window_size.add_value(packet.window_size);
+        let initial = if is_forward {
+            &mut self.fwd_init_window_size
         } else {
-            if self.bwd_window_size.get_count() == 0 {
-                self.bwd_init_window_size = packet.window_size;
-            }
-            self.bwd_window_size.add_value(packet.window_size);
-        }
+            &mut self.bwd_init_window_size
+        };
+        initial.get_or_insert(packet.window_size);
+        self.windows.add_value(packet.window_size, is_forward);
     }
 
     fn close(&mut self, _last_timestamp_us: i64, _cause: FlowExpireCause) {
@@ -45,11 +39,9 @@ impl FlowFeature for WindowSizeStats {
     }
 
     fn write_fields(&self, output: &mut impl Record) {
-        output.field(self.fwd_init_window_size);
-        output.field(self.bwd_init_window_size);
-        self.window_size.write_fields(output);
-        self.fwd_window_size.write_fields(output);
-        self.bwd_window_size.write_fields(output);
+        output.field(self.fwd_init_window_size.unwrap_or_default());
+        output.field(self.bwd_init_window_size.unwrap_or_default());
+        self.windows.write_fields(output);
     }
 
     fn headers() -> String {

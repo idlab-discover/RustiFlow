@@ -2,6 +2,7 @@ pub mod active_idle_stats;
 pub(crate) mod application;
 pub mod bulk_stats;
 pub(crate) mod connection_history;
+mod directional_stats;
 pub mod header_stats;
 pub mod iat_stats;
 pub mod icmp_stats;

@@ -578,10 +578,26 @@ mod tests {
         bwd_second.window_size = 8_192;
         stats.update(&bwd_second, false, fwd_second.timestamp_us);
 
-        assert_eq!(stats.fwd_init_window_size, 1_024);
-        assert_eq!(stats.bwd_init_window_size, 2_048);
-        assert_eq!(stats.fwd_window_size.get_count(), 2);
-        assert_eq!(stats.bwd_window_size.get_count(), 2);
+        let row = stats.dump();
+        let fields: Vec<_> = row.split(',').collect();
+        assert_eq!(&fields[..2], ["1024", "2048"]);
+        assert_eq!(
+            &fields[7..],
+            ["5120", "2560", "1536", "4096", "1024", "10240", "5120", "3072", "8192", "2048"]
+        );
+    }
+
+    #[test]
+    fn a_zero_initial_window_remains_zero_after_the_window_reopens() {
+        let mut stats = WindowSizeStats::new();
+        let mut p = packet(1_000_000);
+        stats.update(&p, true, p.timestamp_us);
+        p.window_size = 100;
+        stats.update(&p, true, p.timestamp_us);
+        assert_eq!(
+            stats.dump(),
+            "0,0,100,50,50,100,0,100,50,50,100,0,0,0,0,0,0"
+        );
     }
 
     #[test]
