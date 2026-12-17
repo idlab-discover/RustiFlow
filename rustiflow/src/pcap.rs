@@ -544,7 +544,7 @@ fn truncate_to_snaplen(data: &[u8], snaplen: u32) -> &[u8] {
 }
 
 /// Packets routed to a shard per channel send.
-const SHARD_BATCH_SIZE: usize = 128;
+const SHARD_BATCH_SIZE: usize = 512;
 /// Batches that may wait for a shard (about 10k packets).
 const SHARD_QUEUE_CAPACITY: usize = 10_000 / SHARD_BATCH_SIZE;
 
