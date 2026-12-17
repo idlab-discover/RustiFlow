@@ -85,3 +85,32 @@ involved. Reconciliation requires the final CSV packet total to equal parsed
 updates, which cannot exceed completed receives. Background traffic and
 unsupported protocols can make the physical, completed and parsed counts
 differ. A complete run also requires zero port misses and exact test totals.
+
+## Optional randomized fixed-frame sender
+
+If single-packet pktgen cannot sustain the target, run the supplied
+libibverbs helper on an isolated mlx5 port. It needs the same development
+headers as the direct receiver. Build on the sender in the benchmark
+directory after copying `scripts/ethernet/verbs_tx.c` there.
+
+```bash
+cc -O3 -march=native -Wall -Wextra -Werror -pthread verbs_tx.c -libverbs -o verbs_tx
+```
+
+On the workstation add `--verbs-flows 55535 --size 364 --cpus "$(seq -s, 0 15)"`
+to the usual benchmark invocation. TX and RX backends are independent.
+Use 1–300000 flows and a fixed frame profile. Leave `--burst 1`. The
+sender posts 32 distinct packet selections per work request chain and
+paces chains, so label these runs separately from pktgen and its
+same-tuple bursts. Each worker uses a reproducible xorshift32 sequence
+to choose a tuple with replacement. Payloads are zero-filled. UDP uses
+IPv4's optional zero checksum.
+
+Destination ports run from 10000 through 65534. The source IPv4 address
+increments from 198.18.0.1 every 55535 tuples. Each run compares SHA-256
+digests of ordered per-tuple packet counts from the sender and CSV, summing
+multiple final records for a tuple. `complete` now requires `per_flow_match`
+for these runs. This detects compensating losses across tuples, but cannot
+detect an omission and a duplicate within the same tuple. Sender duration
+starts at a common monotonic deadline and includes draining all outstanding
+send completions. A completion error aborts the trial.

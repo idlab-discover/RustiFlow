@@ -444,3 +444,7 @@ negotiated link determines the available range up to 800 Gb/s. Add
 and count updates during shutdown. The runner includes 256- and 364-byte
 high packet rate profiles and a jumbo profile for links with MTU 9000. Use
 `--verbs-queues 16` only with the dedicated direct receiver described above.
+
+The [optional verbs sender](docs/ethernet-gauntlet.md#optional-randomized-fixed-frame-sender)
+uses `--verbs-flows N` to randomize fixed-size traffic and check finalized
+packet totals for each tuple.

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Measure split-host pktgen delivery on an isolated, directly cabled link."""
+"""Measure split-host Ethernet delivery on an isolated, directly cabled link."""
 from contextlib import ExitStack
 import fcntl
+import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import signal
 import subprocess
@@ -52,10 +54,11 @@ def assess(case, tx, rx):
     issues = []
     if not check_histogram(case["size"], rx):
         issues.append("frame histogram")
+    source = "verbs" if case.get("verbs_flows") else "pktgen"
     if tx["errors"]:
-        issues.append("pktgen errors")
+        issues.append(f"{source} errors")
     if abs(transmitted - sent) > .001 * sent:
-        issues.append("pktgen to TX gap")
+        issues.append(f"{source} to TX gap")
     if abs(received - transmitted) > .001 * transmitted:
         issues.append("TX to RX gap")
     if abs(gbps / case["rate"] - 1) > .01:
@@ -76,7 +79,37 @@ def default_cpus(allowed, queues):
     return selected
 
 
+def tuple_digest(counts):
+    return hashlib.sha256(json.dumps(counts, separators=(",", ":")).encode()).hexdigest()
+
+
+def send_verbs(case):
+    nic = NET / case["tx"]
+    device, = (nic / "device/infiniband").iterdir()
+    port = device / "ports/1/gid_attrs/ndevs/0"
+    if port.read_text().strip() != case["tx"]:
+        raise ValueError("unexpected verbs port")
+    exe = Path(__file__).resolve().with_name("verbs_tx")
+    frame = SIZES[case["size"]][0][0]
+    cmd = [str(exe), device.name, case["tx_mac"], case["rx_mac"], str(frame),
+           str(case["verbs_flows"]), str(target_pps(case["rate"], case["size"])),
+           str(case["seconds"]), *map(str, case["cpus"])]
+    stats = ["ethtool", "-S", case["tx"]]
+    before = counters(subprocess.check_output(stats, text=True))
+    result = json.loads(subprocess.check_output(cmd, timeout=case["seconds"] + 20))
+    time.sleep(.5)
+    result["counters"] = delta(before, counters(subprocess.check_output(stats, text=True)))
+    counts = result.pop("counts")
+    if len(counts) != case["verbs_flows"] or sum(counts) != result["sent"]:
+        raise ValueError("inconsistent verbs packet totals")
+    result["counts_sha256"] = tuple_digest(counts)
+    result["generator_sha256"] = hashlib.sha256(exe.read_bytes()).hexdigest()
+    return result
+
+
 def send(case):
+    if case.get("verbs_flows"):
+        return send_verbs(case)
     tx = case["tx"]
     nic = NET / tx
     cpus = case["cpus"]

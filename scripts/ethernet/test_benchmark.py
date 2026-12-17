@@ -115,3 +115,34 @@ class BenchmarkTest(unittest.TestCase):
         (args.out / "capture-usage.json").write_text("{}")
         self.assertEqual(capture_summary(args), dict(received_frames=47, processed_packets=42,
                                                      port_buffer_misses=3, export_bytes=4))
+
+    def test_verbs_counts_cover_multiple_addresses_and_export_intervals(self):
+        from benchmark import csv_summary
+        from calibrate import tuple_digest
+        path = self.args.out.with_suffix(".csv")
+        header = "source_ip,source_port,destination_ip,destination_port,protocol,packet_count\n"
+        path.write_text(header + "198.18.0.2,9,198.19.0.1,10000,17,5\n"
+                         "198.18.0.1,9,198.19.0.1,65534,17,3\n"
+                         "198.18.0.1,9,198.19.0.1,65534,17,1\n"
+                         "198.18.0.1,9,198.19.0.1,65534,6,9\n")
+        self.assertEqual(csv_summary(path, 55536),
+                         dict(csv_packets=18, exported=9, active_tuples=2,
+                              counts_sha256=tuple_digest([0] * 55534 + [4, 5])))
+        with self.assertRaisesRegex(ValueError, "unexpected test tuple"):
+            csv_summary(path, 55535)
+        self.assertEqual(csv_summary(path, None), dict(csv_packets=18, exported=4))
+
+    @patch("benchmark.assess")
+    @patch("benchmark.query")
+    @patch("benchmark.capture")
+    def test_equal_totals_cannot_mask_tuple_mismatch(self, capture, query, assess):
+        case = dict(prime=None, receiver="r", sender="s", rx="eth1", worker="helper",
+                    seconds=1, verbs_flows=2)
+        query.side_effect = ["", '{"sent": 100, "counts_sha256": "expected"}', ""]
+        capture.return_value = nullcontext(dict(exported=100, csv_packets=100, matched=100,
+                                                submitted=100, ring_dropped=0, counts_sha256="wrong"))
+        assess.return_value = dict(qualified=True, buffer_misses=0)
+        with patch("builtins.print"):
+            result = trial(case, self.args.out, live=True)
+        self.assertEqual((result["coverage"], result["reconciled"], result["per_flow_match"],
+                          result["complete"]), (1, True, False, False))

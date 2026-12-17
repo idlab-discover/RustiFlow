@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tier 2 physical benchmark. Qualify split-host pktgen before each RustiFlow run."""
+"""Tier 2 physical benchmark. Qualify the split-host sender before each RustiFlow run."""
 import argparse
 from contextlib import ExitStack, contextmanager, nullcontext
 import csv
@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 
-from calibrate import assess, counters, delta
+from calibrate import assess, counters, delta, tuple_digest
 from gauntlet import NET, SIZES, capture_summary, export_path, start_capture, write_json
 
 
@@ -98,20 +98,41 @@ def receive(case):
         if latency["before_detach"] + latency["during_shutdown"] != expected:
             raise RuntimeError("feature update counts differ from capture totals")
         summary["latency"] = latency
+    summary.update(csv_summary(export_path(args), case.get("verbs_flows")))
+    summary.update(remote_dir=str(args.out),
+                   binary_sha256=hashlib.sha256(Path(args.binary).read_bytes()).hexdigest())
+    print(json.dumps(summary))
+
+
+def csv_summary(path, flows):
     total = test = 0
-    with export_path(args).open() as stream:
+    counts = [0] * (flows or 0)
+    with path.open() as stream:
         rows = csv.reader(stream)
         header = next(rows)
         src, dst, proto, sport, count = [header.index(k) for k in
             ("source_ip", "destination_ip", "protocol", "source_port", "packet_count")]
+        dport = header.index("destination_port")
         for row in rows:
             packets = int(row[count])
             total += packets
-            if (row[src], row[dst], row[proto], row[sport]) == ("198.18.0.1", "198.19.0.1", "17", "9"):
+            if (row[dst], row[proto], row[sport]) != ("198.19.0.1", "17", "9"):
+                continue
+            if counts:
+                address = int(ipaddress.IPv4Address(row[src])) - 0xc6120001
+                port = int(row[dport]) - 10000
+                index = address * 55535 + port
+                if not 0 <= port < 55535 or not 0 <= index < len(counts):
+                    raise ValueError("unexpected test tuple")
+                counts[index] += packets
                 test += packets
-    summary.update(csv_packets=total, exported=test, remote_dir=str(args.out),
-                   binary_sha256=hashlib.sha256(Path(args.binary).read_bytes()).hexdigest())
-    print(json.dumps(summary))
+            elif row[src] == "198.18.0.1":
+                test += packets
+    summary = dict(csv_packets=total, exported=test)
+    if counts:
+        summary["counts_sha256"] = tuple_digest(counts)
+        summary["active_tuples"] = sum(bool(n) for n in counts)
+    return summary
 
 
 @contextmanager
@@ -165,6 +186,9 @@ def trial(case, out, *, live):
         summary["complete"] = (summary["qualified"] and summary["reconciled"] and
                                not summary["buffer_misses"] and not metrics.get("ring_dropped") and
                                metrics["exported"] == tx["sent"])
+        if case.get("verbs_flows"):
+            summary["per_flow_match"] = metrics["counts_sha256"] == tx["counts_sha256"]
+            summary["complete"] &= summary["per_flow_match"]
     write_json(out / "summary.json", summary)
     print(out, json.dumps(summary), flush=True)
     return summary
@@ -200,6 +224,7 @@ def parse_args(argv):
     parser.add_argument("--seconds", type=int, default=5)
     parser.add_argument("--prime", help="sender link-local IPv6 to ping from RX before sampling")
     parser.add_argument("--binary", default="rustiflow", help="executable in the receiver workdir")
+    parser.add_argument("--verbs-flows", type=int, help="use verbs TX with N randomized tuples")
     parser.add_argument("--verbs-queues", type=int, choices=(1, 2, 4, 8, 16, 32),
                         help="divert unicast IP traffic to hardware queues on an isolated receiver")
     parser.add_argument("--reserve-per-queue", type=int, help="initial flow capacity per verbs queue")
@@ -210,6 +235,10 @@ def parse_args(argv):
     args = parser.parse_args(argv)
     if not 1 <= args.seconds <= 300 or not 1 <= args.rate <= 800:
         parser.error("use 1–300 seconds and 1–800 Gb/s")
+    if args.verbs_flows is not None and (not 1 <= args.verbs_flows <= 300000 or
+                                        (args.cpus and len(args.cpus) > 32) or
+                                        args.burst != 1 or len(SIZES[args.size]) != 1):
+        parser.error("verbs TX requires at most 32 CPUs, 1–300000 tuples, fixed frames and --burst 1")
     if args.reserve_per_queue is not None and (args.reserve_per_queue < 0 or not args.verbs_queues):
         parser.error("--reserve-per-queue requires --verbs-queues and nonnegative capacity")
     if args.cpus is not None and (len(set(args.cpus)) != len(args.cpus) or min(args.cpus) < 0):
