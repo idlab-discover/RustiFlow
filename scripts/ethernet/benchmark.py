@@ -16,7 +16,7 @@ import sys
 import tempfile
 import time
 
-from calibrate import assess, counters, delta, tuple_digest
+from calibrate import assess, counters, delta, port_sample, tuple_digest, wire_intervals
 from gauntlet import NET, SIZES, capture_summary, export_path, start_capture, write_json
 
 
@@ -86,24 +86,32 @@ def receive(case):
                               out=Path(tempfile.mkdtemp(dir=work, prefix="trial-")))
     print(f"Receiver artifacts: {args.out}", file=sys.stderr)
     samples = []
+    port = []
     with ExitStack() as cleanup:
         start_capture(args, cleanup)
         start = time.monotonic()
+        if case.get("wire_samples"):
+            port.append(port_sample(args.rx, start))
         print("ready", flush=True)
         deadline = start + case["seconds"] + 75
         while True:
             timeout = deadline - time.monotonic()
             if timeout <= 0:
                 raise TimeoutError("controller stopped responding")
-            if args.active_timeout is not None:
+            if args.active_timeout is not None or port:
                 timeout = min(timeout, 1)
             if select.select([sys.stdin], [], [], timeout)[0]:
                 break
-            samples.append([round(time.monotonic() - start, 3), export_path(args).stat().st_size])
+            if port:
+                port.append(port_sample(args.rx, start))
+            if args.active_timeout is not None:
+                samples.append([round(time.monotonic() - start, 3), export_path(args).stat().st_size])
         sys.stdin.readline()
         live_bytes = export_path(args).stat().st_size
     summary = capture_summary(args)
     summary["bytes_before_stop"] = live_bytes
+    if port:
+        summary["wire_intervals"] = wire_intervals(port)
     if samples:
         summary["csv_size_samples"] = samples
     if bool(case.get("verbs_queues")) != ("received_frames" in summary):
@@ -236,6 +244,8 @@ def trial(case, out, *, live):
 def summarize(case, out, tx, rx, metrics):
     summary = assess(case, tx, rx)
     if metrics is not None:
+        if case.get("wire_samples"):
+            write_json(out / "wire-intervals.json", metrics.pop("wire_intervals"))
         summary.update(metrics, sent=tx["sent"], coverage=metrics["exported"] / tx["sent"])
         if "received_frames" in metrics:
             # Raw receive queues bypass the kernel netdev counters.
@@ -250,6 +260,7 @@ def summarize(case, out, tx, rx, metrics):
                                      metrics["matched"] == metrics["submitted"] + metrics["ring_dropped"])
         summary["complete"] = (summary["qualified"] and summary["reconciled"] and
                                not summary["buffer_misses"] and not metrics.get("ring_dropped") and
+                               not summary.get("priority_discards") and not rx.get("rx_discards_phy") and
                                metrics["exported"] == tx["sent"])
         if case.get("verbs_flows"):
             summary["per_flow_match"] = metrics["counts_sha256"] == tx["counts_sha256"]
@@ -364,6 +375,8 @@ def parse_args(argv):
                         help="divert unicast IP traffic to hardware queues on an isolated receiver")
     parser.add_argument("--reserve-per-queue", type=int, help="initial flow capacity per verbs queue")
     parser.add_argument("--latency", action="store_true", help="sample live feature update age")
+    parser.add_argument("--wire-samples", action="store_true",
+                        help="record approximately one-second physical RX intervals during capture")
     parser.add_argument("--calibrate-only", action="store_true")
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--out", type=Path, required=True)

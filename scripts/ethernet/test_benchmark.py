@@ -104,6 +104,21 @@ class BenchmarkTest(unittest.TestCase):
                           result["reconciled"], result["complete"]), (2, 2, 100, True, False))
         self.assertNotIn("ring_dropped", result)
 
+    @patch("benchmark.assess")
+    def test_wire_samples_and_upstream_drops_do_not_disappear_on_a_tuple_match(self, assess):
+        from benchmark import summarize
+        self.args.out.mkdir()
+        assess.return_value = dict(qualified=True, host_gap=100, buffer_misses=0, priority_discards=2)
+        metrics = dict(processed_packets=100, csv_packets=100, received_frames=100,
+                       exported=100, port_buffer_misses=0, wire_intervals=[{"gbps": 199.9}])
+        with patch("builtins.print"):
+            result = summarize(dict(wire_samples=True), self.args.out, dict(sent=100),
+                               dict(rx_packets_phy=102), metrics)
+        self.assertEqual((result["coverage"], result["reconciled"], result["complete"]),
+                         (1, True, False))
+        self.assertEqual(json.loads((self.args.out / "wire-intervals.json").read_text()),
+                         [{"gbps": 199.9}])
+
     def test_verbs_summary_reads_no_ebpf_counters(self):
         from argparse import Namespace
         from gauntlet import capture_command, capture_summary

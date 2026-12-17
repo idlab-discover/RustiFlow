@@ -23,6 +23,14 @@ class CalibrationTest(unittest.TestCase):
         self.assertEqual((result["qualified"], result["host_gap"], result["buffer_misses"]),
                          (True, 100000, 100000))
 
+    def test_priority_drops_are_separate_from_host_queue_misses(self):
+        from calibrate import counters
+        self.rx.update(counters(" rx_prio0_buf_discard: 3\n rx_prio1_cong_discard: 7\n"
+                                " rx_prio0_packets: 42\n tx_prio2_buf_discard: 20\n"))
+        result = assess(self.case, self.tx, self.rx)
+        self.assertEqual((result["qualified"], result["priority_discards"],
+                          result["buffer_misses"]), (True, 10, 0))
+
     def test_pktgen_success_does_not_establish_delivery(self):
         self.tx["counters"]["tx_packets_phy"] = 500000
         self.rx.update(rx_packets_phy=500000, rx_512_to_1023_bytes_phy=500000, rx_bytes_phy=256000000, rx_packets=500000)
@@ -74,3 +82,15 @@ class CalibrationTest(unittest.TestCase):
         self.assertEqual(target_pps(200, "jumbo"), 2_766_099)
         self.assertTrue(check_histogram("364", dict(rx_packets_phy=42, rx_256_to_511_bytes_phy=42)))
         self.assertTrue(check_histogram("jumbo", dict(rx_packets_phy=42, rx_8192_to_10239_bytes_phy=42)))
+
+    def test_wire_intervals_use_elapsed_time_and_reject_counter_resets(self):
+        from calibrate import wire_intervals
+        first = dict(seconds=1.0, probe_s=.003, packets=500, bytes=125000, pauses=1, discards=2)
+        second = dict(seconds=1.5, probe_s=.004, packets=1000500, bytes=1518125000,
+                      pauses=3, discards=5)
+        window, = wire_intervals([first, second])
+        self.assertAlmostEqual(window.pop("gbps"), 24.608)
+        self.assertEqual(window, dict(end_s=1.5, period_s=.5, probe_s=.004, packets=1000000,
+                                      bytes=1518000000, pauses=2, discards=3, mpps=2.0))
+        with self.assertRaisesRegex(ValueError, "counter reset"):
+            wire_intervals([first, dict(second, discards=1)])

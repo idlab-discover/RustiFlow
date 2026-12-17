@@ -65,7 +65,20 @@ The workstation saves a manifest, TX reports, RX deltas and summary JSON in each
 - `qualified` measures offered load. Require zero generator errors, packet rate, wire rate and mean size within 1% of target, packet count differences within 0.1% per hop from pktgen to physical TX to physical RX, and expected frame buckets within 0.5 percentage points. Several sizes can share a bucket.
 - `host_gap` and `buffer_misses` describe receiver delivery. Compare with classifier matches, ring drops and submissions. Physical counters can include background traffic.
 - `coverage` divides test packets in the final CSV by successful pktgen sends. `reconciled` checks matches against submissions plus drops and all CSV packets against submissions. A reconciled trial can still lose packets. Totals alone cannot detect offsetting duplicates and omissions.
-- `complete` additionally requires qualified load, reconciliation, zero reported RX buffer misses and ring drops, and exactly as many finalized test packets as successful sends. Review physical counter differences separately for background traffic.
+- `complete` additionally requires qualified load, reconciliation, zero reported RX buffer misses, ring drops, physical RX discards and priority buffer or congestion discards, and exactly as many finalized test packets as successful sends. Review physical counter differences separately for background traffic.
+- `priority_discards` sums available mlx5 `rx_prioN_buf_discard` and
+  `rx_prioN_cong_discard` counters. A port can drop packets before any
+  receive queue runs out of buffers. Keep these counters separate from
+  queue misses. Inspect `tx_pause_ctrl_phy` on RX as well. Pause can
+  throttle the offered load even with healthy TX workers.
+- Add `--wire-samples` for `wire-intervals.json` in each capture directory.
+  The receiver samples physical counters approximately once per second
+  and divides differences by measured elapsed time between probe midpoints.
+  The series starts at capture readiness. The first and last intervals may
+  include quiet time. Short-term counter refresh and probe overhead limit
+  precision. The whole-window qualification still uses independent endpoint
+  counters and the sender's measured duration. A counter reset or wrap
+  invalidates the run.
 - Add `--latency` to sample feature-update age every 1,021 packets per shard. The log2 histogram uses microseconds (bin 0 includes zero). `before_detach` includes the quiet interval between generator stop and capture shutdown. Check the histogram and maximum as well as `during_shutdown` to detect backlog.
 - To exercise live CSV writing, try `--seconds 30 --active-timeout 4`.
   RustiFlow expires an active flow once its age in whole seconds is greater

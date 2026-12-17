@@ -18,14 +18,37 @@ from gauntlet import NET, PG, SIZES, configure_pktgen, target_pps, wire_bytes, w
 def counters(raw):
     return {name: int(value) for name, value in
             re.findall(r"^\s*(\w+): (\d+)$", raw, re.M)
-            if name.endswith("_phy") or name in ("rx_packets", "tx_packets", "rx_out_of_buffer")}
+            if name.endswith("_phy") or re.fullmatch(r"rx_prio\d+_(?:buf|cong)_discard", name)
+            or name in ("rx_packets", "tx_packets", "rx_out_of_buffer", "rx_steer_missed_packets")}
 
 
 def delta(before, after):
     result = {k: after[k] - v for k, v in before.items()}
-    if any(v < 0 for v in result.values()):
-        raise ValueError("counter reset during trial")
+    decreased = [key for key, value in result.items() if value < 0]
+    if decreased:
+        raise ValueError(f"counter reset or wrap during trial ({', '.join(decreased)})")
     return result
+
+
+def port_sample(interface, start):
+    before = time.monotonic()
+    stats = counters(subprocess.check_output(["ethtool", "-S", interface], text=True, timeout=5))
+    after = time.monotonic()
+    return dict(seconds=(before + after) / 2 - start, probe_s=after - before,
+                packets=stats["rx_packets_phy"], bytes=stats["rx_bytes_phy"],
+                pauses=stats["tx_pause_ctrl_phy"], discards=stats["rx_discards_phy"])
+
+
+def wire_intervals(samples):
+    intervals = []
+    for left, right in zip(samples, samples[1:]):
+        period = right["seconds"] - left["seconds"]
+        changes = delta({key: left[key] for key in ("packets", "bytes", "pauses", "discards")}, right)
+        wire = changes["bytes"] + 20 * changes["packets"]
+        intervals.append(dict(end_s=right["seconds"], period_s=period, probe_s=right["probe_s"],
+                              gbps=wire * 8e-9 / period, mpps=changes["packets"] / period / 1e6,
+                              **changes))
+    return intervals
 
 
 def check_histogram(size, rx):
@@ -67,8 +90,13 @@ def assess(case, tx, rx):
         issues.append("packet rate")
     if received and abs((rx["rx_bytes_phy"] / received + 20) / wire_bytes(case["size"]) - 1) > .01:
         issues.append("mean frame size")
-    return dict(gbps=gbps, mpps=mpps, issues=issues, host_gap=received - rx["rx_packets"],
-                buffer_misses=rx["rx_out_of_buffer"], qualified=not issues)
+    summary = dict(gbps=gbps, mpps=mpps, issues=issues, host_gap=received - rx["rx_packets"],
+                   buffer_misses=rx["rx_out_of_buffer"], qualified=not issues)
+    priority = [value for key, value in rx.items()
+                if re.fullmatch(r"rx_prio\d+_(?:buf|cong)_discard", key)]
+    if priority:
+        summary["priority_discards"] = sum(priority)
+    return summary
 
 
 def default_cpus(allowed, queues):
