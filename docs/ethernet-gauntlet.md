@@ -67,6 +67,16 @@ The workstation saves a manifest, TX reports, RX deltas and summary JSON in each
 - `coverage` divides test packets in the final CSV by successful pktgen sends. `reconciled` checks matches against submissions plus drops and all CSV packets against submissions. A reconciled trial can still lose packets. Totals alone cannot detect offsetting duplicates and omissions.
 - `complete` additionally requires qualified load, reconciliation, zero reported RX buffer misses and ring drops, and exactly as many finalized test packets as successful sends. Review physical counter differences separately for background traffic.
 - Add `--latency` to sample feature-update age every 1,021 packets per shard. The log2 histogram uses microseconds (bin 0 includes zero). `before_detach` includes the quiet interval between generator stop and capture shutdown. Check the histogram and maximum as well as `during_shutdown` to detect backlog.
+- To exercise live CSV writing, try `--seconds 30 --active-timeout 4`.
+  RustiFlow expires an active flow once its age in whole seconds is greater
+  than the threshold. Each packet belongs to one finalized record. The
+  runner sums multiple records per tuple and reports `test_rows`,
+  `active_rows` and `active_packets` for the generated traffic. The last
+  two count only records with an active timeout. `csv_size_samples` pairs
+  seconds since capture readiness with file size, including headers and
+  incidental flows. `bytes_before_stop` is sampled just before Ctrl-C.
+  The sender starts later than the receiver and ends before this final
+  sample. Buffered writes can delay visible growth.
 - Exit 2 flags an unqualified load. Exit 3 flags failed reconciliation. A failed baseline skips that repetition's capture. Keep all trials and report measured Gb/s, Mpps, loss and duration. Short trials establish neither sustained performance nor per-second pacing stability.
 
 ## Optional direct receiver

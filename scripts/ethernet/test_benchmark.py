@@ -118,6 +118,23 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(capture_summary(args), dict(received_frames=47, processed_packets=42,
                                                      port_buffer_misses=3, export_bytes=4))
 
+    def test_live_turnover_counts_final_records_only_for_test_traffic(self):
+        from argparse import Namespace
+        from benchmark import csv_summary
+        from gauntlet import capture_command
+        args = Namespace(binary="rf", rx="eth1", out=self.args.out, export="full-csv",
+                         active_timeout=3)
+        self.assertEqual(capture_command(args)[:3], ["rf", "--active-timeout", "3"])
+        path = self.args.out.with_suffix(".csv")
+        path.write_text("source_ip,source_port,destination_ip,destination_port,protocol,"
+                        "packet_count,flow_expire_cause\n"
+                        "198.18.0.1,9,198.19.0.1,10000,17,7,Active Timeout\n"
+                        "198.18.0.1,9,198.19.0.1,10000,17,3,Exporter Shutdown\n"
+                        "198.18.0.1,9,198.19.0.2,10000,17,5,Active Timeout\n")
+        self.assertEqual(csv_summary(path, None, active_timeout=3),
+                         dict(csv_packets=15, exported=10, test_rows=2, active_rows=1,
+                              active_packets=7))
+
     def test_verbs_counts_cover_multiple_addresses_and_export_intervals(self):
         from benchmark import csv_summary
         from calibrate import tuple_digest

@@ -81,16 +81,31 @@ def receive(case):
     if case.get("reserve_per_queue") is not None:
         os.environ["RUSTIFLOW_VERBS_RESERVE_PER_QUEUE"] = str(case["reserve_per_queue"])
     args = argparse.Namespace(verbs_queues=case.get("verbs_queues"), binary=str(work / case["binary"]),
+                              active_timeout=case.get("active_timeout"),
                               rx=case["rx"], export="full-csv",
                               out=Path(tempfile.mkdtemp(dir=work, prefix="trial-")))
     print(f"Receiver artifacts: {args.out}", file=sys.stderr)
+    samples = []
     with ExitStack() as cleanup:
         start_capture(args, cleanup)
+        start = time.monotonic()
         print("ready", flush=True)
-        if not select.select([sys.stdin], [], [], case["seconds"] + 75)[0]:
-            raise TimeoutError("controller stopped responding")
+        deadline = start + case["seconds"] + 75
+        while True:
+            timeout = deadline - time.monotonic()
+            if timeout <= 0:
+                raise TimeoutError("controller stopped responding")
+            if args.active_timeout is not None:
+                timeout = min(timeout, 1)
+            if select.select([sys.stdin], [], [], timeout)[0]:
+                break
+            samples.append([round(time.monotonic() - start, 3), export_path(args).stat().st_size])
         sys.stdin.readline()
+        live_bytes = export_path(args).stat().st_size
     summary = capture_summary(args)
+    summary["bytes_before_stop"] = live_bytes
+    if samples:
+        summary["csv_size_samples"] = samples
     if bool(case.get("verbs_queues")) != ("received_frames" in summary):
         raise RuntimeError("unexpected capture backend")
     if case.get("latency"):
@@ -100,14 +115,15 @@ def receive(case):
             raise RuntimeError("feature update counts differ from capture totals")
         summary["latency"] = latency
     summary.update(csv_summary(export_path(args), case.get("verbs_flows"),
-                               case.get("verbs_profile", "udp")))
+                               case.get("verbs_profile", "udp"), args.active_timeout))
     summary.update(remote_dir=str(args.out),
                    binary_sha256=hashlib.sha256(Path(args.binary).read_bytes()).hexdigest())
     print(json.dumps(summary))
 
 
-def csv_summary(path, flows, profile="udp"):
+def csv_summary(path, flows, profile="udp", active_timeout=None):
     total = test = 0
+    test_rows = active_rows = active_packets = 0
     paired = profile != "udp"
     counts = [0] * ((flows or 0) * (2 if paired else 1))
     tcp_packets = retransmissions = invalid_rows = 0
@@ -117,6 +133,8 @@ def csv_summary(path, flows, profile="udp"):
         src, dst, proto, sport, count = [header.index(k) for k in
             ("source_ip", "destination_ip", "protocol", "source_port", "packet_count")]
         dport = header.index("destination_port")
+        if active_timeout is not None:
+            cause = header.index("flow_expire_cause")
         if paired:
             fwd, bwd, ack, retx = [header.index(k) for k in (
                 "fwd_packet_count", "bwd_packet_count", "total_ack_flag_count",
@@ -155,10 +173,16 @@ def csv_summary(path, flows, profile="udp"):
                         retransmissions += int(row[retx])
                 else:
                     counts[index] += packets
-                test += packets
-            elif row[src] == "198.18.0.1":
-                test += packets
+            elif row[src] != "198.18.0.1":
+                continue
+            test += packets
+            test_rows += 1
+            if active_timeout is not None and row[cause] == "Active Timeout":
+                active_rows += 1
+                active_packets += packets
     summary = dict(csv_packets=total, exported=test)
+    if active_timeout is not None:
+        summary.update(test_rows=test_rows, active_rows=active_rows, active_packets=active_packets)
     if counts:
         summary["counts_sha256"] = tuple_digest(counts)
         if paired:
@@ -328,6 +352,8 @@ def parse_args(argv):
     parser.add_argument("--burst", type=int, choices=[1, 2, 4, 8, 16], default=1)
     parser.add_argument("--rate", type=float, required=True, help="offered Gb/s")
     parser.add_argument("--seconds", type=int, default=5)
+    parser.add_argument("--active-timeout", type=int,
+                        help="force periodic flow turnover during capture (whole seconds)")
     parser.add_argument("--prime", help="sender link-local IPv6 to ping from RX before sampling")
     parser.add_argument("--binary", default="rustiflow", help="executable in the receiver workdir")
     parser.add_argument("--duplex", action="store_true", help="send concurrently in both directions")
@@ -344,6 +370,8 @@ def parse_args(argv):
     args = parser.parse_args(argv)
     if not 1 <= args.seconds <= 300 or not 1 <= args.rate <= 800:
         parser.error("use 1–300 seconds and 1–800 Gb/s")
+    if args.active_timeout is not None and args.active_timeout < 1:
+        parser.error("--active-timeout must be positive")
     if args.duplex and (not args.verbs_flows or args.cpus is None):
         parser.error("--duplex requires --verbs-flows and explicit --cpus on both machines")
     if args.verbs_profile != "udp" and not args.verbs_flows:

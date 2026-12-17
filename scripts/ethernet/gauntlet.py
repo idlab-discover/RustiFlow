@@ -140,7 +140,9 @@ def export_path(args):
 def capture_command(args):
     flags = EXPORTS[args.export]
     threads = ["--threads", str(args.verbs_queues)] if getattr(args, "verbs_queues", None) else []
-    return [args.binary, *threads, *flags, "--export-path", str(export_path(args)),
+    timeout = getattr(args, "active_timeout", None)
+    expiry = ["--active-timeout", str(timeout)] if timeout is not None else []
+    return [args.binary, *threads, *expiry, *flags, "--export-path", str(export_path(args)),
             "realtime", args.rx] + ([] if getattr(args, "send_to_peer", False) else ["--ingress-only"])
 
 
