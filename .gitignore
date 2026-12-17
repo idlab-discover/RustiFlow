@@ -11,6 +11,8 @@ target/
 testing/
 vwall-testing.md
 
+reports/
+
 rustiflow.toml
 
 /debian/rustiflow/
