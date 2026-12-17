@@ -1,6 +1,7 @@
 use crate::flows::row::Record;
 use crate::{flows::util::FlowExpireCause, packet_features::PacketFeatures};
 
+use super::timing_stats::TimingStats;
 use super::util::{FeatureStats, FlowFeature};
 
 #[derive(Clone)]
@@ -8,9 +9,8 @@ pub struct IATStats {
     pub fwd_iat: FeatureStats,
     pub bwd_iat: FeatureStats,
     pub iat: FeatureStats,
-    last_timestamp_fwd_us: Option<i64>,
-    last_timestamp_bwd_us: Option<i64>,
-    last_timestamp_us: Option<i64>,
+    /// Directional ranges also hold the most recent timestamps for IAT.
+    pub timing: TimingStats,
 }
 
 impl IATStats {
@@ -19,9 +19,7 @@ impl IATStats {
             fwd_iat: FeatureStats::new(),
             bwd_iat: FeatureStats::new(),
             iat: FeatureStats::new(),
-            last_timestamp_fwd_us: None,
-            last_timestamp_bwd_us: None,
-            last_timestamp_us: None,
+            timing: TimingStats::new(),
         }
     }
 }
@@ -35,35 +33,23 @@ impl FlowFeature for IATStats {
                 .map(|ts_us| current_ts_us.saturating_sub(ts_us).max(0) as f64 / 1_000.0)
         };
 
-        if let Some(dur) = duration_ms(self.last_timestamp_us) {
+        if let Some(dur) = duration_ms(self.timing.last_timestamp_us()) {
             self.iat.add_value(dur);
         }
-        self.last_timestamp_us = Some(
-            self.last_timestamp_us
-                .map_or(current_ts_us, |last| last.max(current_ts_us)),
-        );
 
-        if is_forward {
-            if let Some(dur) = duration_ms(self.last_timestamp_fwd_us) {
-                self.fwd_iat.add_value(dur);
-            }
-            self.last_timestamp_fwd_us = Some(
-                self.last_timestamp_fwd_us
-                    .map_or(current_ts_us, |last| last.max(current_ts_us)),
-            );
-        } else {
-            if let Some(dur) = duration_ms(self.last_timestamp_bwd_us) {
-                self.bwd_iat.add_value(dur);
-            }
-            self.last_timestamp_bwd_us = Some(
-                self.last_timestamp_bwd_us
-                    .map_or(current_ts_us, |last| last.max(current_ts_us)),
-            );
+        let previous = self.timing.observe(current_ts_us, is_forward);
+        if let Some(dur) = duration_ms(previous) {
+            let stats = if is_forward {
+                &mut self.fwd_iat
+            } else {
+                &mut self.bwd_iat
+            };
+            stats.add_value(dur);
         }
     }
 
-    fn close(&mut self, _last_timestamp_us: i64, _cause: FlowExpireCause) {
-        // No active state to close
+    fn close(&mut self, last_timestamp_us: i64, cause: FlowExpireCause) {
+        self.timing.close(last_timestamp_us, cause);
     }
 
     fn write_fields(&self, output: &mut impl Record) {

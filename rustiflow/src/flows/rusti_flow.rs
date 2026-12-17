@@ -35,7 +35,6 @@ pub struct RustiFlow {
     pub payload_len_stats: PayloadLengthStats,
     pub window_size_stats: WindowSizeStats,
     pub iat_stats: IATStats,
-    pub timing_stats: TimingStats,
     pub subflow_stats: SubflowStats,
     pub tcp_flags_stats: TcpFlagStats,
     pub tcp_quality_stats: TcpQualityStats,
@@ -77,7 +76,6 @@ impl Flow for RustiFlow {
             retransmission_stats: RetransmissionStats::new(),
             tcp_quality_stats: TcpQualityStats::new(),
             window_size_stats: WindowSizeStats::new(),
-            timing_stats: TimingStats::new(),
         }
     }
 
@@ -102,7 +100,6 @@ impl Flow for RustiFlow {
             .update(packet, fwd, last_timestamp_us);
         self.window_size_stats
             .update(packet, fwd, last_timestamp_us);
-        self.timing_stats.update(packet, fwd, last_timestamp_us);
 
         is_terminated
     }
@@ -122,7 +119,6 @@ impl Flow for RustiFlow {
         self.retransmission_stats.close(timestamp_us, cause);
         self.tcp_quality_stats.close(timestamp_us, cause);
         self.window_size_stats.close(timestamp_us, cause);
-        self.timing_stats.close(timestamp_us, cause);
     }
 
     fn write_fields(&self, output: &mut impl Record) {
@@ -145,7 +141,7 @@ impl Flow for RustiFlow {
         output.field(u8::from(self.basic_flow.tcp_reset_before_handshake));
         output.field(u8::from(self.basic_flow.tcp_reset_after_handshake));
         output.field(self.basic_flow.tcp_close_style.as_str());
-        self.timing_stats.write_fields(output);
+        self.iat_stats.timing.write_fields(output);
         self.iat_stats.write_fields(output);
         self.packet_len_stats.write_fields(output);
         self.header_len_stats.write_fields(output);
@@ -267,8 +263,8 @@ impl Flow for RustiFlow {
         output.field(u8::from(self.basic_flow.tcp_reset_before_handshake));
         output.field(u8::from(self.basic_flow.tcp_reset_after_handshake));
         output.field(self.basic_flow.tcp_close_style.as_str());
-        output.field(self.timing_stats.get_fwd_duration());
-        output.field(self.timing_stats.get_bwd_duration());
+        output.field(self.iat_stats.timing.get_fwd_duration());
+        output.field(self.iat_stats.timing.get_bwd_duration());
         self.iat_stats.write_fields(output);
         self.packet_len_stats.write_fields(output);
         self.header_len_stats.write_fields(output);

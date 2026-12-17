@@ -106,6 +106,41 @@ mod tests {
     }
 
     #[test]
+    fn late_packets_extend_ranges_without_rewinding_interarrival_clocks() {
+        let mut stats = IATStats::new();
+        stats.update(&packet(0), true, 0);
+        assert_eq!(stats.timing.get_bwd_duration(), 0.0);
+        for (timestamp, forward) in [
+            (5_000, false),
+            (-1_000, true),
+            (3_000, false),
+            (4_000, true),
+            (8_000, false),
+        ] {
+            stats.update(&packet(timestamp), forward, 0);
+        }
+        assert_eq!(
+            [
+                stats.timing.first_timestamp_fwd_ms(),
+                stats.timing.first_timestamp_bwd_ms(),
+                stats.timing.last_timestamp_fwd_ms(),
+                stats.timing.last_timestamp_bwd_ms(),
+                stats.timing.get_fwd_duration(),
+                stats.timing.get_bwd_duration(),
+            ],
+            [-1.0, 3.0, 4.0, 8.0, 5.0, 5.0]
+        );
+        assert_eq!(
+            [&stats.iat, &stats.fwd_iat, &stats.bwd_iat].map(|s| (
+                s.get_count(),
+                s.get_min(),
+                s.get_total()
+            )),
+            [(5, 0.0, 8.0), (2, 0.0, 4.0), (2, 0.0, 3.0)]
+        );
+    }
+
+    #[test]
     fn out_of_order_timing_uses_timestamp_bounds_and_monotonic_intervals() {
         for forward in [true, false] {
             let mut timing = TimingStats::new();

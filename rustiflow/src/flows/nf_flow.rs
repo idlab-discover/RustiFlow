@@ -1,7 +1,7 @@
 use crate::flows::row::{fields, Record};
 use std::net::IpAddr;
 
-use crate::flows::{features::timing_stats::TimingStats, util::iana_port_mapping};
+use crate::flows::util::iana_port_mapping;
 use crate::packet_features::PacketFeatures;
 
 use super::features::util::FlowFeature;
@@ -21,7 +21,6 @@ pub struct NfFlow {
     pub packet_len_stats: PacketLengthStats,
     pub iat_stats: IATStats,
     pub tcp_flags_stats: TcpFlagStats,
-    pub timing_stats: TimingStats,
 }
 
 impl NfFlow {
@@ -62,7 +61,6 @@ impl Flow for NfFlow {
             packet_len_stats: PacketLengthStats::new(),
             iat_stats: IATStats::new(),
             tcp_flags_stats: TcpFlagStats::new(),
-            timing_stats: TimingStats::new(),
         }
     }
 
@@ -73,7 +71,6 @@ impl Flow for NfFlow {
         self.packet_len_stats.update(packet, fwd, last_timestamp_us);
         self.iat_stats.update(packet, fwd, last_timestamp_us);
         self.tcp_flags_stats.update(packet, fwd, last_timestamp_us);
-        self.timing_stats.update(packet, fwd, last_timestamp_us);
 
         is_terminated
     }
@@ -84,7 +81,6 @@ impl Flow for NfFlow {
         self.packet_len_stats.close(timestamp_us, cause);
         self.iat_stats.close(timestamp_us, cause);
         self.tcp_flags_stats.close(timestamp_us, cause);
-        self.timing_stats.close(timestamp_us, cause);
     }
 
     fn write_fields(&self, output: &mut impl Record) {
@@ -105,14 +101,14 @@ impl Flow for NfFlow {
             self.basic_flow.get_flow_duration_msec(),
             self.packet_len_stats.flow_count(),
             self.packet_len_stats.flow_total(),
-            self.timing_stats.first_timestamp_fwd_ms(),
-            self.timing_stats.last_timestamp_fwd_ms(),
-            self.timing_stats.get_fwd_duration(),
+            self.iat_stats.timing.first_timestamp_fwd_ms(),
+            self.iat_stats.timing.last_timestamp_fwd_ms(),
+            self.iat_stats.timing.get_fwd_duration(),
             self.packet_len_stats.fwd_packet_len.get_count(),
             self.packet_len_stats.fwd_packet_len.get_total(),
-            self.timing_stats.first_timestamp_bwd_ms(),
-            self.timing_stats.last_timestamp_bwd_ms(),
-            self.timing_stats.get_bwd_duration(),
+            self.iat_stats.timing.first_timestamp_bwd_ms(),
+            self.iat_stats.timing.last_timestamp_bwd_ms(),
+            self.iat_stats.timing.get_bwd_duration(),
             self.packet_len_stats.bwd_packet_len.get_count(),
             self.packet_len_stats.bwd_packet_len.get_total(),
             // Post-Mortem Statistical Features
@@ -255,10 +251,10 @@ impl Flow for NfFlow {
             self.basic_flow.get_flow_duration_msec(),
             self.packet_len_stats.flow_count(),
             self.packet_len_stats.flow_total(),
-            self.timing_stats.get_fwd_duration(),
+            self.iat_stats.timing.get_fwd_duration(),
             self.packet_len_stats.fwd_packet_len.get_count(),
             self.packet_len_stats.fwd_packet_len.get_total(),
-            self.timing_stats.get_bwd_duration(),
+            self.iat_stats.timing.get_bwd_duration(),
             self.packet_len_stats.bwd_packet_len.get_count(),
             self.packet_len_stats.bwd_packet_len.get_total(),
             // Post-Mortem Statistical Features

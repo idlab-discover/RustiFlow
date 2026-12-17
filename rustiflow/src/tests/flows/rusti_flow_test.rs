@@ -372,8 +372,8 @@ mod tests {
         assert_eq!(flow.iat_stats.fwd_iat.get_count(), 3);
         assert_eq!(flow.iat_stats.bwd_iat.get_count(), 3);
         assert_eq!(flow.subflow_stats.subflow_count, 1);
-        assert!((flow.timing_stats.get_fwd_duration() - 1.7).abs() < f64::EPSILON);
-        assert!((flow.timing_stats.get_bwd_duration() - 1.5).abs() < f64::EPSILON);
+        assert!((flow.iat_stats.timing.get_fwd_duration() - 1.7).abs() < f64::EPSILON);
+        assert!((flow.iat_stats.timing.get_bwd_duration() - 1.5).abs() < f64::EPSILON);
         assert_eq!(flow.payload_len_stats.fwd_non_zero_payload_packets, 2);
         assert_eq!(flow.payload_len_stats.bwd_non_zero_payload_packets, 0);
     }
