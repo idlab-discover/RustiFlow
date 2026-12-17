@@ -54,6 +54,7 @@ impl FlowFeature for ActiveIdleStats {
         let duration = self.active_end - self.active_start;
         if duration > 0 {
             self.active_stats.add_value(duration as f64 / 1_000.0);
+            self.active_start = self.active_end;
         }
     }
 

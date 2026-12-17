@@ -189,6 +189,71 @@ mod tests {
         check::<CicFlow>(["Fwd Bulk Rate Avg", "Bwd Bulk Rate Avg"]);
     }
 
+    #[tokio::test]
+    async fn tcp_teardown_exports_the_last_active_period_and_open_bulk() {
+        use crate::{
+            flow_table::FlowTable,
+            flows::cic_flow::CicFlow,
+            packet_features::{FIN_FLAG, RST_FLAG},
+        };
+        use tokio::sync::mpsc;
+
+        async fn check<F: Flow>(fields: [&str; 2]) {
+            let (sender, mut receiver) = mpsc::channel(4);
+            let mut table = FlowTable::<F>::new(60, 60, None, sender, 1);
+            let client = Ipv4Addr::LOCALHOST.into();
+            let server = Ipv4Addr::UNSPECIFIED.into();
+            // The reset is the fourth packet in a 400-byte forward bulk.
+            // Reuse the tuple immediately for a graceful close.
+            for (us, forward, flags, seq, ack) in [
+                (0, true, ACK_FLAG, 1, 1),
+                (1_000, true, ACK_FLAG, 1, 1),
+                (2_000, true, ACK_FLAG, 1, 1),
+                (4_000, true, RST_FLAG, 1, 1),
+                (5_000, true, FIN_FLAG, 100, 0),
+                (7_000, false, FIN_FLAG | ACK_FLAG, 500, 101),
+                (9_000, true, ACK_FLAG, 101, 501),
+            ] {
+                let mut packet = if forward {
+                    packet(client, 1234, server, 443, 1_000_000 + us)
+                } else {
+                    packet(server, 443, client, 1234, 1_000_000 + us)
+                };
+                packet.length = 100;
+                packet.flags = flags;
+                packet.sequence_number = seq;
+                packet.sequence_number_ack = ack;
+                table.process_packet(&packet).await;
+            }
+            for expected in [[4.0, 100_000.0], [4.0, 0.0]] {
+                let flow = receiver.try_recv().unwrap();
+                for (headers, row) in [
+                    (F::get_features(), flow.dump()),
+                    (
+                        F::get_features_without_contamination(),
+                        flow.dump_without_contamination(),
+                    ),
+                ] {
+                    let values: std::collections::HashMap<_, _> =
+                        headers.split(',').zip(row.split(',')).collect();
+                    assert_eq!(
+                        fields.map(|key| values[key].parse::<f64>().unwrap()),
+                        expected
+                    );
+                }
+            }
+            assert!(receiver.is_empty());
+        }
+        check::<RustiFlow>(["active_total", "fwd_bulk_rate_s"]).await;
+        check::<CicFlow>(["Active Mean", "Fwd Bulk Rate Avg"]).await;
+        #[cfg(feature = "compact-flow")]
+        check::<crate::flows::rusti_flow::compact::CompactFlow>([
+            "active_total",
+            "fwd_bulk_rate_s",
+        ])
+        .await;
+    }
+
     #[test]
     fn dump_matches_feature_headers() {
         let flow = setup_rusti_flow();

@@ -90,6 +90,9 @@ impl RustiFlow {
         } else {
             self.icmp_stats.update(packet, fwd, last_timestamp_us);
         }
+        if is_terminated {
+            self.close_features(packet.timestamp_us, self.basic_flow.flow_expire_cause);
+        }
         is_terminated
     }
 

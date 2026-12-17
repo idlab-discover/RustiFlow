@@ -127,6 +127,9 @@ their combined packet count to match the number of decoded packets.
   peer's FIN.
 - Packets that arrive after a flow was exported start a new flow, so observed
   packet counts are preserved. This includes retransmitted FINs.
+- On TCP termination or reset, RustiFlow and CIC include the terminating
+  packet, the last active interval and any final qualifying bulk in the
+  exported record. Earlier versions could omit that interval and bulk.
 - Retransmission counters keep at most 1,024 merged sequence ranges per
   direction and evict the lowest first. Retransmissions that overlap only
   evicted history can be missed. This is not full stream reassembly.

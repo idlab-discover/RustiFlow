@@ -63,13 +63,15 @@ pub trait Flow: Send + Sync + 'static + Clone {
     ///
     /// ### Returns
     ///
-    /// Returns an `boolean` indicating if the flow is terminated.
+    /// Return true when this packet terminates the flow. The table exports
+    /// it immediately, so include this packet and finalize pending features
+    /// before returning true. BasicFlow determines the termination cause.
     fn update_flow(&mut self, packet: &PacketFeatures, fwd: bool) -> bool;
 
     /// Closes the flow and performs final calculations.
     ///
-    /// This method is called when a flow is being terminated, either due to
-    /// timeouts, TCP termination, or exporter shutdown.
+    /// The table calls this for timeouts, early snapshots and exporter
+    /// shutdown. Packet-driven termination is handled by `update_flow`.
     ///
     /// ### Arguments
     ///
