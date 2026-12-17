@@ -105,7 +105,9 @@ impl Record for Layout {
 struct BatchRow<'a>(std::slice::IterMut<'a, Column>);
 
 impl Record for BatchRow<'_> {
-    #[inline]
+    // At each field call the Value variant is known. Fold it away instead
+    // of dispatching on a dynamic type for every numeric measurement.
+    #[inline(always)]
     fn append(&mut self, value: Value<'_>) {
         match (self.0.next(), value) {
             (Some(Column::Integer(b)), Value::Integer(n)) => b.push(n),
