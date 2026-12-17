@@ -466,6 +466,9 @@ to select and verify a multi-packet receive layout on a supported device.
 Try `--seconds 30 --active-timeout 4` to exercise live CSV turnover and
 measure how many packets are exported in expired flows. Add `--wire-samples`
 to save physical RX rates for approximately one-second intervals.
+Use [`--export parquet`](docs/ethernet-gauntlet.md#parquet-readback)
+to verify the full Parquet file on the controller. Add
+`--parquet-queue-capacity N` to queue up to N flows per shard.
 The [receiver placement options](docs/ethernet-gauntlet.md#optional-direct-receiver)
 include `--rx-cpus`, `--separate-aux`, `--runtime-workers`, `--poll-nice` and
 `--staged-lookup`.

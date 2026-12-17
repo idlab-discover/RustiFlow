@@ -4,6 +4,7 @@ import argparse
 from contextlib import ExitStack, contextmanager, nullcontext
 import csv
 import hashlib
+from importlib.util import find_spec
 import ipaddress
 import json
 import math
@@ -183,15 +184,20 @@ def receive(case):
         os.environ["RUSTIFLOW_VERBS_RESERVE_PER_QUEUE"] = str(case["reserve_per_queue"])
     if case.get("csv_queue_capacity") is not None:
         os.environ["RUSTIFLOW_TEXT_QUEUE_CAPACITY"] = str(case["csv_queue_capacity"])
+    if case.get("parquet_queue_capacity") is not None:
+        os.environ["RUSTIFLOW_PARQUET_QUEUE_CAPACITY"] = str(case["parquet_queue_capacity"])
+    else:
+        os.environ.pop("RUSTIFLOW_PARQUET_QUEUE_CAPACITY", None)
+    projection = case.get("projection", "csv")
     args = argparse.Namespace(verbs_queues=case.get("verbs_queues"), binary=str(work / case["binary"]),
                               active_timeout=case.get("active_timeout"),
-                              rx=case["rx"], export="full-csv",
+                              rx=case["rx"], export=f"full-{projection}",
                               out=Path(tempfile.mkdtemp(dir=work, prefix="trial-")))
     print(f"Receiver artifacts: {args.out}", file=sys.stderr)
     samples = []
     port = []
     placement = {}
-    track_live_csv = args.active_timeout is not None or case.get("verbs_profile") == "mixed-sessions"
+    track_live_file = args.active_timeout is not None or case.get("verbs_profile") == "mixed-sessions"
     with ExitStack() as cleanup:
         child = start_capture(args, cleanup)
         if case.get("rx_cpus") or case.get("separate_aux") or case.get("poll_nice") is not None:
@@ -208,13 +214,13 @@ def receive(case):
             timeout = deadline - time.monotonic()
             if timeout <= 0:
                 raise TimeoutError("controller stopped responding")
-            if track_live_csv or port:
+            if track_live_file or port:
                 timeout = min(timeout, 1)
             if select.select([sys.stdin], [], [], timeout)[0]:
                 break
             if port:
                 port.append(port_sample(args.rx, start, misses))
-            if track_live_csv:
+            if track_live_file:
                 samples.append([round(time.monotonic() - start, 3), export_path(args).stat().st_size])
         sys.stdin.readline()
         if port:
@@ -229,8 +235,14 @@ def receive(case):
         summary["csv_size_samples"] = samples
     if bool(case.get("verbs_queues")) != ("received_frames" in summary):
         raise RuntimeError("unexpected capture backend")
-    if case.get("latency") or case.get("reorder_ns") or case.get("verbs_striding"):
+    if (case.get("latency") or case.get("reorder_ns") or case.get("verbs_striding")
+            or case.get("parquet_queue_capacity")):
         log = (args.out / "capture.log").read_text(errors="replace")
+    if capacity := case.get("parquet_queue_capacity"):
+        observed = re.findall(r"Parquet projection queue capacity=(\d+) per shard", log)
+        if observed != [str(capacity)]:
+            raise RuntimeError("unverified Parquet queue capacity")
+        summary["parquet_queue_capacity"] = capacity
     if case.get("verbs_striding"):
         summary.update(striding_summary(log, args.verbs_queues, case["verbs_striding"]))
     if case.get("reorder_ns"):
@@ -246,8 +258,12 @@ def receive(case):
             if bounds["upper_us"] < latency["max_age_us"]:
                 raise RuntimeError("group bound below observed sample")
             summary["age_bounds"] = bounds
-    summary.update(csv_summary(export_path(args), case.get("verbs_flows"),
-                               case.get("verbs_profile", "udp"), args.active_timeout))
+    if projection == "parquet":
+        with export_path(args).open("rb") as file:
+            summary["export_sha256"] = hashlib.file_digest(file, "sha256").hexdigest()
+    else:
+        summary.update(csv_summary(export_path(args), case.get("verbs_flows"),
+                                   case.get("verbs_profile", "udp"), args.active_timeout))
     summary.update(remote_dir=str(args.out),
                    binary_sha256=hashlib.sha256(Path(args.binary).read_bytes()).hexdigest())
     print(json.dumps(summary))
@@ -399,7 +415,7 @@ def capture(case, stop_together=None):
             if not select.select([proc.stdout], [], [], 40)[0] or proc.stdout.readline() != "ready\n":
                 raise RuntimeError("receiver failed to start")
             if stop_together is not None:
-                # Tell both receivers to stop before waiting for either CSV
+                # Tell both receivers to stop before waiting for either file
                 # readback. A large export can take longer than the trial.
                 @stop_together.callback
                 def request_stop():
@@ -446,6 +462,11 @@ def summarize(case, out, tx, rx, metrics):
     if metrics is not None:
         if case.get("wire_samples"):
             write_json(out / "wire-intervals.json", metrics.pop("wire_intervals"))
+        if case.get("projection") == "parquet":
+            from parquet_readback import checked_projection
+            with checked_projection(case, out, metrics, ssh) as fields:
+                metrics.update(csv_summary(fields, case.get("verbs_flows"),
+                                           case.get("verbs_profile", "udp"), case.get("active_timeout")))
         summary.update(metrics, sent=tx["sent"], coverage=metrics["exported"] / tx["sent"])
         if "received_frames" in metrics:
             # Raw receive queues bypass the kernel netdev counters.
@@ -543,6 +564,8 @@ def duplex_trial(case, out, live):
 
 
 def campaign(args):
+    if args.projection == "parquet" and not args.calibrate_only and find_spec("duckdb") is None:
+        raise RuntimeError("Parquet readback requires the Python duckdb package on the controller")
     args.out.mkdir(parents=True, exist_ok=False)
     status = 0
     for index in range(1, args.repeat + 1):
@@ -597,7 +620,11 @@ def parse_args(argv):
     parser.add_argument("--runtime-workers", type=int, help="receiver Tokio worker thread count")
     parser.add_argument("--staged-lookup", action="store_true",
                         help="request prefetch on a staged-flow-lookup build")
+    parser.add_argument("--export", dest="projection", choices=("csv", "parquet"), default="csv",
+                        help="full output format (Parquet readback needs local DuckDB)")
     parser.add_argument("--csv-queue-capacity", type=int, help="pending CSV records per encoder")
+    parser.add_argument("--parquet-queue-capacity", type=int,
+                        help="pending Parquet records per shard, default inline projection")
     parser.add_argument("--latency", action="store_true", help="sample live feature update age")
     parser.add_argument("--age-bound", action="store_true",
                         help="also bound the feature age of every update group on verbs ingress")
@@ -654,8 +681,12 @@ def parse_args(argv):
         parser.error("select one distinct nonnegative receiver CPU per queue")
     if args.runtime_workers is not None and args.runtime_workers < 1:
         parser.error("--runtime-workers must be positive")
-    if args.csv_queue_capacity is not None and args.csv_queue_capacity < 1:
-        parser.error("--csv-queue-capacity must be positive")
+    for kind in ("csv", "parquet"):
+        capacity = getattr(args, f"{kind}_queue_capacity")
+        if capacity is not None and capacity < 1:
+            parser.error(f"--{kind}-queue-capacity must be positive")
+        if capacity is not None and args.projection != kind:
+            parser.error(f"--{kind}-queue-capacity requires --export {kind}")
     if args.cpus is not None and (len(set(args.cpus)) != len(args.cpus) or min(args.cpus) < 0):
         parser.error("select distinct nonnegative CPUs")
     if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", args.binary):

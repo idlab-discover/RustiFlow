@@ -68,11 +68,11 @@ At 200 Gb/s, `--size 364` targets 65.104 Mpps. This slightly exceeds the 65.020 
 
 ## Interpreting a trial
 
-The workstation saves a manifest, TX reports, RX deltas and summary JSON in each baseline and capture directory. The receiver keeps the CSV and logs under the recorded `remote_dir`. Copy these off temporary hosts before expiration.
+The workstation saves a manifest, TX reports, RX deltas and summary JSON in each baseline and capture directory. The receiver keeps the export and logs under the recorded `remote_dir`. Copy these off temporary hosts before expiration.
 
 - `qualified` measures offered load. Require zero generator errors, packet rate, wire rate and mean size within 1% of target, packet count differences within 0.1% per hop from pktgen to physical TX to physical RX, and expected frame buckets within 0.5 percentage points. Several sizes can share a bucket.
 - `host_gap` and `buffer_misses` describe receiver delivery. Compare with classifier matches, ring drops and submissions. Physical counters can include background traffic.
-- `coverage` divides test packets in the final CSV by successful pktgen sends. `reconciled` checks matches against submissions plus drops and all CSV packets against submissions. A reconciled trial can still lose packets. Totals alone cannot detect offsetting duplicates and omissions.
+- `coverage` divides test packets in the final file by successful sends. For TC, `reconciled` checks matches against submissions plus drops and all exported packets against submissions. A reconciled trial can still lose packets. Totals alone cannot detect offsetting duplicates and omissions.
 - `complete` additionally requires qualified load, reconciliation, zero reported RX buffer misses, ring drops, physical RX discards and priority buffer or congestion discards, and exactly as many finalized test packets as successful sends. Review physical counter differences separately for background traffic.
 - `priority_discards` sums available mlx5 `rx_prioN_buf_discard` and
   `rx_prioN_cong_discard` counters. A port can drop packets before any
@@ -122,6 +122,36 @@ The workstation saves a manifest, TX reports, RX deltas and summary JSON in each
   compare peak RSS, live file growth, update latency and misses. A deeper
   queue cannot correct a sustained deficit in writing throughput.
 - Exit 2 flags an unqualified load. Exit 3 flags failed reconciliation. A failed baseline skips that repetition's capture. Keep all trials and report measured Gb/s, Mpps, loss and duration. Short trials establish neither sustained performance nor per-second pacing stability.
+
+### Parquet readback
+
+The Tier 2 controller defaults to `--export csv`. To test the CLI's default
+Parquet writer, use `--export parquet`. This requires Python 3.11 or later
+on the workstation and receiver, and DuckDB on the workstation only. For
+example, run the following in the same shell as the setup commands.
+
+```bash
+uv run --no-project --with duckdb python -B scripts/ethernet/benchmark.py \
+  --sender "$SENDER" --receiver "$RECEIVER" --tx "$TX" --rx "$RX" \
+  --workdir "$WORKDIR" --prime "$SENDER_LINK_LOCAL" --rate 1 --repeat 1 \
+  --export parquet --parquet-queue-capacity 4096 --out "$root/parquet"
+```
+
+Omit `--parquet-queue-capacity` to project each flow directly on the
+table worker. A positive value enables one bounded projection task per
+shard and the controller checks the requested capacity in the capture log.
+Start with room for one expiration burst per shard. Budget space for
+the records in those queues as well as the Parquet compression jobs.
+
+After both traffic and capture have stopped, the controller downloads
+`flows.parquet` into the capture directory for that direction. It verifies
+the file size and SHA-256, records the 203-column schema fingerprint and
+extracts only the columns needed by the CSV packet and session checks.
+The full Parquet file remains on both the controller and receiver. Allow
+additional local space for a temporary CSV of the selected columns.
+The JSON keys `csv_packets` and `csv_size_samples` retain their existing
+names for both formats. They refer to the packet total in the final export
+and to live file size samples for the selected format.
 
 ## Optional direct receiver
 
