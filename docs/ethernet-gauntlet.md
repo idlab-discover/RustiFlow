@@ -350,8 +350,8 @@ tuple per TX worker.
 
 The sender updates transport checksums and generates contiguous TCP
 sequence numbers and acknowledgments from cumulative payload bytes in
-each direction. These are synthetic data streams with zero-filled
-payloads, without connection setup, congestion control or application
+each direction. By default these synthetic data streams have zero-filled
+payloads. They omit connection setup, congestion control and application
 logic. Both IP directions travel to a single receiver MAC. The CAIDA
 profiles supply only a length distribution.
 
@@ -393,6 +393,34 @@ the exchange. The active and idle durations must add up to the total
 interarrival time for both closed and partial TCP connections. This
 check catches an omitted final active period even if packet counts match.
 Missing control packets may affect multiple later fields.
+
+### Changing data in every packet
+
+To exercise the full data area with checksummed, varying bytes, rebuild
+the sender and add `--verbs-tagged` to `mixed-streams` or `mixed-sessions`.
+Data frames must be at least 86 bytes including FCS. Short TCP controls
+are unchanged. Both sender binaries support this option. For example,
+use these options on a qualified 200 Gb/s link.
+
+```bash
+--verbs-flows 30000 --verbs-profile mixed-sessions --size mix-364 \
+  --verbs-tagged --cpus "$(seq -s, 0 15)" --verbs-queues 28 \
+  --rate 200 --seconds 60 --age-bound --wire-samples --require-complete
+```
+
+The first eight payload bytes contain a big-endian identifier. The top
+bit is set. The next 19 bits identify the zero-based tuple, followed by
+one direction bit and a 43-bit zero-based packet number. The number
+counts all packets of that tuple across both directions, including
+control packets and previous connections. It restarts with each trial.
+Each remaining eight-byte word is a deterministic function of the
+identifier and its position. A short tail uses the leading bytes of
+that word. The sender includes all bytes in the TCP or UDP checksum.
+
+Check `tagged` in `tx.json`. The controller rejects an unexpected sender
+mode. It checks counts and payload byte totals, leaving individual
+identifier and checksum verification to an independent packet capture.
+The bytes do not encode an application protocol.
 
 ### Simultaneous traffic in both directions
 

@@ -124,6 +124,8 @@ def assess(case, tx, rx):
         expected = 16 if case.get("verbs_empw") else 1
         if tx.get("frames_per_wqe", 1) != expected:
             issues.append("unexpected verbs sender mode")
+        if tx.get("tagged", False) != case.get("verbs_tagged", False):
+            issues.append("unexpected payload mode")
     if tx["errors"]:
         issues.append(f"{source} errors")
     if abs(transmitted - sent) > .001 * sent:
@@ -177,6 +179,8 @@ def send_verbs(case):
            str(case["seconds"])]
     if profile != "udp":
         cmd.append(profile)
+    if case.get("verbs_tagged"):
+        cmd.append("--tagged")
     cmd.extend(map(str, case["cpus"]))
     stats = ["ethtool", "-S", case["tx"]]
     before = counters(subprocess.check_output(stats, text=True))

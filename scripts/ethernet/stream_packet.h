@@ -4,6 +4,7 @@
 #define RUSTIFLOW_STREAM_PACKET_H
 
 #include <arpa/inet.h>
+#include <endian.h>
 #include <net/ethernet.h>
 #include <netinet/ip.h>
 #include <netinet/ip6.h>
@@ -126,6 +127,41 @@ static unsigned build_frame(uint8_t *frame, struct ether_header eth, enum packet
     }
     memcpy(body, &udp, sizeof(udp));
     return length - sizeof(udp);
+}
+
+// The first eight payload bytes identify a complete data packet within
+// its tuple. Both directions share a position, including control records.
+// 43 bits cover even one 300-second minimum-frame run at 800 Gb/s.
+static inline void tag_payload(uint8_t *frame, unsigned id, struct segment seg, uint64_t ordinal,
+                               unsigned length) {
+    if (!length) return; // SYN, FIN and pure ACK segments have no payload.
+    uint64_t tag = UINT64_C(1) << 63 | (uint64_t)id << 44 |
+                   (uint64_t)seg.reverse << 43 | ordinal;
+    uint8_t *body = frame + seg.size - length;
+    uint64_t word = htobe64(tag);
+    memcpy(body, &word, sizeof(word));
+    // Generate the rest from the tag. A counter-based mixer means no
+    // mutable PRNG state or shared payload buffer on the sending path.
+    for (unsigned i = 8; i < length; i += 8) {
+        uint64_t x = tag + (i / 8) * UINT64_C(0x9e3779b97f4a7c15);
+        x = (x ^ (x >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+        x = (x ^ (x >> 27)) * UINT64_C(0x94d049bb133111eb);
+        word = htobe64(x ^ (x >> 31));
+        memcpy(body + i, &word, length - i < 8 ? length - i : 8);
+    }
+
+    // build_frame has already checksummed the headers and pseudo-header
+    // for a zero body. Include every data byte, padding an odd tail only
+    // in the checksum. These fixed headers end 4 (TCP) or 2 (UDP) bytes
+    // after their checksum field.
+    uint8_t *field = body - ((id & 1) ? 4 : 2);
+    uint16_t old;
+    memcpy(&old, field, sizeof(old));
+    uint32_t sum = 0xffff - ntohs(old);
+    if (length & 1) sum += (uint32_t)body[length - 1] << 8;
+    uint16_t updated = checksum(body, length & ~1u, sum);
+    if (!(id & 1) && !updated) updated = 0xffff;
+    memcpy(field, &updated, sizeof(updated));
 }
 
 #endif

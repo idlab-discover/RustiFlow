@@ -44,6 +44,76 @@ class StreamsTest(unittest.TestCase):
         self.run_mlx5_test("test_striding")
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "Linux C headers required")
+    def test_tag_identifies_each_data_packet_and_covers_the_odd_tail(self):
+        source = """
+#include "stream_packet.h"
+#include <stdio.h>
+int main(void) {
+    uint8_t bytes[9014] = {0};
+    struct ether_header eth = {0};
+    unsigned ids[] = {0, 1, 299998, 299999};
+    unsigned sizes[] = {82, 83, 91, 1501, 9014};
+    for (unsigned j = 0; j < sizeof(ids) / sizeof(*ids); j++) {
+        unsigned id = ids[j];
+        for (unsigned k = 0; k < sizeof(sizes) / sizeof(*sizes); k++) {
+            for (unsigned d = 0; d < 2; d++) {
+                struct segment seg = {sizes[k], d, 4, 8, TH_ACK};
+                unsigned n = build_frame(bytes, eth, MIXED_STREAMS, id, seg);
+                tag_payload(bytes, id, seg, (1ULL << 38) + k, n);
+                fwrite(bytes, 1, seg.size, stdout);
+            }
+        }
+        if (id & 1) {
+            struct segment syn = session_segment(id, 0, 360, 0, 0, 0);
+            unsigned n = build_frame(bytes, eth, MIXED_SESSIONS, id, syn);
+            tag_payload(bytes, id, syn, 0, n);
+            if (n) return 1;
+            fwrite(bytes, 1, syn.size < ETH_ZLEN ? ETH_ZLEN : syn.size, stdout);
+        }
+    }
+}
+"""
+        exe = self.directory / "tagged"
+        subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-I", Path(__file__).parent,
+                        "-x", "c", "-", "-o", exe], input=source, text=True, check=True)
+        frames = BytesIO(subprocess.check_output([exe]))
+        for index in (0, 1, 299998, 299999):
+            tcp = bool(index & 1)
+            v6 = bool(index & 2)
+            for k, size in enumerate((82, 83, 91, 1501, 9014)):
+                for reverse in (False, True):
+                    ip = frames.read(size)[14:]
+                    if v6:
+                        segment = ip[40:]
+                        pseudo = ip[8:40] + struct.pack("!I3xB", len(segment), ip[6])
+                    else:
+                        self.assertEqual(checksum(ip[:20]), 0)
+                        segment = ip[20:]
+                        pseudo = ip[12:20] + struct.pack("!BBH", 0, ip[9], len(segment))
+                    self.assertEqual(checksum(pseudo + segment), 0)
+                    payload = segment[20 if tcp else 8:]
+                    tag = (1 << 63) | (index << 44) | (reverse << 43) | (1 << 38) | k
+                    self.assertEqual(payload[:8], struct.pack("!Q", tag))
+                    if len(payload) >= 16:
+                        self.assertTrue(any(payload[8:]))
+            if tcp:
+                control = frames.read(74 if v6 else 60)
+                self.assertEqual(control[67 if v6 else 47], 2)
+                if not v6:
+                    self.assertEqual(control[54:], bytes(6))
+        self.assertEqual(frames.read(), b"")
+
+    def test_tagged_mode_rejects_short_frames_and_static_templates(self):
+        base = ["--sender", "s", "--receiver", "r", "--tx", "tx", "--rx", "rx",
+                "--workdir", "work", "--out", "test", "--rate", "200", "--verbs-tagged"]
+        streams = base + ["--verbs-flows", "1000", "--verbs-profile", "mixed-sessions"]
+        for args in (base, base + ["--verbs-flows", "1000"], streams + ["--size", "85"]):
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                parse_args(args)
+        self.assertTrue(parse_args(streams + ["--size", "86"]).verbs_tagged)
+        self.assertTrue(parse_args(streams + ["--size", "mix-364"]).verbs_tagged)
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "Linux C headers required")
     def test_wire_headers_reusing_a_slot(self):
         source = """
 #include "stream_packet.h"

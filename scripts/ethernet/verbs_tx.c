@@ -37,6 +37,7 @@ static struct worker workers[MAX_WORKERS];
 static struct ibv_mr *mr;
 static unsigned size, stride, flows, templates, nworkers, seconds;
 static enum packet_profile profile;
+static int tagged;
 static struct ether_header eth;
 static uint64_t *payloads;
 static unsigned mix[100];
@@ -74,8 +75,8 @@ static void parse_mix(char *text) {
             exit(1);
         }
         *weight++ = 0;
-        // The largest header is Ethernet + IPv6 + TCP. Include one data byte.
-        unsigned len = number(item, 79, 9018) - 4;
+        // Ethernet + IPv6 + TCP + FCS and either one byte or a full tag.
+        unsigned len = number(item, tagged ? 86 : 79, 9018) - 4;
         unsigned n = number(weight, 1, 100 - used);
         if (len > size) size = len;
         while (n--) mix[used++] = len;
@@ -219,7 +220,10 @@ static void *send_loop(void *arg) {
                 unsigned slot = worker * DEPTH + (w->sent + i) % DEPTH;
                 uint8_t *frame = (uint8_t *)mr->addr + (size_t)stride * slot;
                 unsigned index = id + seg.reverse * flows;
-                payloads[index] += build_frame(frame, eth, profile, id, seg);
+                unsigned length = build_frame(frame, eth, profile, id, seg);
+                if (tagged)
+                    tag_payload(frame, id, seg, w->counts[id] + w->counts[id + flows], length);
+                payloads[index] += length;
                 w->counts[index]++;
                 scatter[i].length = seg.size < ETH_ZLEN ? ETH_ZLEN : seg.size;
                 wire += scatter[i].length + 24;
@@ -258,8 +262,8 @@ static void mac(const char *text, uint8_t *dest) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 9 || argc > 9 + MAX_WORKERS) {
-        fprintf(stderr, "verbs_tx DEVICE SRC_MAC DST_MAC FRAME_BYTES FLOWS PPS SECONDS [tcp-pairs|mixed-pairs|mixed-streams|mixed-sessions] CPU...\n");
+    if (argc < 9 || argc > 10 + MAX_WORKERS) {
+        fprintf(stderr, "verbs_tx DEVICE SRC_MAC DST_MAC FRAME_BYTES FLOWS PPS SECONDS [tcp-pairs|mixed-pairs|mixed-streams|mixed-sessions] [--tagged] CPU...\n");
         return 2;
     }
     mac(argv[2], eth.ether_shost);
@@ -272,12 +276,16 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[8], "mixed-streams")) profile = MIXED_STREAMS;
     if (!strcmp(argv[8], "mixed-sessions")) profile = MIXED_SESSIONS;
     int dynamic = profile == MIXED_STREAMS || profile == MIXED_SESSIONS;
+    unsigned first_cpu = profile == UDP ? 8 : 9;
+    if (dynamic && first_cpu < (unsigned)argc && !strcmp(argv[first_cpu], "--tagged")) {
+        tagged = 1;
+        first_cpu++;
+    }
     if (dynamic)
         parse_mix(argv[4]);
     else
         size = number(argv[4], 64, 9018) - 4;
     stride = (size + 63) & ~63u;
-    unsigned first_cpu = profile == UDP ? 8 : 9;
     nworkers = argc - first_cpu;
     if (!nworkers || nworkers > MAX_WORKERS || (dynamic && nworkers > flows))
         return 2;
@@ -351,8 +359,8 @@ int main(int argc, char **argv) {
         ibv_destroy_cq(w->cq);
     }
     printf("{\"sent\":%" PRIu64 ",\"seconds\":%.9f,\"errors\":0,\"post_batch\":%d,"
-           "\"frames_per_wqe\":%d,\"counts\":[",
-           sent, (finish - start) * 1e-9, BATCH, FRAMES_PER_WQE);
+           "\"frames_per_wqe\":%d,\"tagged\":%s,\"counts\":[",
+           sent, (finish - start) * 1e-9, BATCH, FRAMES_PER_WQE, tagged ? "true" : "false");
     for (unsigned j = 0; j < templates; j++)
         printf("%s%" PRIu64, j ? "," : "", workers[0].counts[j]);
     if (payloads) {

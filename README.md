@@ -487,6 +487,8 @@ For variable sizes and advancing TCP sequences, use `--verbs-profile
 mixed-streams --size caida-b`. It checks per-direction packet and payload
 totals for both IPv4 and IPv6. Use [`mixed-sessions`](docs/ethernet-gauntlet.md#tcp-connection-turnover)
 to include TCP handshakes, FIN exchanges and repeated tuple reuse.
+For either stream profile, [`--verbs-tagged`](docs/ethernet-gauntlet.md#changing-data-in-every-packet)
+embeds an identifier and fills each data packet with changing, checksummed bytes.
 Add `--duplex` with explicit sender CPUs to
 measure simultaneous traffic on both hosts. Report each direction and the
 shared-interval aggregate separately.

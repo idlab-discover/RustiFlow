@@ -26,6 +26,18 @@ class CalibrationTest(unittest.TestCase):
                 result = assess(dict(case, verbs_empw=requested), tx, self.rx)
                 self.assertEqual(result["qualified"], expected)
 
+    def test_tagged_mode_rejects_missing_or_inconsistent_sender_evidence(self):
+        for requested, reported, expected in [(False, None, True), (False, False, True),
+                                              (True, None, False), (True, False, False),
+                                              (True, True, True), (False, True, False)]:
+            with self.subTest(requested=requested, reported=reported):
+                case = dict(self.case, verbs_flows=1000, verbs_profile="mixed-streams",
+                            verbs_tagged=requested)
+                tx = self.tx if reported is None else dict(self.tx, tagged=reported)
+                result = assess(case, tx, self.rx)
+                self.assertEqual(result["qualified"], expected)
+                self.assertEqual(result["issues"], [] if expected else ["unexpected payload mode"])
+
     def test_wire_overhead_and_host_loss_are_separate(self):
         self.rx.update(rx_packets=900000, rx_out_of_buffer=100000)
         result = assess(self.case, self.tx, self.rx)
