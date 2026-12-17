@@ -9,6 +9,7 @@
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -19,6 +20,11 @@ enum { flows = 10000, batch = 128, max_workers = 16 };
 static pthread_barrier_t ready;
 static unsigned char *frames;
 static int workers, passes, frame_bytes;
+
+struct tcp_segment {
+    unsigned char *header;
+    unsigned payload;
+};
 
 static void check(int ok, const char *what) {
     if (!ok) {
@@ -31,6 +37,24 @@ static long long now_ns(void) {
     struct timespec t;
     check(clock_gettime(CLOCK_MONOTONIC, &t) == 0, "clock");
     return t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+
+// Both directions send the same number of payload bytes per pass. Advance
+// SEQ and ACK together. Neither wraps within the allowed number of passes.
+static void advance_tcp(unsigned char *header, unsigned payload) {
+    uint32_t seq, ack;
+    uint16_t check;
+    memcpy(&seq, header + 4, sizeof(seq));
+    memcpy(&ack, header + 8, sizeof(ack));
+    memcpy(&check, header + 16, sizeof(check));
+    seq = htonl(ntohl(seq) + payload);
+    ack = htonl(ntohl(ack) + payload);
+    // Increment the one's complement sum by the two sequence deltas.
+    unsigned sum = (0xffff - ntohs(check)) + 2 * payload;
+    check = htons((uint16_t)~((sum & 0xffff) + (sum >> 16)));
+    memcpy(header + 4, &seq, sizeof(seq));
+    memcpy(header + 8, &ack, sizeof(ack));
+    memcpy(header + 16, &check, sizeof(check));
 }
 
 static void *send_frames(void *arg) {
@@ -49,15 +73,27 @@ static void *send_frames(void *arg) {
 
     // Keep both directions on one CPU and assign adjacent IPv4/IPv6 pairs together.
     struct iovec *iov = calloc(2 * flows, sizeof(*iov));
-    check(iov != NULL, "allocation");
-    int count = 0;
+    struct tcp_segment *tcp = calloc(2 * flows, sizeof(*tcp));
+    check(iov && tcp, "allocation");
+    int count = 0, segments = 0;
     for (int i = 0; i < 2 * flows; ++i) {
-        if ((i % flows / 2) % workers == cpu)
-            iov[count++] = (struct iovec){frames + i * frame_bytes, frame_bytes};
+        if ((i % flows / 2) % workers != cpu)
+            continue;
+        unsigned char *frame = frames + i * frame_bytes;
+        iov[count++] = (struct iovec){frame, frame_bytes};
+        int ipv6 = i % 2, offset = ipv6 ? 54 : 34;
+        if (frame[ipv6 ? 20 : 23] == IPPROTO_TCP) {
+            check(frame_bytes > offset + 20, "TCP payload");
+            tcp[segments++] = (struct tcp_segment){frame + offset, frame_bytes - offset - 20};
+        }
     }
     struct mmsghdr messages[batch] = {0};
     pthread_barrier_wait(&ready);
     for (int pass = 0; pass < passes; ++pass) {
+        if (pass) {
+            for (int i = 0; i < segments; ++i)
+                advance_tcp(tcp[i].header, tcp[i].payload);
+        }
         for (int pos = 0; pos < count;) {
             int n = count - pos < batch ? count - pos : batch;
             for (int j = 0; j < n; ++j) {
@@ -69,6 +105,7 @@ static void *send_frames(void *arg) {
             pos += sent;
         }
     }
+    free(tcp);
     free(iov);
     close(fd);
     return NULL;
@@ -88,7 +125,7 @@ int main(int argc, char **argv) {
     int file = open("/bench/frames", O_RDONLY);
     struct stat st;
     check(file >= 0 && fstat(file, &st) == 0 && st.st_size == 2 * flows * frame_bytes, "fixture");
-    frames = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, file, 0);
+    frames = mmap(NULL, st.st_size, PROT_READ | PROT_WRITE, MAP_PRIVATE, file, 0);
     check(frames != MAP_FAILED, "mmap");
     close(file);
     pthread_t threads[max_workers];

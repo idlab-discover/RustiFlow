@@ -37,7 +37,7 @@ cat /tmp/result.parquet
 """
 
 
-def check_export(path, passes, frame_bytes):
+def check_export(path, passes, frame_bytes, mixed):
     rows = duckdb.read_parquet(str(path))
     totals = rows.aggregate(
         "count(*), count(distinct flow_id), sum(packet_count), "
@@ -49,6 +49,17 @@ def check_export(path, passes, frame_bytes):
                 packets * (frame_bytes - 14))
     if len(rows.columns) != 203 or totals != expected:
         raise ValueError(f"unexpected Parquet export: {len(rows.columns)} columns, {totals}")
+    tcp_packets = packets // 2 if mixed else 0
+    transport = rows.aggregate(
+        "sum(case when protocol=6 then packet_count else 0 end), "
+        "sum(case when protocol=17 then packet_count else 0 end), "
+        "sum(total_ack_flag_count), sum(window_size_total), "
+        "sum(flow_retransmission_count), sum(payload_len_total)"
+    ).fetchall()[0]
+    # Ethernet + mean IP header (30 bytes) + UDP, plus 12 extra bytes for TCP.
+    payload = packets * (frame_bytes - 52) - tcp_packets * 12
+    if transport != (tcp_packets, packets - tcp_packets, tcp_packets, tcp_packets * 65535, 0, payload):
+        raise ValueError(f"unexpected transport measurements: {transport}")
 
 
 def main():
@@ -57,12 +68,15 @@ def main():
     parser.add_argument("--binary", type=Path, default=Path("target/release/rustiflow"))
     parser.add_argument("--objects", type=Path, default=Path("target/bpfel-unknown-none/debug"))
     parser.add_argument("--frame-bytes", type=int, default=1514, help="Ethernet bytes excluding FCS")
+    parser.add_argument("--mixed", action="store_true", help="use 50%% TCP data and 50%% UDP")
     parser.add_argument("--passes", type=int, default=500, help="20,000 packets per pass")
     parser.add_argument("--senders", type=int, default=8, help="pin senders starting at CPU 0")
     parser.add_argument("--capture-cpus", default="8-15,24-31")
     args = parser.parse_args()
     if not (62 <= args.frame_bytes <= 9014 and 1 <= args.passes <= 30_000 and 1 <= args.senders <= 16):
         parser.error("requires 62–9014 bytes, 1–30000 passes and 1–16 senders")
+    if args.mixed and args.frame_bytes < 75:
+        parser.error("mixed traffic needs at least 75 bytes for IPv6 with TCP data")
     if args.output.exists():
         parser.error(f"output already exists: {args.output}")
     binary = args.binary.resolve(strict=True)
@@ -74,7 +88,9 @@ def main():
         with (work / "frames").open("wb") as out:
             for reverse in (False, True):
                 for flow in range(10_000):
-                    out.write(packet(flow, reverse, args.frame_bytes))
+                    # Alternate which family carries TCP in adjacent flow pairs.
+                    tcp = args.mixed and flow % 4 in (1, 2)
+                    out.write(packet(flow, reverse, args.frame_bytes, tcp=tcp))
         command = [
             "docker", "run", "--rm", "--network", "none", "--ulimit", "memlock=-1",
             "--cap-add", "NET_ADMIN", "--cap-add", "BPF", "--cap-add", "PERFMON",
@@ -98,7 +114,7 @@ def main():
                         f"submitted_events={packets // 2}, dropped_packets=0")
             if expected not in trial.stderr:
                 raise ValueError(f"missing TC accounting for {family}")
-        check_export(result, args.passes, args.frame_bytes)
+        check_export(result, args.passes, args.frame_bytes, args.mixed)
         with result.open("rb") as src, args.output.open("xb") as dst:
             shutil.copyfileobj(src, dst)
     for label, key in [("delivery", "end_ns"), ("through writer close", "close_ns")]:

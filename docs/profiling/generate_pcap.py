@@ -15,7 +15,7 @@ def checksum(data):
     return total ^ 65535
 
 
-def packet(flow, reverse, frame_bytes=None):
+def packet(flow, reverse, frame_bytes=None, *, tcp=False):
     ipv6 = flow % 2
     macs = (bytes.fromhex("020000000001"), bytes.fromhex("020000000002"))
     source_mac, destination_mac = macs[::-1] if reverse else macs
@@ -32,22 +32,31 @@ def packet(flow, reverse, frame_bytes=None):
     ports = (10000 + flow // 2, 20000 + flow // 2)
     if reverse:
         ports = ports[::-1]
+    protocol = socket.IPPROTO_TCP if tcp else socket.IPPROTO_UDP
+    header_len = 20 if tcp else 8
     if frame_bytes is None:
         payload = bytes(24 if flow % 4 < 2 else 448)
     else:
-        payload = bytes(frame_bytes - (62 if ipv6 else 42))
-    length = 8 + len(payload)
-    udp = struct.pack("!4H", *ports, length, 0)
+        payload = bytes(frame_bytes - (54 if ipv6 else 34) - header_len)
+    length = header_len + len(payload)
     if ipv6:
-        ip = struct.pack("!IHBB", 6 << 28, length, 17, 64) + source + destination
-        pseudo = source + destination + struct.pack("!I3xB", length, 17)
+        ip = struct.pack("!IHBB", 6 << 28, length, protocol, 64) + source + destination
+        pseudo = source + destination + struct.pack("!I3xB", length, protocol)
     else:
-        ip = struct.pack("!BBHHHBBH", 0x45, 0, 20 + length, 0, 0, 64, 17, 0)
+        ip = struct.pack("!BBHHHBBH", 0x45, 0, 20 + length, 0, 0, 64, protocol, 0)
         ip += source + destination
         ip = ip[:10] + struct.pack("!H", checksum(ip)) + ip[12:]
-        pseudo = source + destination + struct.pack("!BBH", 0, 17, length)
-    udp = udp[:6] + struct.pack("!H", checksum(pseudo + udp + payload) or 65535)
-    return destination_mac + source_mac + struct.pack("!H", ethertype) + ip + udp + payload
+        pseudo = source + destination + struct.pack("!BBH", 0, protocol, length)
+    if tcp:
+        # The reverse data segment acknowledges the forward segment in this pass.
+        ack = 1 + len(payload) if reverse else 1
+        segment = struct.pack("!HHIIHHHH", *ports, 1, ack, 0x5018, 65535, 0, 0)
+        check = checksum(pseudo + segment + payload)
+        segment = segment[:16] + struct.pack("!H", check) + segment[18:]
+    else:
+        segment = struct.pack("!4H", *ports, length, 0)
+        segment = segment[:6] + struct.pack("!H", checksum(pseudo + segment + payload) or 65535)
+    return destination_mac + source_mac + struct.pack("!H", ethertype) + ip + segment + payload
 
 
 def main():
