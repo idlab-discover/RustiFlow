@@ -15,7 +15,7 @@ def checksum(data):
     return total ^ 65535
 
 
-def packet(flow, reverse, frame_bytes=None, *, tcp=False):
+def packet(flow, reverse, frame_bytes=None, *, tcp=False, ack_only=False):
     # Keep both ports in range. Large veth trials use another address pair
     # for each group beyond the original 90,000-flow pcap fixture.
     group, flow = divmod(flow, 90_000)
@@ -37,7 +37,11 @@ def packet(flow, reverse, frame_bytes=None, *, tcp=False):
         ports = ports[::-1]
     protocol = socket.IPPROTO_TCP if tcp else socket.IPPROTO_UDP
     header_len = 20 if tcp else 8
-    if frame_bytes is None:
+    if ack_only:
+        # A pure ACK acknowledges the full-sized forward segment.
+        assert tcp and reverse and frame_bytes is not None
+        payload = b""
+    elif frame_bytes is None:
         payload = bytes(24 if flow % 4 < 2 else 448)
     else:
         payload = bytes(frame_bytes - (54 if ipv6 else 34) - header_len)
@@ -53,9 +57,11 @@ def packet(flow, reverse, frame_bytes=None, *, tcp=False):
     # The pseudo-header already includes the full segment length. The
     # zero-filled payload contributes nothing to the checksum sum.
     if tcp:
-        # The reverse data segment acknowledges the forward segment in this pass.
-        ack = 1 + len(payload) if reverse else 1
-        segment = struct.pack("!HHIIHHHH", *ports, 1, ack, 0x5018, 65535, 0, 0)
+        # The reply acknowledges the forward segment in this pass.
+        acknowledged = frame_bytes - 14 - len(ip) - header_len if ack_only else len(payload)
+        ack = 1 + acknowledged if reverse else 1
+        flags = 0x5010 if ack_only else 0x5018
+        segment = struct.pack("!HHIIHHHH", *ports, 1, ack, flags, 65535, 0, 0)
         check = checksum(pseudo + segment)
         segment = segment[:16] + struct.pack("!H", check) + segment[18:]
     else:

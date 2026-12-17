@@ -55,10 +55,18 @@ length. Try 1514 for a standard MTU. Traffic defaults to UDP. Add
 and no handshake or teardown. The sender advances sequence and acknowledgment
 numbers and updates the checksum each pass. This work counts toward elapsed time.
 
+For asymmetric traffic, replace `--mixed` with `--ack-replies`. Forward
+frames use `--frame-bytes`. All replies are 74 bytes, with UDP data or a
+pure TCP ACK. IPv4 ACKs carry 20 bytes of Ethernet padding, which count
+towards veth throughput but are excluded from IP and payload totals.
+At 1,514 bytes forward the mean frame size is 794 bytes. The two hooks
+can be drained in either order, so the trial checks for one TCP direction
+without payload regardless of which direction RustiFlow saw first.
+
 The runner requests eight flow workers, capped by the number of logical CPUs
 available to the capture process. It checks veth frames and bytes separately
 for RX and TX, TC counters by hook and family, schema width, distinct flows,
-direction counts, IP and payload bytes, protocol totals, ACK counts, advertised
+direction counts, IP and payload bytes, protocol totals, ACK and PSH counts, advertised
 windows and zero retransmissions.
 These checks cannot detect a lost packet replaced by a duplicate in the same
 direction. Timing starts at sender release and ends at sender completion or

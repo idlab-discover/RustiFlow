@@ -22,11 +22,11 @@ static pthread_barrier_t ready;
 static unsigned char *frames;
 static unsigned char zeros[max_frame];
 static int workers, passes, frame_bytes, flows, prefix_bytes;
-static bool both_hooks, fanout;
+static bool both_hooks, fanout, short_replies;
 
 struct tcp_segment {
     unsigned char *header;
-    unsigned payload;
+    unsigned seq_delta, ack_delta;
 };
 
 static void check(int ok, const char *what) {
@@ -42,18 +42,19 @@ static long long now_ns(void) {
     return t.tv_sec * 1000000000LL + t.tv_nsec;
 }
 
-// Both directions send the same number of payload bytes per pass. Advance
-// SEQ and ACK together. Neither wraps within the allowed number of passes.
-static void advance_tcp(unsigned char *header, unsigned payload) {
+// Advance SEQ by our payload and ACK by the peer's payload. Neither wraps
+// within the allowed number of passes.
+static void advance_tcp(struct tcp_segment segment) {
+    unsigned char *header = segment.header;
     uint32_t seq, ack;
     uint16_t check;
     memcpy(&seq, header + 4, sizeof(seq));
     memcpy(&ack, header + 8, sizeof(ack));
     memcpy(&check, header + 16, sizeof(check));
-    seq = htonl(ntohl(seq) + payload);
-    ack = htonl(ntohl(ack) + payload);
+    seq = htonl(ntohl(seq) + segment.seq_delta);
+    ack = htonl(ntohl(ack) + segment.ack_delta);
     // Increment the one's complement sum by the two sequence deltas.
-    unsigned sum = (0xffff - ntohs(check)) + 2 * payload;
+    unsigned sum = (0xffff - ntohs(check)) + segment.seq_delta + segment.ack_delta;
     check = htons((uint16_t)~((sum & 0xffff) + (sum >> 16)));
     memcpy(header + 4, &seq, sizeof(seq));
     memcpy(header + 8, &ack, sizeof(ack));
@@ -98,12 +99,18 @@ static void *send_frames(void *arg) {
         // one shared buffer so even a large flow set fits in memory.
         unsigned char *frame = frames + i * prefix_bytes;
         iov[count][0] = (struct iovec){frame, prefix_bytes};
-        iov[count][1] = (struct iovec){zeros, frame_bytes - prefix_bytes};
+        bool reverse = i >= flows;
+        int size = short_replies && reverse ? max_header : frame_bytes;
+        iov[count][1] = (struct iovec){zeros, size - prefix_bytes};
         count++;
         int ipv6 = i % 2, offset = ipv6 ? 54 : 34;
         if (frame[ipv6 ? 20 : 23] == IPPROTO_TCP) {
             check(frame_bytes > offset + 20, "TCP payload");
-            tcp[segments++] = (struct tcp_segment){frame + offset, frame_bytes - offset - 20};
+            unsigned payload = frame_bytes - offset - 20;
+            tcp[segments++] = (struct tcp_segment){
+                frame + offset, short_replies && reverse ? 0 : payload,
+                short_replies && !reverse ? 0 : payload
+            };
         }
     }
     struct mmsghdr messages[batch] = {0};
@@ -112,7 +119,7 @@ static void *send_frames(void *arg) {
     for (int pass = 0; pass < passes; ++pass) {
         if (pass) {
             for (int i = 0; i < segments; ++i)
-                advance_tcp(tcp[i].header, tcp[i].payload);
+                advance_tcp(tcp[i]);
         }
         for (int pos = 0; pos < count;) {
             // All forward frames precede the matching reverse frames.
@@ -120,7 +127,7 @@ static void *send_frames(void *arg) {
             int n = end - pos < batch ? end - pos : batch;
             for (int j = 0; j < n; ++j) {
                 messages[j].msg_hdr.msg_iov = iov[pos + j];
-                messages[j].msg_hdr.msg_iovlen = frame_bytes > prefix_bytes ? 2 : 1;
+                messages[j].msg_hdr.msg_iovlen = iov[pos + j][1].iov_len ? 2 : 1;
             }
             int fd = pos < count / 2 ? forward_fd : reverse_fd;
             int sent = sendmmsg(fd, messages, n, 0);
@@ -141,13 +148,15 @@ int main(int argc, char **argv) {
         printf("%lld\n", now_ns());
         return 0;
     }
-    check(argc == 7, "arguments");
+    check(argc == 7 || argc == 8, "arguments");
     workers = atoi(argv[1]);
     passes = atoi(argv[2]);
     frame_bytes = atoi(argv[3]);
     flows = atoi(argv[4]);
     both_hooks = strcmp(argv[5], "both") == 0;
     fanout = atoi(argv[6]) > 1;
+    short_replies = argc == 8;
+    check(!short_replies || (strcmp(argv[7], "ack") == 0 && frame_bytes > max_header), "reply mode");
     check(both_hooks || strcmp(argv[5], "ingress") == 0, "hook selection");
     check(workers >= 1 && workers <= max_workers && passes >= 1 && passes <= 30000 &&
           frame_bytes >= 62 && frame_bytes <= max_frame &&

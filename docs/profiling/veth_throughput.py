@@ -12,6 +12,10 @@ import duckdb
 from generate_pcap import packet
 
 
+# Also the sender's stored prefix. Covers Ethernet, IPv6 and TCP.
+HEADER_BYTES = 14 + 40 + 20
+
+
 # Only the Parquet file goes to stdout. Capture and clock readings go to stderr.
 TRIAL = """
 set -eu
@@ -35,7 +39,7 @@ for i in {1..300}; do
     sleep 0.02
 done
 grep -q 'Waiting for Ctrl-C' /tmp/capture.log
-/bench/sender "$2" "$3" "$4" "$5" "$6" "$7" >&2
+/bench/sender "${@:2}" >&2
 kill -INT "$pid"
 wait "$pid"
 echo "close_ns=$(/bench/sender)" >&2
@@ -46,7 +50,8 @@ cat /tmp/result.parquet
 """
 
 
-def check_export(path, flows, passes, frame_bytes, mixed):
+def check_export(path, args, reply_bytes):
+    flows, passes, frame_bytes = args.flows, args.passes, args.frame_bytes
     rows = duckdb.read_parquet(str(path))
     totals = rows.aggregate(
         "count(*), count(distinct flow_id), sum(packet_count), "
@@ -54,20 +59,29 @@ def check_export(path, flows, passes, frame_bytes, mixed):
         "min(bwd_packet_count), max(bwd_packet_count), sum(packet_len_total)"
     ).fetchall()[0]
     packets = 2 * flows * passes
-    expected = (flows, flows, packets, passes, passes, passes, passes,
-                packets * (frame_bytes - 14))
+    replies = packets // 2
+    # IPv4 ACKs have 20 bytes of Ethernet padding beyond the IP datagram.
+    padding = replies // 4 * 20 if args.ack_replies else 0
+    ip_bytes = replies * (frame_bytes + reply_bytes - 2 * 14) - padding
+    expected = (flows, flows, packets, passes, passes, passes, passes, ip_bytes)
     if len(rows.columns) != 203 or totals != expected:
         raise ValueError(f"unexpected Parquet export: {len(rows.columns)} columns, {totals}")
-    tcp_packets = packets // 2 if mixed else 0
+    tcp_packets = packets // 2 if args.mixed else 0
     transport = rows.aggregate(
         "sum(case when protocol=6 then packet_count else 0 end), "
         "sum(case when protocol=17 then packet_count else 0 end), "
         "sum(total_ack_flag_count), sum(window_size_total), "
-        "sum(flow_retransmission_count), sum(payload_len_total)"
+        "sum(flow_retransmission_count), sum(payload_len_total), "
+        # Either hook can reach the table first. A pure ACK direction carries no payload.
+        "sum(total_psh_flag_count), sum(case when protocol=6 then "
+        "least(fwd_payload_len_total, bwd_payload_len_total) else 0 end)"
     ).fetchall()[0]
-    # Ethernet + mean IP header (30 bytes) + UDP, plus 12 extra bytes for TCP.
-    payload = packets * (frame_bytes - 52) - tcp_packets * 12
-    if transport != (tcp_packets, packets - tcp_packets, tcp_packets, tcp_packets * 65535, 0, payload):
+    # Mean IP header (30 bytes) + UDP, plus 12 extra bytes for TCP.
+    payload = ip_bytes - packets * 38 - tcp_packets * 12
+    psh = tcp_packets // 2 if args.ack_replies else tcp_packets
+    reply_payload = 0 if args.ack_replies else (tcp_packets // 2) * (frame_bytes - 64)
+    if transport != (tcp_packets, packets - tcp_packets, tcp_packets, tcp_packets * 65535,
+                     0, payload, psh, reply_payload):
         raise ValueError(f"unexpected transport measurements: {transport}")
 
 
@@ -78,6 +92,8 @@ def main():
     parser.add_argument("--objects", type=Path, default=Path("target/bpfel-unknown-none/debug"))
     parser.add_argument("--frame-bytes", type=int, default=1514, help="Ethernet bytes excluding FCS")
     parser.add_argument("--mixed", action="store_true", help="use 50%% TCP data and 50%% UDP")
+    parser.add_argument("--ack-replies", action="store_true",
+                        help="use mixed traffic with 74-byte TCP ACK and UDP replies")
     parser.add_argument("--both-hooks", action="store_true", help="send reverse traffic through TC egress")
     parser.add_argument("--flows", type=int, default=10_000, help="bidirectional flow count")
     parser.add_argument("--fanout", type=int, default=1, help="distinct port pairs per seed frame")
@@ -85,9 +101,11 @@ def main():
     parser.add_argument("--senders", type=int, default=8, help="pin senders starting at CPU 0")
     parser.add_argument("--capture-cpus", default="8-15,24-31")
     args = parser.parse_args()
+    args.mixed = args.mixed or args.ack_replies
+    reply_bytes = HEADER_BYTES if args.ack_replies else args.frame_bytes
     if not (62 <= args.frame_bytes <= 9014 and 1 <= args.passes <= 30_000 and 1 <= args.senders <= 16):
         parser.error("requires 62–9014 bytes, 1–30000 passes and 1–16 senders")
-    if args.mixed and args.frame_bytes < 75:
+    if args.mixed and args.frame_bytes <= HEADER_BYTES:
         parser.error("mixed traffic needs at least 75 bytes for IPv6 with TCP data")
     if not 1 <= args.fanout <= 128:
         parser.error("fanout must be between 1 and 128")
@@ -109,14 +127,17 @@ def main():
                             "-c", generator, "-o", work / "fanout.o"], check=True)
             subprocess.run(["cc", "-O2", "-Wall", generator, "-lbpf", "-o", work / "attach"], check=True)
         with (work / "frames").open("wb") as out:
+            prefix = min(args.frame_bytes, HEADER_BYTES)
             for reverse in (False, True):
                 for flow in range(seeds):
                     # Alternate which family carries TCP in adjacent flow pairs.
                     tcp = args.mixed and flow % 4 in (1, 2)
                     # The sender supplies the remaining zero bytes. Keep
                     # Ethernet, IPv6 and TCP headers even in the longest case.
-                    frame = packet(flow, reverse, args.frame_bytes, tcp=tcp)
-                    out.write(frame[:14 + 40 + 20])
+                    size = reply_bytes if reverse and not tcp else args.frame_bytes
+                    frame = packet(flow, reverse, size, tcp=tcp,
+                                   ack_only=tcp and reverse and args.ack_replies)
+                    out.write(frame[:prefix].ljust(prefix, b"\0"))
         command = [
             "docker", "run", "--rm", "--network", "none", "--ulimit", "memlock=-1",
             "--cap-add", "NET_ADMIN", "--cap-add", "BPF", "--cap-add", "PERFMON",
@@ -128,6 +149,7 @@ def main():
             "archlinux:base", "bash", "-c", TRIAL, "trial", args.capture_cpus,
             str(args.senders), str(args.passes), str(args.frame_bytes), str(seeds),
             "both" if args.both_hooks else "ingress", str(args.fanout),
+            *(["ack"] if args.ack_replies else []),
         ]
         result = work / "result.parquet"
         with result.open("wb") as out:
@@ -139,8 +161,12 @@ def main():
         if counters["sent"] * args.fanout != packets:
             raise ValueError("sender count disagrees with requested total")
         tx = packets // 2 if args.both_hooks else 0
-        for side, hook, count in (("rx", "ingress", packets - tx), ("tx", "egress", tx)):
-            if counters[f"{side}_packets"] != count or counters[f"{side}_bytes"] != count * args.frame_bytes:
+        total_bytes = packets // 2 * (args.frame_bytes + reply_bytes)
+        for side, hook, count, expected_bytes in (
+            ("rx", "ingress", packets - tx, total_bytes - tx * reply_bytes),
+            ("tx", "egress", tx, tx * reply_bytes),
+        ):
+            if counters[f"{side}_packets"] != count or counters[f"{side}_bytes"] != expected_bytes:
                 raise ValueError(f"unexpected veth {side} counters")
             if count:
                 for family in ("ipv4", "ipv6"):
@@ -148,7 +174,7 @@ def main():
                                 f"submitted_events={count // 2}, dropped_packets=0")
                     if expected not in trial.stderr:
                         raise ValueError(f"missing or incorrect TC accounting for {hook}-{family}")
-        check_export(result, args.flows, args.passes, args.frame_bytes, args.mixed)
+        check_export(result, args, reply_bytes)
         with result.open("rb") as src, args.output.open("xb") as dst:
             shutil.copyfileobj(src, dst)
     byte_count = counters["rx_bytes"] + counters["tx_bytes"]
