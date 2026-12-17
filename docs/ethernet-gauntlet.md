@@ -106,6 +106,23 @@ if the receiver executable is named `rf-multi`. The sender still uses pktgen.
 Use `--reserve-per-queue N` to change initial table capacity without changing
 the number of hardware queues.
 
+Pollers normally take the first N allowed logical CPUs. Use `--rx-cpus`
+with one distinct CPU per queue to compare cache domains, for example
+`--verbs-queues 8 --rx-cpus 0,1,2,3,8,9,10,11`. The controller checks the
+child's existing masks after startup and changes only its threads before
+traffic begins. `--separate-aux` confines the other receiver threads to
+the remaining CPUs. Record the SMT topology too. Logical CPUs on the same
+core still share execution resources.
+
+Use `--runtime-workers 2` to set the receiver's `TOKIO_WORKER_THREADS`.
+This controls runtime scheduling independently of the polling queue count.
+`--staged-lookup` sets `RUSTIFLOW_EXPERIMENT_STAGED_FLOW_LOOKUP=1` and
+requires a Linux x86-64 build with `--features staged-flow-lookup` to take
+effect. For an export stress test with 300000 tuples, try
+`--verbs-queues 16 --reserve-per-queue 24576 --active-timeout 2
+--csv-queue-capacity 24576 --separate-aux --runtime-workers 2 --staged-lookup`.
+Keep enough space for roughly 1 GB of CSV per ten seconds at this turnover.
+
 For this backend `host_gap` compares physical RX with completed raw receives.
 `buffer_misses` comes from the verbs port, while `netdev_gap` and
 `netdev_buffer_misses` describe the bypassed kernel path. No eBPF ring is

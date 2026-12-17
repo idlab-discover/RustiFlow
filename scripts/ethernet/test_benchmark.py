@@ -5,9 +5,10 @@ import json
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
-from benchmark import campaign, latency_summary, parse_args, prepare, synchronized_senders, trial
+from benchmark import (campaign, latency_summary, parse_args, place_receiver, prepare,
+                       synchronized_senders, trial)
 
 
 class BenchmarkTest(unittest.TestCase):
@@ -37,6 +38,32 @@ class BenchmarkTest(unittest.TestCase):
         with redirect_stderr(err), self.assertRaises(SystemExit):
             parse_args([*args, "0"])
         self.assertIn("--csv-queue-capacity must be positive", err.getvalue())
+
+    @patch("benchmark.os.sched_setaffinity")
+    @patch("benchmark.os.sched_getaffinity")
+    @patch("benchmark.Path.iterdir")
+    def test_select_receiver_domains_and_separate_other_threads(self, tasks, get, set_mask):
+        tasks.return_value = [Path(str(t)) for t in (111, 77, 312, 105)]
+        allowed = {2, 4, 6, 8}
+        get.side_effect = [allowed, {4}, allowed, {2}, allowed]
+        self.assertEqual(place_receiver(77, 2, [8, 2], True),
+                         dict(polling_cpus=[8, 2], auxiliary_cpus=[4, 6], auxiliary_threads=2))
+        self.assertEqual(set_mask.call_args_list, [call(312, {8}), call(111, {2}),
+                                                   call(77, {4, 6}), call(105, {4, 6})])
+
+    @patch("benchmark.os.sched_setaffinity")
+    @patch("benchmark.os.sched_getaffinity")
+    @patch("benchmark.Path.iterdir")
+    def test_invalid_placement_makes_no_affinity_changes(self, tasks, get, set_mask):
+        tasks.return_value = [Path("77"), Path("99")]
+        get.side_effect = [{0, 1}, {0, 1}, {0, 1, 2}, {0, 1, 2}, {1}]
+        with self.assertRaises(ValueError):
+            place_receiver(77, 2, None, True)
+        with self.assertRaises(ValueError):
+            place_receiver(77, 1, [4], False)
+        with self.assertRaises(RuntimeError):
+            place_receiver(77, 1, [2], True)
+        set_mask.assert_not_called()
 
     @patch("benchmark.query")
     def test_rejects_slower_receiver_before_sending(self, query):

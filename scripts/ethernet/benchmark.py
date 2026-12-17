@@ -73,9 +73,44 @@ def latency_summary(log):
                 max_age_us=maximum, age_us_log2=bins)
 
 
+def place_receiver(pid, queues, rx_cpus, separate_aux):
+    """At readiness each verbs poller owns one of the first N allowed CPUs."""
+    allowed = os.sched_getaffinity(pid)
+    original = sorted(allowed)[:queues]
+    target = rx_cpus or original
+    spare = allowed.difference(target)
+    if not allowed.issuperset(target) or (separate_aux and not spare):
+        raise ValueError(f"receiver placement unavailable on CPUs {sorted(allowed)}")
+    pollers = {}
+    others = []
+    for task in Path(f"/proc/{pid}/task").iterdir():
+        tid = int(task.name)
+        mask = os.sched_getaffinity(tid)
+        if mask == allowed:
+            others.append(tid)
+        elif len(mask) == 1 and mask.isdisjoint(pollers):
+            pollers[next(iter(mask))] = tid
+        else:
+            raise RuntimeError(f"unexpected receiver affinity {mask}")
+    if sorted(pollers) != original:
+        raise RuntimeError(f"unexpected polling CPUs {sorted(pollers)}")
+    for old, new in zip(original, target, strict=True):
+        if old != new:
+            os.sched_setaffinity(pollers[old], {new})
+    if separate_aux:
+        for tid in others:
+            os.sched_setaffinity(tid, spare)
+    return dict(polling_cpus=target, auxiliary_cpus=sorted(spare if separate_aux else allowed),
+                auxiliary_threads=len(others))
+
+
 def receive(case):
     work = Path(__file__).resolve().parent
     os.environ["RUSTIFLOW_EBPF_DIR"] = str(work)
+    if case.get("runtime_workers"):
+        os.environ["TOKIO_WORKER_THREADS"] = str(case["runtime_workers"])
+    if case.get("staged_lookup"):
+        os.environ["RUSTIFLOW_EXPERIMENT_STAGED_FLOW_LOOKUP"] = "1"
     if case.get("latency"):
         os.environ["RUSTIFLOW_REALTIME_STATS"] = "latency"
     if case.get("verbs_queues"):
@@ -91,8 +126,12 @@ def receive(case):
     print(f"Receiver artifacts: {args.out}", file=sys.stderr)
     samples = []
     port = []
+    placement = {}
     with ExitStack() as cleanup:
-        start_capture(args, cleanup)
+        child = start_capture(args, cleanup)
+        if case.get("rx_cpus") or case.get("separate_aux"):
+            placement = place_receiver(child.pid, args.verbs_queues, case.get("rx_cpus"),
+                                       case.get("separate_aux"))
         start = time.monotonic()
         if case.get("wire_samples"):
             port.append(port_sample(args.rx, start))
@@ -113,6 +152,7 @@ def receive(case):
         sys.stdin.readline()
         live_bytes = export_path(args).stat().st_size
     summary = capture_summary(args)
+    summary.update(placement)
     summary["bytes_before_stop"] = live_bytes
     if port:
         summary["wire_intervals"] = wire_intervals(port)
@@ -413,6 +453,13 @@ def parse_args(argv):
     parser.add_argument("--verbs-queues", type=int, choices=(1, 2, 4, 8, 16, 32),
                         help="divert unicast IP traffic to hardware queues on an isolated receiver")
     parser.add_argument("--reserve-per-queue", type=int, help="initial flow capacity per verbs queue")
+    parser.add_argument("--rx-cpus", type=lambda s: list(map(int, s.split(","))),
+                        help="receiver CPU IDs in verbs queue order")
+    parser.add_argument("--separate-aux", action="store_true",
+                        help="move other receiver threads to CPUs outside the polling set")
+    parser.add_argument("--runtime-workers", type=int, help="receiver Tokio worker thread count")
+    parser.add_argument("--staged-lookup", action="store_true",
+                        help="request prefetch on a staged-flow-lookup build")
     parser.add_argument("--csv-queue-capacity", type=int, help="pending CSV records per encoder")
     parser.add_argument("--latency", action="store_true", help="sample live feature update age")
     parser.add_argument("--wire-samples", action="store_true",
@@ -440,6 +487,13 @@ def parse_args(argv):
             parser.error("variable frame sizes with verbs TX require --verbs-profile mixed-streams")
     if args.reserve_per_queue is not None and (args.reserve_per_queue < 0 or not args.verbs_queues):
         parser.error("--reserve-per-queue requires --verbs-queues and nonnegative capacity")
+    if (args.rx_cpus or args.separate_aux) and not args.verbs_queues:
+        parser.error("receiver CPU selection requires --verbs-queues")
+    if args.rx_cpus and (len(args.rx_cpus) != args.verbs_queues or
+                         len(set(args.rx_cpus)) != args.verbs_queues or min(args.rx_cpus) < 0):
+        parser.error("select one distinct nonnegative receiver CPU per queue")
+    if args.runtime_workers is not None and args.runtime_workers < 1:
+        parser.error("--runtime-workers must be positive")
     if args.csv_queue_capacity is not None and args.csv_queue_capacity < 1:
         parser.error("--csv-queue-capacity must be positive")
     if args.cpus is not None and (len(set(args.cpus)) != len(args.cpus) or min(args.cpus) < 0):
