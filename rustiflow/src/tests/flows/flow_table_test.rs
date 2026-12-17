@@ -128,6 +128,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sweep_resumes_after_backpressure_and_retains_live_flows() {
+        let (tx, mut rx) = mpsc::channel::<BasicFlow>(1);
+        let mut table = FlowTable::new(4, 1, None, tx, 60);
+        for (port, time) in [(1, 0), (2, 2_000_000), (3, 3_000_001), (4, 3_000_000)] {
+            table
+                .process_packet(&PacketFeatures {
+                    source_port: port,
+                    ..build_packet(time)
+                })
+                .await;
+        }
+
+        // The channel cannot fit the whole sweep. Port 3 is one microsecond
+        // short of the idle deadline and must still be present at shutdown.
+        let export = async move {
+            table.export_expired_flows(5_000_000).await;
+            table.export_expired_flows(5_000_000).await;
+            table.export_all_flows(5_000_000).await;
+        };
+        let collect = async {
+            let mut rows = Vec::new();
+            while let Some(flow) = rx.recv().await {
+                rows.push((flow.port_source, flow.flow_expire_cause));
+            }
+            rows.sort_by_key(|row| row.0);
+            rows
+        };
+        let ((), rows) = tokio::join!(export, collect);
+        assert_eq!(
+            rows,
+            [
+                (1, FlowExpireCause::ActiveTimeout),
+                (2, FlowExpireCause::IdleTimeout),
+                (3, FlowExpireCause::ExporterShutdown),
+                (4, FlowExpireCause::IdleTimeout),
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn preserves_tcp_reset_cause_when_packet_terminates_flow() {
         let (tx, mut rx) = mpsc::channel::<BasicFlow>(4);
         let mut flow_table = FlowTable::new(3600, 120, None, tx, 60);

@@ -486,7 +486,38 @@ where
         }
     }
 
-    /// Export all expired flows.
+    /// Close and take expired entries during the scan. The table already
+    /// has the matching bucket, so a sweep needs neither a key buffer nor
+    /// another lookup per expired flow.
+    #[cfg(not(feature = "experiment-deadline-index"))]
+    pub async fn export_expired_flows(&mut self, timestamp_us: i64) {
+        let close_if_expired = |entry: &mut FlowEntry<T>| {
+            let (expired, cause) =
+                entry
+                    .flow
+                    .is_expired(timestamp_us, self.active_timeout, self.idle_timeout);
+            if expired {
+                entry.flow.close_flow(timestamp_us, cause);
+            }
+            expired
+        };
+        #[cfg(not(feature = "staged-flow-lookup"))]
+        let expired = self
+            .flow_map
+            .extract_if(|_, entry| close_if_expired(entry))
+            .map(|(_, entry)| entry);
+        #[cfg(feature = "staged-flow-lookup")]
+        let expired = self.flow_map.extract_if(close_if_expired);
+
+        let mut count = 0_usize;
+        for entry in expired {
+            self.output.export(entry.flow).await;
+            count += 1;
+        }
+        debug!("Exported {count} expired flows");
+    }
+
+    #[cfg(feature = "experiment-deadline-index")]
     pub async fn export_expired_flows(&mut self, timestamp_us: i64) {
         let expired_flows = self.expired_flows(timestamp_us);
         debug!("Exporting {} expired flows", expired_flows.len());
@@ -512,23 +543,6 @@ where
         #[cfg(feature = "experiment-deadline-index")]
         self.deadlines.remove(key, entry.deadline_bucket);
         Some(entry.flow)
-    }
-
-    #[cfg(not(feature = "experiment-deadline-index"))]
-    fn expired_flows(&mut self, timestamp_us: i64) -> Vec<(FlowKey, FlowExpireCause)> {
-        self.entries()
-            .filter_map(|(key, entry)| {
-                let (is_expired, cause) =
-                    entry
-                        .flow
-                        .is_expired(timestamp_us, self.active_timeout, self.idle_timeout);
-                if is_expired {
-                    Some((key, cause))
-                } else {
-                    None
-                }
-            })
-            .collect()
     }
 
     #[cfg(feature = "experiment-deadline-index")]
