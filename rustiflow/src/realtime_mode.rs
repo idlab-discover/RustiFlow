@@ -32,15 +32,12 @@ fn packet_graph_mode_with_debug(
     output: &OutputConfig,
     debug_logging_enabled: bool,
 ) -> PacketGraphMode {
-    match (
-        &output.output,
-        output.export_path.is_some(),
-        output.packet_graph,
-        debug_logging_enabled,
-    ) {
-        (ExportMethodType::Csv, true, true, false)
-        | (ExportMethodType::Parquet, _, true, false) => PacketGraphMode::Enabled,
-        _ => PacketGraphMode::Disabled,
+    if !output.packet_graph || debug_logging_enabled {
+        return PacketGraphMode::Disabled;
+    }
+    match output.output {
+        ExportMethodType::Csv | ExportMethodType::Parquet => PacketGraphMode::Enabled,
+        ExportMethodType::Print => PacketGraphMode::Disabled,
     }
 }
 
@@ -77,7 +74,7 @@ mod tests {
             (Parquet, None, true, false, Enabled),
             (Csv, Some("/tmp/out.csv"), false, false, Disabled),
             (Csv, Some("/tmp/out.csv"), true, true, Disabled),
-            (Csv, None, true, false, Disabled),
+            (Csv, None, true, false, Enabled),
             (Print, None, true, false, Disabled),
         ];
         let actual: Vec<_> = cases
