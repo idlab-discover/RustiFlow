@@ -260,6 +260,12 @@ The calculator reports an error if the requested burst exceeds the budget.
 
 ## Configuration file and TUI
 
+A minimal file contains only `[config]` and `features = "Rustiflow"` on
+separate lines. Omitted settings use the CLI defaults. Use `-c` in place
+of all other global options. Combining them now reports an error because
+previous versions silently ignored the CLI values. Capture options such
+as `realtime eth0 --ingress-only` still apply.
+
 ```toml
 [config]
 features = "Nfstream"

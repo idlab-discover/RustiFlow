@@ -387,7 +387,11 @@ fn corrupt_input_fails_after_closing_the_valid_parquet_prefix() {
 #[test]
 fn config_can_omit_output_and_implicit_path_preserves_existing_files() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("config.toml"), "[config]\nfeatures='Basic'\nactive_timeout=3600\nidle_timeout=120\nexpiration_check_interval=60\n").unwrap();
+    fs::write(
+        dir.path().join("config.toml"),
+        "[config]\nfeatures='Basic'\n",
+    )
+    .unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustiflow"));
     cmd.current_dir(dir.path())
         .args(["-c", "config.toml", "pcap", FIXTURE]);
