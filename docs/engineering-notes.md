@@ -4,6 +4,102 @@ This file keeps short-lived design choices and execution notes that would make
 `AGENTS.md` too long. Newest entries come first. Older entries are condensed to
 the decisions and results that still describe the current code.
 
+## 2026-12-18. Configuration validation
+
+The [configuration inventory](configuration.md) explains the retained flags,
+removed experiments and migration. The baseline was the starting checkout
+at `81e3bb46` **with its pending compact module and default changes**. The
+commits recording those edits are `62330fcb` and `5f63ce2b`. Both sides of
+this comparison use two-way state. See the separate scalar and forward
+measurements below for the choice of default.
+
+### Tier 2
+
+The [individual trials](profiling/configuration-wire.csv) include both wire
+windows, misses, ring drops, finalized test packets, maximum sampled age,
+peak RSS, CPU seconds, estimated average busy cores, shutdown time and
+binary hashes. Busy cores divide process CPU through flush by RustiFlow's
+logged capture duration, including start and stop. A blank field means the
+metric does not apply or the workload did not check it.
+
+Both SLICES BlueField-3 ports negotiated **200 Gb/s full duplex**. The
+[runner](ethernet-gauntlet.md) qualified the physical RX counters with
+capture off before each live trial. With verbs off, the ordinary kernel RX
+path missed millions of frames at high load. Physical delivery and the
+live dedicated queue counters are separate measurements.
+
+| Capture and export | Mean off → live Gb/s after | Live Mpps after | Finalized / sent before | Finalized / sent after | RX misses after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TC CSV, MTU | 0.999 → 1.000 | 0.081 | 804,100 / 804,100 | 801,060 / 801,060 | 0 |
+| TC Parquet, 364 B | 5.000 → 5.000 | 1.628 | 16,079,337 / 16,079,337 | 16,261,865 / 16,261,865 | 0 |
+| Verbs mixed, 30k | 199.981 → 199.980 | 65.269 | 913,786,240 / 913,786,240 | 913,792,032 / 913,792,032 | 0 |
+| Verbs mixed, 100k | 199.953 → 199.945 | 65.256 | 913,612,512 / 913,612,512 | 913,617,696 / 913,617,696 | 0 |
+| Verbs UDP, 300k | 199.990 → 199.971 | 65.095 | 892,272,938 / 911,351,616 | 893,836,516 / 911,358,624 | 17,522,108 |
+
+Each row sums two trials per arm. TC used five seconds of pktgen with
+32 sender CPUs and burst one. Ring drops were zero. CSV used the same
+external TC objects in both builds. The Parquet comparison alternated
+standard builds with external objects (`standard`) and embedded objects
+(`embedded`). The controller checked all 203 columns and packet totals.
+These are paced TC checks, not a capacity measurement.
+
+The other rows used seven seconds of **batched** eMPW transmission on 16
+CPUs, 28 pollers, separate auxiliary CPUs, two runtime workers, 1048576×64
+strides, staged lookup, 12288 reserved entries and 12288 queued CSV flows
+per worker. These values reproduce a test setup only. Both binaries were
+built locally with `--features verbs-ingress,staged-flow-lookup`. The trials
+ran before then after the cleanup, without randomized order. The runner
+used distinct script names in the existing remote workspace. For embedded
+tests it omitted its usual forced `RUSTIFLOW_EBPF_DIR`.
+
+Tagged `mixed-sessions` with `mix-364` verified per-tuple totals, payloads
+and TCP session checks in both families. At 100k the maximum sampled age
+across the two trials went from 13.96 to 8.93 ms and peak RSS from 5726 to
+5730 MiB. UDP used fixed 364-byte frames and a three-second active timeout.
+Misses fell from 19,078,678 to 17,522,108 but still explain the incomplete
+exports. Peak sampled age reached 137.5 ms. Do not treat this as lossless
+or attribute that difference to the changes based on two short runs.
+
+The `after` binaries include the scheduling cleanup and CSV changes.
+Additional `final` trials after the TOML and diagnostics changes repeated
+all three verbs loads. `verify_ingress.py` matched all six flows, 20
+packets and 147 clock-independent fields across pcap, embedded TC and
+verbs, including TCP handshake, duplicate data and reset. The last graph
+fix affects implicit CSV with the graph requested. The `end` runs use that
+release for TC Parquet. Both runs together finalized all 16,078,638
+test packets with zero misses and zero ring drops. Failed launches and an incomplete controller
+readback were excluded and rerun from capture-off calibration.
+
+### Tier 1
+
+The [local medians and ranges](profiling/configuration-local.csv) cover
+alternating release builds on Ryzen 9 5950X CPUs 0–15. Pcap rates include
+startup and flush for two million cached packets, five workers and output
+to `/dev/null`. The first file used `generate_pcap.py --flows 30000`. The
+second varied UDP payloads between 24 and 448 bytes over 10k tuples.
+Replay measured 20 million events, 12 workers, eight sources, 4096-event
+bursts and Parquet through writer close, excluding generation. Recorded process CPU
+seconds and RSS cover the whole process including generation.
+
+Each of the first two series used eight alternating pairs per case.
+`recheck` compares the initial cleanup and `final` includes the CLI and
+diagnostic changes. In the latter, IPv4/IPv6 replay medians in Mpps were
+48.27/45.26 → 48.87/48.08 at 30k and 14.80/14.74 → 14.59/14.00 at 300k.
+At 100k, medians fell from 30.44/29.12 to 27.64/26.00. The 100k loss
+was absent in the first series.
+
+With the graph fix included, twelve more alternating pairs (`end`) gave
+18.85 → 19.02 Mpps for CSV and 18.27 → 18.44 for Parquet on the first
+pcap, 18.65 → 19.09 and 18.23 → 18.22 on the variable-length file.
+At 100k replay, IPv4 recovered to 30.39 → 30.32. IPv6 still measured
+28.50 → 25.44 with the CPU restriction, despite lower median process CPU
+time (6.98 → 6.82 s). With all 32 logical CPUs available and the same
+12 shards (`unbound`, eight pairs), 100k IPv4 measured 36.07 → 35.33
+and IPv6 30.34 → 30.98. At 300k, unrestricted IPv6 measured 14.64 → 14.74.
+The sensitivity to placement and overlapping
+ranges leave the restricted IPv6 slowdown unresolved. No automatic
+affinity policy or performance equivalence claim follows from these runs.
+
 ## 2026-12-18. Default RustiFlow state layout
 
 Use [compact-biflow](profiling/experiments.md#two-way-streams) by default for

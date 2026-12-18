@@ -29,6 +29,8 @@ rustiflow -c config.toml pcap trace.pcap                          # settings fro
 rustiflow                                                         # interactive TUI
 ```
 
+See the [configuration guide](docs/configuration.md) for deployment choices, advanced settings and measurements.
+
 ## Feature sets
 
 Select a set with `-f`. See the [wiki](https://github.com/idlab-discover/RustiFlow/wiki)
@@ -211,62 +213,16 @@ On x86-64 mlx5 hosts, `RUSTIFLOW_VERBS_STRIDING=1048576x64` enables
 [multi-packet receive queues](docs/profiling/verbs.md#multi-packet-receive-queues)
 with one hardware timestamp per frame.
 
-### RustiFlow state layout
-
-The `rustiflow` exporter defaults to [compact-biflow](docs/profiling/experiments.md#two-way-streams)
-for pcap, replay and realtime capture. It keeps ordered TCP and UDP measurements
-inline and expands to the general representation when needed. All layouts
-produce the same fields. Other exporters and the default TC receiver are unchanged.
-
-| Workload | Cargo options for `cargo build --release -p rustiflow` |
-| --- | --- |
-| Mixed traffic, including bidirectional TCP and UDP | Default |
-| Predominantly one-way UDP at high flow counts | `--no-default-features --features compact-flow` |
-| Scalar reference for comparisons | `--no-default-features` |
-
-Cargo features are additive. Passing `--features compact-flow` alone keeps
-the default two-way layout enabled. See the [BlueField comparison](docs/engineering-notes.md#2026-12-18-default-rustiflow-state-layout)
-for the measured tradeoffs.
-
 ### Tuning and experiments
 
-| Variable | Effect |
-| --- | --- |
-| `RUSTIFLOW_EBPF_DIR` | Directory holding the eBPF objects |
-| `RUSTIFLOW_TEXT_QUEUE_CAPACITY` | Pending flows per CSV or stdout encoder. Defaults to 256. Larger queues absorb simultaneous expirations at the cost of more memory. |
-| `RUSTIFLOW_PARQUET_QUEUE_CAPACITY` | Set a positive number of pending flows per shard to move Parquet field projection to a separate task. By default the flow table projects each row directly. A full queue blocks the producer. Budget memory for the queued flows on every shard. |
-| `RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE` | Shard batch capacity in packets for realtime capture and replay (default: 512) |
-| `RUSTIFLOW_REALTIME_SHARD_QUEUE_CAPACITY`, `RUSTIFLOW_REALTIME_SOURCE_DISPATCH_QUEUE_CAPACITY` | Pipeline queue capacities |
-| `RUSTIFLOW_REALTIME_STATS=1` | Per-source drain and dispatch timing, plus sampled feature update latency in live capture |
-| `RUSTIFLOW_REALTIME_STATS=latency` | In live capture, sample [feature update latency](docs/profiling/README.md#live-feature-update-latency) and count work completed during shutdown without timing every event |
-| `RUSTIFLOW_REALTIME_STATS=bounded` | On verbs ingress, also measure [feature age bounds](docs/profiling/verbs.md#feature-age-bounds) covering every parsed packet |
-| `RUSTIFLOW_EXPERIMENT_SHARD_BY_RING=1` | Limit each live ring to a group of workers. Requires matching symmetric classifier queue assignments on both hooks. |
-| `RUSTIFLOW_EXPERIMENT_RECYCLE_SHARD_BATCHES` | Reuse empty packet buffers. Enabled for live capture and for Basic and RustiFlow replay. Set to `0` to disable or `1` to enable. |
-| `RUSTIFLOW_EXPERIMENT_RING_BYTES` | Realtime event-map data bytes, in decimal as `IPv4_per_map,IPv6_per_map,total_cap`. Unset uses the sizes in the selected eBPF object. |
-| `RUSTIFLOW_EXPERIMENT_*` | Opt-in experiments (XDP ingress, single tc classifier, staged lookup, and others) and switches for on-by-default optimizations |
+The default RustiFlow exporter handles ordered two-way TCP and UDP and
+expands to general state as needed. For a dedicated high-cardinality
+one-way UDP workload, see the [layout measurements](docs/configuration.md#build-and-state).
 
-[docs/profiling/experiments.md](docs/profiling/experiments.md) lists every
-experiment switch, its default, and its measured effect.
-
-On Linux, each family has eight event rings per capture direction. Explicit
-sizes must be powers of two of at least one host page. RustiFlow checks the
-total against the supplied cap before loading a classifier. The cap covers
-event-ring data only. Map metadata, flow tables and export need additional
-memory. Smaller rings can drop packets during reader stalls.
-
-For example, the following command calculates a setting on the capture host
-for a 120 ms stall. Supply peak packets/s in the busiest **software ring of
-each family**. For two-hook capture, use the higher peak across the two hooks
-for each family and omit `--ingress-only`.
-
-```bash
-python3 docs/profiling/size_event_rings.py --ingress-only --cap-mib 65 \
-    --stall-ms 120 --ipv4-hot-pps 1350000 --ipv6-hot-pps 10000
-# 8388608,131072,68157440
-```
-
-Set `RUSTIFLOW_EXPERIMENT_RING_BYTES` to the printed value for the capture.
-The calculator reports an error if the requested burst exceeds the budget.
+The [runtime inventory](docs/configuration.md#runtime-inventory) covers
+queue limits, [event-ring sizing](docs/configuration.md#sizing-event-rings),
+profiling and [experimental backends](docs/profiling/experiments.md).
+Use `RUST_LOG=info` to see the selected TC objects and queue settings.
 
 ## Configuration file and TUI
 

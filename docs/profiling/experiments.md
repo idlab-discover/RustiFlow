@@ -188,7 +188,7 @@ a 1.5 GiB cgroup limit. With the default 64 MiB per ring, all four ran out of
 memory. Under unrestricted memory the smaller plan lost IPv4 events in two of
 four high-load veth runs at about 6 Mpps delivered. The default rings retained
 every packet in that comparison. Size for the peak rate and reader stall on
-the busiest ring in each family. The [configuration example](../../README.md#tuning-and-experiments)
+the busiest ring in each family. The [configuration example](../configuration.md#sizing-event-rings)
 shows how to check the total budget for one or both capture directions.
 
 ## Building the experimental eBPF objects
