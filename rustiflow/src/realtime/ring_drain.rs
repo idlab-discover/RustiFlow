@@ -79,8 +79,8 @@ impl RingDrain {
             if let BatchProgress::Invalid = progress {
                 if !self.warned_invalid_size {
                     log::warn!(
-                            "Skipping incorrectly sized realtime ring records (first size: {size} bytes)"
-                        );
+                        "Skipping incorrectly sized realtime ring records (first size: {size} bytes)"
+                    );
                     self.warned_invalid_size = true;
                 }
             } else {

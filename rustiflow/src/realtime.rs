@@ -449,6 +449,13 @@ where
     let settings = PipelineSettings::from_env(PipelineMode::Capture);
     let shard_count =
         NonZeroUsize::new(usize::from(num_threads)).context("thread count must be at least 1")?;
+    info!(
+        "Realtime workers={shard_count} batch={} shard_queue={} dispatch_queue={} recycle={}",
+        settings.shard_batch_size,
+        settings.shard_queue_capacity,
+        settings.source_dispatch_queue_capacity,
+        settings.recycle_shard_batches
+    );
     let routing = RingRouting::from_env(shard_count);
 
     // Needed for older kernels
@@ -667,11 +674,16 @@ async fn enqueue_shard_batch(
 }
 
 fn read_env_usize(var_name: &str, default_value: usize) -> usize {
-    std::env::var(var_name)
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(default_value)
+    let Some(value) = std::env::var_os(var_name) else {
+        return default_value;
+    };
+    match value.to_str().and_then(|s| s.parse::<NonZeroUsize>().ok()) {
+        Some(size) => size.get(),
+        None => {
+            log::warn!("Invalid {var_name}={value:?}, using {default_value}");
+            default_value
+        }
+    }
 }
 
 const PACKET_GRAPH_INTERVAL: Duration = Duration::from_millis(100);

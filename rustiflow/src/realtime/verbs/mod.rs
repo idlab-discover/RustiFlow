@@ -89,6 +89,7 @@ pub(super) async fn run<T: Flow>(
         Err(std::env::VarError::NotPresent) => 4096,
         Err(error) => return Err(error.into()),
     };
+    log::info!("Direct verbs capture on {interface} diverts traffic from the kernel, queues={threads} reserve_per_queue={reserve}");
     let (mut receiver, queues) = device::open(interface, threads)?;
     let latency = std::env::var_os("RUSTIFLOW_REALTIME_STATS")
         .map(|_| Arc::new(CaptureLatency::new(threads, queues[0].clock.offset_us)));
