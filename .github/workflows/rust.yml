@@ -51,10 +51,9 @@ jobs:
 
     # Opt-in experiments (docs/profiling/experiments.md) are not in default
     # builds; build and test them here so they cannot break silently.
-    - name: Build experimental eBPF objects
+    - name: Build the experimental eBPF object
       working-directory: ebpf-ipv6
       run: |
-        cargo build --locked --features dual-stack --bin rustiflow-ebpf-dual-stack
         cargo build --locked --features xdp-experiment --bin rustiflow-ebpf-ingress-experiment
 
     - name: Build userspace program

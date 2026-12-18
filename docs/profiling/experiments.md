@@ -13,7 +13,7 @@ history: `git show 2cd5df81:docs/profiling/overnight-<name>.md`.
 | 4 | Shard batch buffer recycling | Default for live capture, Basic and RustiFlow replay | `RUSTIFLOW_EXPERIMENT_RECYCLE_SHARD_BATCHES=0/1` |
 | 5 | Staged, prefetched flow-table lookup | Opt-in, x86-64 | feature `staged-flow-lookup` + `RUSTIFLOW_EXPERIMENT_STAGED_FLOW_LOOKUP=1` |
 | 6 | Bucketed expiry deadline index | Opt-in | feature `experiment-deadline-index` |
-| 7 | Single dual-stack tc classifier | Opt-in, `--ingress-only` | `RUSTIFLOW_EXPERIMENT_SINGLE_TC=1` |
+| 7 | Single dual-stack tc classifier | Opt-in, `--ingress-only` | `RUSTIFLOW_EXPERIMENT_INGRESS=single-tc` |
 | 8 | Bounded ring drain budget | Removed | none |
 | 9 | Dedicated ring source reactors | Removed | none |
 | 10 | Passive XDP ingress | Opt-in, `--ingress-only` | `RUSTIFLOW_EXPERIMENT_INGRESS=xdp-driver` or `xdp-skb` |
@@ -192,12 +192,11 @@ shows how to check the total budget for one or both capture directions.
 
 ## Building the experimental eBPF objects
 
-Experiments 7 and 10 load separate objects. Point `RUSTIFLOW_EBPF_DIR` at the
-directory that holds them:
+Experiments 7 and 10 share one object. Point `RUSTIFLOW_EBPF_DIR` at the
+directory that holds it:
 
 ```bash
 cd ebpf-ipv6
-cargo build --locked --release --features dual-stack --bin rustiflow-ebpf-dual-stack
 cargo build --locked --release --features xdp-experiment --bin rustiflow-ebpf-ingress-experiment
 # Objects land in target/bpfel-unknown-none/release/
 ```

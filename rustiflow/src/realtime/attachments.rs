@@ -29,17 +29,12 @@ enum Ingress {
 
 enum ExperimentHook {
     SingleTc,
-    LegacySingleTc,
     Xdp(XdpMode),
 }
 
 impl Ingress {
     fn select(ingress_only: bool) -> anyhow::Result<Self> {
         let Some(value) = std::env::var_os(EXPERIMENT_ENV) else {
-            if std::env::var_os("RUSTIFLOW_EXPERIMENT_SINGLE_TC").is_some() {
-                ensure!(ingress_only, "single TC experiment requires --ingress-only");
-                return Ok(Self::Experiment(ExperimentHook::LegacySingleTc));
-            }
             return Ok(Self::SplitTc);
         };
         let mode = match value.to_str() {
@@ -80,14 +75,9 @@ impl Capture {
                 }
             }
             Ingress::Experiment(hook) => {
-                let object = if matches!(hook, ExperimentHook::LegacySingleTc) {
-                    "rustiflow-ebpf-dual-stack"
-                } else {
-                    INGRESS_EXPERIMENT_OBJECT
-                };
-                let mut bpf = load_object(object, &overrides)?;
+                let mut bpf = load_object(INGRESS_EXPERIMENT_OBJECT, &overrides)?;
                 match hook {
-                    ExperimentHook::LegacySingleTc | ExperimentHook::SingleTc => attach_tc(
+                    ExperimentHook::SingleTc => attach_tc(
                         &mut bpf,
                         &interface_name,
                         "dual-stack",
