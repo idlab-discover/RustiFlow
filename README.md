@@ -16,10 +16,15 @@ the same flow table, so their flow semantics match.
 
 ## Quick start
 
+After installing the [build prerequisites](#prerequisites), run
+`cargo build --release` and use `target/release/rustiflow`. The standard
+build needs no feature flags. Realtime capture requires Linux and capture
+privileges. The examples below assume the binary is on your PATH.
+
 ```bash
 rustiflow -f rustiflow pcap trace.pcap                            # writes output.parquet
 rustiflow -f rustiflow -o csv --header pcap trace.pcap           # writes output.csv
-sudo rustiflow -f cic --export-path live.parquet realtime eth0    # Ctrl-C flushes and finalizes
+sudo rustiflow -f rustiflow realtime eth0                        # Ctrl-C flushes and finalizes
 rustiflow -c config.toml pcap trace.pcap                          # settings from a config file
 rustiflow                                                         # interactive TUI
 ```
@@ -295,8 +300,8 @@ cd /usr/local && sha256sum -c share/rustiflow/INSTALLED.sha256  # verify later
 ```
 
 The installer checks the bundle and refuses an unsupported CPU. It never writes
-to `/etc`. The binary looks for its eBPF objects in `<prefix>/lib/rustiflow/`,
-or in `RUSTIFLOW_EBPF_DIR`.
+to `/etc`. Set `RUSTIFLOW_EBPF_DIR` to override embedded and installed objects.
+A missing file in that directory is an error.
 
 ### Debian package
 
@@ -365,7 +370,7 @@ build, pass `--build-arg RUSTIFLOW_TARGET_CPU=<cpu>`.
 
 - Rust via [rustup](https://rustup.rs). `rust-toolchain.toml` pins the
   userspace toolchain. The eBPF crates use nightly with `rust-src`:
-  `rustup toolchain install nightly --component rust-src`.
+  `(cd ebpf-ipv4 && rustup toolchain install)` and likewise for `ebpf-ipv6`.
 - `bpf-linker` 0.12.0. Use the upstream prebuilt binary, because building it
   with `cargo install` needs a matching system LLVM:
 
@@ -379,11 +384,18 @@ build, pass `--build-arg RUSTIFLOW_TARGET_CPU=<cpu>`.
 ### Build, run, test
 
 ```bash
-cargo xtask ebpf-ipv4 && cargo xtask ebpf-ipv6   # eBPF objects
-cargo build                                       # userspace
+cargo build --release                            # includes standard TC on native Linux with prerequisites
 cargo xtask run -- [OPTIONS] <COMMAND>            # build everything and run
 cargo test -p rustiflow
 ```
+
+Native Linux release builds embed both TC classifiers when `bpf-linker` is
+available. Install the pinned nightlies first. Compilation errors stop the build.
+Without the linker, Cargo warns and builds userspace. For external objects
+use `cargo xtask ebpf-ipv4 --release` and `cargo xtask ebpf-ipv6 --release`.
+Debug and cross builds also use external files. RustiFlow checks
+`<prefix>/lib/rustiflow/` then the matching development target directory.
+Use `RUST_LOG=info` to see which objects load.
 
 `cargo xtask` enforces the committed lockfiles. Pass `--locked` to direct Cargo
 commands for the same guarantee. Set `RUST_LOG=info` or `RUST_LOG=debug` for

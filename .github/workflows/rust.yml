@@ -43,11 +43,12 @@ jobs:
     - name: Check formatting
       run: cargo fmt --all -- --check
 
-    - name: Build eBPF program ipv4
-      run: cargo xtask ebpf-ipv4
-
-    - name: Build eBPF program ipv6
-      run: cargo xtask ebpf-ipv6
+    - name: Build release with both embedded TC classifiers
+      run: |
+        cargo build --release --locked
+        for family in ipv4 ipv6; do
+          test -s target/release/build/rustiflow-*/out/bpfel-unknown-none/release/rustiflow-ebpf-$family
+        done
 
     # Opt-in experiments (docs/profiling/experiments.md) are not in default
     # builds; build and test them here so they cannot break silently.
@@ -55,9 +56,6 @@ jobs:
       working-directory: ebpf-ipv6
       run: |
         cargo build --locked --features xdp-experiment --bin rustiflow-ebpf-ingress-experiment
-
-    - name: Build userspace program
-      run: cargo build --locked --verbose
 
     - name: Run Clippy
       run: cargo clippy --locked -p rustiflow --all-targets -- -D warnings

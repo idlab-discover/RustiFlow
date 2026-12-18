@@ -170,12 +170,19 @@ impl Capture {
 }
 
 fn load_object(object: &str, overrides: &[(String, u32)]) -> anyhow::Result<Ebpf> {
-    let binary_path = ebpf_object_path(object)?;
-    info!("Loading eBPF binary {}", binary_path.display());
     let mut loader = EbpfLoader::new();
     for (name, bytes) in overrides {
         loader.map_max_entries(name, *bytes);
     }
+    #[cfg(embedded_ebpf)]
+    if let Some(bytes) = super::ebpf_objects::embedded(object) {
+        info!("Loading embedded {object}");
+        return loader
+            .load(bytes)
+            .with_context(|| format!("loading embedded {object}"));
+    }
+    let binary_path = ebpf_object_path(object)?;
+    info!("Loading eBPF binary {}", binary_path.display());
     loader
         .load_file(&binary_path)
         .with_context(|| format!("Failed to load eBPF binary from {}", binary_path.display()))
