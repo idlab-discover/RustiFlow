@@ -242,30 +242,25 @@ fn spawn_writer<T: Flow>(
     } else {
         T::get_features()
     };
-    let open =
-        |path: &str| File::create(path).with_context(|| format!("creating output file {path}"));
+    let open = |default_path: &str| match output.export_path.as_deref() {
+        Some(path) => File::create(path).with_context(|| format!("creating output file {path}")),
+        None => File::create_new(default_path).with_context(|| {
+            format!("creating {default_path} (set --export-path to choose a destination)")
+        }),
+    };
     let (destination, queue_capacity): (Box<dyn Write + Send>, _) = match output.output {
         ExportMethodType::Parquet => {
             let capacity = queue_capacity("RUSTIFLOW_PARQUET_QUEUE_CAPACITY")?;
             if let Some(capacity) = capacity {
                 log::info!("Parquet projection queue capacity={capacity} per shard");
             }
-            let file = match output.export_path.as_deref() {
-                Some(path) => open(path)?,
-                None => File::create_new("output.parquet").context(
-                    "creating output.parquet (set --export-path to choose a destination)",
-                )?,
-            };
+            let file = open("output.parquet")?;
             return parquet::spawn::<T>(file, &headers, clean, capacity);
         }
         ExportMethodType::Csv => {
             // Validate before creating or truncating the destination file.
             let capacity = text_queue_capacity()?;
-            let path = output
-                .export_path
-                .as_deref()
-                .context("CSV output requires an export path")?;
-            (Box::new(open(path)?), capacity)
+            (Box::new(open("output.csv")?), capacity)
         }
         ExportMethodType::Print => (Box::new(std::io::stdout()), text_queue_capacity()?),
     };

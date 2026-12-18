@@ -41,8 +41,8 @@ pub struct Cli {
     #[clap(long, default_value_t = 60, group = "cli_group")]
     pub expiration_check_interval: u64,
 
-    /// The numbers of threads to use for processing packets (optional)
-    /// (default: realtime uses 12, capped at the number of logical CPUs; pcap uses 5; maximum: number of logical CPUs)
+    /// Flow workers (optional)
+    /// (default: realtime and replay use 12, pcap uses 5, all capped at available logical CPUs)
     #[clap(long, group = "cli_group")]
     pub threads: Option<u8>,
 
@@ -50,8 +50,8 @@ pub struct Cli {
     #[clap(long, short, group = "cli_group", default_value = "parquet")]
     pub output: ExportMethodType,
 
-    /// Output file path (Parquet defaults to output.parquet)
-    #[clap(long, group = "cli_group", required_if_eq("output", "csv"))]
+    /// Output file path (defaults to output.parquet or output.csv, without overwriting)
+    #[clap(long, group = "cli_group")]
     pub export_path: Option<String>,
 
     /// Enable the realtime packet graph when exporting to a file
@@ -159,59 +159,24 @@ impl fmt::Display for Commands {
     }
 }
 
-#[derive(Serialize, Deserialize, Args, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ExportConfig {
-    /// The feature set to use
-    #[clap(short, long, value_enum)]
     pub features: FlowType,
-
-    /// The maximum time a flow is allowed to last in seconds
-    #[clap(long, default_value_t = 3600)]
     pub active_timeout: u64,
-
-    /// The maximum time with no packets for a flow in seconds
-    #[clap(long, default_value_t = 120)]
     pub idle_timeout: u64,
-
-    /// Export a cumulative snapshot of each open flow every N seconds after its
-    /// first packet (optional; must be at least 1 and smaller than the active timeout).
-    /// Snapshots are triggered by packets and have flow_expire_cause None
-    #[clap(long)]
     pub early_export: Option<NonZeroU64>,
-
-    /// Interval (in seconds) for checking and expiring flows in the flowtable.
-    /// This represents how often the flowtable should be scanned to remove inactive flows.
-    #[clap(long, default_value_t = 60, group = "cli_group")]
     pub expiration_check_interval: u64,
-
-    /// The numbers of threads to use for processing packets (optional)
-    /// (default: realtime uses 12, capped at the number of logical CPUs; pcap uses 5; maximum: number of logical CPUs)
-    #[clap(short, long)]
     pub threads: Option<u8>,
 }
 
-#[derive(Serialize, Deserialize, Args, Debug, Default, Clone)]
+#[derive(Serialize, Deserialize, Debug, Default, Clone)]
 #[serde(default)]
 pub struct OutputConfig {
-    /// Output method
-    #[clap(short, long, value_enum, default_value = "parquet")]
     pub output: ExportMethodType,
-
-    /// Output file path (Parquet defaults to output.parquet)
-    #[clap(required_if_eq("output", "csv"))]
     pub export_path: Option<String>,
-
-    /// Enable the realtime packet graph when exporting to a file
-    #[clap(long = "packet-graph", alias = "performance-mode", action = clap::ArgAction::SetTrue)]
     #[serde(default, alias = "performance_mode")]
     pub packet_graph: bool,
-
-    /// Include the header in CSV or console output
-    #[clap(long, action = clap::ArgAction::SetTrue)]
     pub header: bool,
-
-    /// Whether to drop contaminant features
-    #[clap(long, action = clap::ArgAction::SetTrue)]
     pub drop_contaminant_features: bool,
 }
 

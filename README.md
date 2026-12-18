@@ -18,7 +18,7 @@ the same flow table, so their flow semantics match.
 
 ```bash
 rustiflow -f rustiflow pcap trace.pcap                            # writes output.parquet
-rustiflow -f basic -o csv --header --export-path flows.csv pcap trace.pcap
+rustiflow -f rustiflow -o csv --header pcap trace.pcap           # writes output.csv
 sudo rustiflow -f cic --export-path live.parquet realtime eth0    # Ctrl-C flushes and finalizes
 rustiflow -c config.toml pcap trace.pcap                          # settings from a config file
 rustiflow                                                         # interactive TUI
@@ -59,7 +59,7 @@ See the [feature definitions and compatibility notes](docs/unsw-nb15.md).
 | `-o` | Result |
 | --- | --- |
 | `parquet` (default) | Typed, Snappy-compressed Apache Parquet. Without `--export-path` it writes `output.parquet` and refuses to overwrite an existing one. An explicit path is overwritten. |
-| `csv` | CSV file at `--export-path`. Add `--header` for a header row. |
+| `csv` | Defaults to `output.csv` with the same overwrite rules as Parquet. Add `--header` for a header row. |
 | `print` | Console output. `--header` applies. |
 
 Parquet embeds the feature names and types, even for empty captures. Fields
@@ -80,7 +80,7 @@ offline exports are deterministic across runs and thread counts.
 | `--expiration-check-interval` | 60 s | How often the flow table is swept |
 | `--threads` | realtime 12, pcap 5 | Flow-table workers, capped at the logical CPU count |
 | `-o, --output` | `parquet` | `parquet`, `csv`, or `print` |
-| `--export-path` | `output.parquet` | Output file |
+| `--export-path` | `output.parquet` or `output.csv` | Output file |
 | `--header` | off | Header row for CSV and console output |
 | `--drop-contaminant-features` | off | Omit raw identifiers |
 | `--packet-graph` | off | Live packet graph during realtime file exports |
@@ -262,7 +262,7 @@ active_timeout = 3600
 idle_timeout = 120
 early_export = 10               # optional
 expiration_check_interval = 60
-threads = 8                     # optional
+# threads = 8                   # omit for automatic selection
 
 [output]
 output = "Parquet"              # Parquet, Csv, or Print
