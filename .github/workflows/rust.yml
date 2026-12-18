@@ -60,11 +60,8 @@ jobs:
     - name: Run Clippy
       run: cargo clippy --locked -p rustiflow --all-targets -- -D warnings
 
-    - name: Run Clippy with profiling
-      run: cargo clippy --locked -p rustiflow --all-targets --features profiling -- -D warnings
-
-    - name: Run Clippy with experiment features
-      run: cargo clippy --locked -p rustiflow --all-targets --features experiment-deadline-index,staged-flow-lookup -- -D warnings
+    - name: Run Clippy with portable experiments and profiling
+      run: cargo clippy --locked -p rustiflow --all-targets --features profiling,io-uring-prefetch,experiment-deadline-index,staged-flow-lookup -- -D warnings
 
     # Documentation is only published from main; pull requests just build it.
     - name: Fetch gh-pages branch
