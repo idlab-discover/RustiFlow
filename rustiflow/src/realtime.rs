@@ -6,7 +6,7 @@ mod promiscuous;
 mod replay;
 mod ring_drain;
 mod ring_sizes;
-mod source_reactors;
+mod ring_sources;
 #[cfg(feature = "verbs-ingress")]
 mod verbs;
 
@@ -39,10 +39,9 @@ use common::{EbpfEventIpv4, EbpfEventIpv6};
 use latency::CaptureLatency;
 use log::{error, info};
 use promiscuous::PromiscuousMembership;
-use ring_drain::{DrainPolicy, RingStats};
-use source_reactors::{
-    unexpected_source_exit, ReactorCount, RingRouting, RingSource, RingSourcePipeline, Shutdown,
-    SourceSelector,
+use ring_drain::RingStats;
+use ring_sources::{
+    unexpected_source_exit, RingRouting, RingSource, RingSourcePipeline, Shutdown, SourceSelector,
 };
 use tokio::sync::watch;
 use tokio::{
@@ -447,7 +446,6 @@ where
             .await;
         }
     }
-    let reactor_count = ReactorCount::from_env(ingress_only)?;
     let settings = PipelineSettings::from_env(PipelineMode::Capture);
     let shard_count =
         NonZeroUsize::new(usize::from(num_threads)).context("thread count must be at least 1")?;
@@ -500,7 +498,6 @@ where
     );
 
     // Spawn a drain task and a dispatcher per event source
-    let drain_policy = DrainPolicy::from_env();
     let mut source_stats = Vec::new();
     let sources = event_sources_v4
         .into_iter()
@@ -528,16 +525,14 @@ where
             }
         })
         .collect();
-    let mut reactors = RingSourcePipeline {
+    let sources = RingSourcePipeline {
         shard_senders,
         routing,
         settings,
         packet_graph,
-        drain_policy,
         realtime_offset_us,
     }
-    .start(reactor_count, &mut handle_set, sources)
-    .await?;
+    .start(&mut handle_set, sources)?;
 
     info!("Waiting for Ctrl-C...");
 
@@ -547,7 +542,6 @@ where
 
     let capture_result = tokio::select! {
         signal = signal::ctrl_c() => signal.context("waiting for Ctrl-C"),
-        error = reactors.unexpected_exit() => Err(error),
         result = handle_set.join_next(), if !handle_set.is_empty() => {
             Err(unexpected_source_exit(result))
         }
@@ -562,7 +556,7 @@ where
     } else {
         Shutdown::Abort
     };
-    let drain_result = reactors.shutdown(shutdown, &mut handle_set).await;
+    let drain_result = sources.shutdown(shutdown, &mut handle_set).await;
     let shard_result = finish_shard_workers(workers).await;
     for (label, stats) in &source_stats {
         if let Some(stats) = stats.as_ref() {
@@ -819,7 +813,7 @@ mod tests {
         }
         batcher.flush().await;
         drop(batcher);
-        source_reactors::finish_sources(&mut sources, Shutdown::Drain)
+        ring_sources::finish_sources(&mut sources, Shutdown::Drain)
             .await
             .unwrap();
         assert_eq!(finish_shard_workers(workers).await.unwrap(), 5);

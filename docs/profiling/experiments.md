@@ -14,8 +14,8 @@ history: `git show 2cd5df81:docs/profiling/overnight-<name>.md`.
 | 5 | Staged, prefetched flow-table lookup | Opt-in, x86-64 | feature `staged-flow-lookup` + `RUSTIFLOW_EXPERIMENT_STAGED_FLOW_LOOKUP=1` |
 | 6 | Bucketed expiry deadline index | Opt-in | feature `experiment-deadline-index` |
 | 7 | Single dual-stack tc classifier | Opt-in, `--ingress-only` | `RUSTIFLOW_EXPERIMENT_SINGLE_TC=1` |
-| 8 | Bounded ring drain budget | Opt-in | `RUSTIFLOW_EXPERIMENT_RING_DRAIN_BUDGET=1` |
-| 9 | Dedicated ring source reactors | Opt-in, `--ingress-only` | `RUSTIFLOW_EXPERIMENT_SOURCE_REACTORS=N` |
+| 8 | Bounded ring drain budget | Removed | none |
+| 9 | Dedicated ring source reactors | Removed | none |
 | 10 | Passive XDP ingress | Opt-in, `--ingress-only` | `RUSTIFLOW_EXPERIMENT_INGRESS=xdp-driver` or `xdp-skb` |
 
 The later [mlx5 raw Ethernet experiment](verbs.md) uses the opt-in
@@ -207,7 +207,7 @@ cargo build --locked --release --features xdp-experiment --bin rustiflow-ebpf-in
 | Script | Used for |
 | --- | --- |
 | `deadline_pcap.py` | Experiment 6 workloads: mostly-live and mixed-churn pcaps |
-| `generate_skewed_pcap.py` | Experiment 9 skewed source fanout |
-| `ring_drain.sh`, `check_ring_parquet.rs` | Experiments 8 and 9 live runs and Parquet continuity checks |
+| `generate_skewed_pcap.py` | Skewed source fanout fixture |
+| `ring_drain.sh`, `check_ring_parquet.rs` | Live drain and shutdown runs and Parquet continuity checks |
 | `single_tc_fixture.py`, `validate_single_tc.sh`, `compare_live_parquet.rs` | Experiment 7 correctness fixture and split/dual comparison |
 | `xdp_capture.sh`, `summarize_xdp.py` | Experiment 10 live runs and summaries |
