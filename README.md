@@ -211,12 +211,22 @@ On x86-64 mlx5 hosts, `RUSTIFLOW_VERBS_STRIDING=1048576x64` enables
 [multi-packet receive queues](docs/profiling/verbs.md#multi-packet-receive-queues)
 with one hardware timestamp per frame.
 
-The independent [compact flow experiment](docs/profiling/experiments.md#compact-flow-state)
-uses `--features compact-flow` to share identical live statistics in
-one-way UDP streams and compact constant lengths in both directions.
-For ordered TCP and UDP in both directions, try
-[`--features compact-biflow`](docs/profiling/experiments.md#two-way-streams).
-Both layouts keep the full RustiFlow schema.
+### RustiFlow state layout
+
+The `rustiflow` exporter defaults to [compact-biflow](docs/profiling/experiments.md#two-way-streams)
+for pcap, replay and realtime capture. It keeps ordered TCP and UDP measurements
+inline and expands to the general representation when needed. All layouts
+produce the same fields. Other exporters and the default TC receiver are unchanged.
+
+| Workload | Cargo options for `cargo build --release -p rustiflow` |
+| --- | --- |
+| Mixed traffic, including bidirectional TCP and UDP | Default |
+| Predominantly one-way UDP at high flow counts | `--no-default-features --features compact-flow` |
+| Scalar reference for comparisons | `--no-default-features` |
+
+Cargo features are additive. Passing `--features compact-flow` alone keeps
+the default two-way layout enabled. See the [BlueField comparison](docs/engineering-notes.md#2026-12-18-default-rustiflow-state-layout)
+for the measured tradeoffs.
 
 ### Tuning and experiments
 

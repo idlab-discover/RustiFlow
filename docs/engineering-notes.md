@@ -4,6 +4,41 @@ This file keeps short-lived design choices and execution notes that would make
 `AGENTS.md` too long. Newest entries come first. Older entries are condensed to
 the decisions and results that still describe the current code.
 
+## 2026-12-18. Default RustiFlow state layout
+
+Use [compact-biflow](profiling/experiments.md#two-way-streams) by default for
+`-f rustiflow`. Keep the forward layout for one-way UDP at high flow
+counts. TC, thread counts, staged lookup and the output format retain
+their previous defaults.
+
+On the SLICES BlueField-3 pair, both ports negotiated 200 Gb/s. The
+[Tier 2 runner](ethernet-gauntlet.md) sent tagged `mixed-sessions` traffic
+with `mix-364` data frames from n046-04 to n046-03. Both seven-second
+passes used 16 eMPW sender workers, 28 verbs pollers, `1048576x64` strides,
+staged lookup and full CSV. At 100,000 tuples the second pass reversed
+the build order. Capture-off rates were 199.80–199.91 Gb/s and live rates
+were 199.90–199.95 Gb/s (65.24–65.26 Mpps). Ethernet PAUSE was enabled.
+
+| Layout | Finalized / sent over both passes | RX buffer misses |
+| --- | ---: | ---: |
+| Scalar | 668,251,924 / 913,446,208 | 245,194,284 |
+| Forward | 479,604,888 / 913,647,584 | 434,042,696 |
+| Two-way | 913,626,528 / 913,626,528 | 0 |
+
+Two-way tuple counts, payload totals and TCP session checks matched in
+both passes. Direct verbs bypasses the eBPF ring. At 30,000 tuples all
+three layouts finalized every packet. With 300,000 one-way UDP tuples,
+364-byte frames and a three-second active timeout, the matched seven-second
+trials finalized 60.30% (scalar), 96.52% (forward) and 93.64% (two-way).
+At the default timeout those figures were 62.09%, 100% and 98.08%.
+These short runs measure the tested workloads and include shutdown export.
+
+A fresh build with the new default and the same verbs and lookup flags
+confirmed the 100,000-tuple result over 20 seconds. Capture off measured
+199.881 Gb/s and 65.194 Mpps. Live capture measured 199.982 Gb/s and
+65.267 Mpps, with 184 PAUSE frames, zero RX misses and all 1,305,347,456
+test packets finalized. The physical RX counter included one extra frame.
+
 ## 2026-12-17. Tier 2 physical reference
 
 On the isolated 200 Gb/s SLICES link, two Threadripper PRO 9955WX hosts

@@ -24,10 +24,12 @@ It diverts traffic on a dedicated test interface.
 
 ## Compact flow state
 
-Build with `--features compact-flow` to change the in-memory representation
-of `-f rustiflow` across pcap, replay and realtime capture. This option is
-independent of the receive backend. Compare against the same build without
-that feature. All output fields and their order stay the same.
+The [two-way layout](#two-way-streams) is the default for `-f rustiflow`
+across pcap, replay and realtime capture. Use `--no-default-features` for
+the scalar reference or `--no-default-features --features compact-flow` for
+the forward layout described below. Keep the same receive backend and
+other feature flags across comparisons. All output fields and their order
+stay the same.
 
 An uninterrupted forward UDP stream has identical forward and aggregate
 interarrival and payload statistics, a single open bulk, one subflow and
@@ -55,8 +57,7 @@ for better locality on streams. Test the actual protocol and direction mix.
 
 ### Two-way streams
 
-Build with `--features compact-biflow` to try an alternative for busy
-bidirectional TCP and UDP flows. This enables `compact-flow` and selects
+The default `compact-biflow` feature enables `compact-flow` and selects
 the two-way layout in its place. Only the RustiFlow exporter uses that
 layout. Compare each build with the same input and thread placement.
 

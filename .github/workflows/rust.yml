@@ -81,6 +81,11 @@ jobs:
     - name: Run tests
       run: cargo test --locked --verbose
 
+    - name: Test scalar and forward-only RustiFlow layouts
+      run: |
+        cargo test --locked -p rustiflow --no-default-features
+        cargo test --locked -p rustiflow --no-default-features --features compact-flow
+
     - name: Run tests with experiment features
       run: cargo test --locked -p rustiflow --features experiment-deadline-index,staged-flow-lookup
       
