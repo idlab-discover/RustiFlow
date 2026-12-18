@@ -1,37 +1,5 @@
+use super::super::tests::{assert_equivalent, flow};
 use super::*;
-use std::net::Ipv4Addr;
-
-fn flow<T: Flow>(protocol: u8) -> T {
-    T::new(
-        Some("custom id".to_owned()),
-        Ipv4Addr::LOCALHOST.into(),
-        42,
-        Ipv4Addr::UNSPECIFIED.into(),
-        53,
-        protocol,
-        1_000_000,
-    )
-}
-
-fn assert_equivalent(reference: &RustiFlow, compact: &CompactFlow) {
-    assert_eq!(compact.dump(), reference.dump());
-    assert_eq!(
-        compact.dump_without_contamination(),
-        reference.dump_without_contamination()
-    );
-    let next = reference.basic_flow.last_timestamp_us + 3_000_001;
-    for (active, idle) in [(0, 0), (12, 2), (60, 60)] {
-        assert_eq!(
-            compact.is_expired(next, active, idle),
-            reference.is_expired(next, active, idle)
-        );
-        #[cfg(feature = "experiment-deadline-index")]
-        assert_eq!(
-            compact.expiration_deadline_us(active, idle),
-            reference.expiration_deadline_us(active, idle)
-        );
-    }
-}
 
 #[test]
 fn exact_timestamps_near_relative_range_end() {
@@ -299,44 +267,4 @@ fn count_limit_replays_the_first_excess_packet_exactly_once() {
     assert!(matches!(compact, CompactFlow::Expanded(_)));
     assert_eq!(reference.packet_len_stats.flow_count(), 1i64 << 32);
     assert_equivalent(&reference, &compact);
-}
-
-#[test]
-fn a_snapshot_does_not_change_live_measurements() {
-    for protocol in [ip_protocol::UDP, ip_protocol::TCP, ip_protocol::ICMP] {
-        let mut reference = flow::<RustiFlow>(protocol);
-        let mut compact = flow::<CompactFlow>(protocol);
-        assert_equivalent(&reference, &compact);
-        let mut seq = [0u32, u32::MAX - 4];
-        for i in 0..96 {
-            let fwd = i % 17 >= 7;
-            let d = usize::from(!fwd);
-            let mut p = PacketFeatures {
-                protocol,
-                header_length: 20,
-                length: 140,
-                data_length: 100,
-                window_size: 8192,
-                timestamp_us: 1_000_000 + i * 31,
-                sequence_number: seq[d],
-                flags: crate::packet_features::ACK_FLAG,
-                ..Default::default()
-            };
-            if i % 7 == 3 || i % 7 == 4 {
-                p.data_length = 0;
-                p.length = 40;
-            }
-            if i == 79 {
-                p.timestamp_us -= 57;
-            }
-            seq[d] = seq[d].wrapping_add(p.data_length.into());
-            assert_eq!(reference.update_flow(&p, fwd), compact.update_flow(&p, fwd));
-            assert_equivalent(&reference, &compact);
-            let mut a = reference.clone();
-            let mut b = compact.clone();
-            a.close_flow(p.timestamp_us, FlowExpireCause::None);
-            b.close_flow(p.timestamp_us, FlowExpireCause::None);
-            assert_equivalent(&a, &b);
-        }
-    }
 }

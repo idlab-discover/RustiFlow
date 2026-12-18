@@ -2,16 +2,14 @@
 //! bulk and one subflow. Keep one live copy of identical measurements.
 //! Even after a reply, fixed sizes can share two directional counts.
 use super::{
-    ip_protocol, ActiveIdleStats, BasicFlow, Flow, FlowExpireCause, IpAddr, PacketFeatures, Record,
+    ip_protocol, uninterrupted, ActiveIdleStats, BasicFlow, Flow, FlowExpireCause, PacketFeatures,
     RustiFlow,
 };
 use crate::flows::features::{
-    active_idle_stats::ACTIVE_IDLE_TIMEOUT_US,
-    bulk_stats::BULK_IDLE_US,
     compact_lengths::{ConstantLengths, ForwardLengths},
-    subflow_stats::SUBFLOW_TIMEOUT,
     util::FeatureStats,
 };
+use std::borrow::Cow;
 
 // Keep the measurements and the beginning of BasicFlow (timestamps and
 // lifecycle state) adjacent to the flow table key. Identifiers come last.
@@ -28,16 +26,12 @@ impl ForwardStream {
     fn observe(&mut self, packet: &PacketFeatures) -> bool {
         let previous = self.basic.last_timestamp_us;
         let gap = packet.timestamp_us.saturating_sub(previous);
-        let limit = ACTIVE_IDLE_TIMEOUT_US
-            .min(SUBFLOW_TIMEOUT)
-            .min(BULK_IDLE_US);
         let count = self.lengths.count();
         // Keep the packet byte total exactly representable in f64 so it
         // also gives the u64 bulk size for all possible u16 samples.
         if packet.protocol != ip_protocol::UDP
             || packet.length == 0
-            || !(0..=limit).contains(&gap)
-            || (count == 0 && gap != 0)
+            || !uninterrupted(gap, count == 0)
             || count >= 1 << 37
         {
             return false;
@@ -116,16 +110,6 @@ impl FullFlow {
         }
         self.state.update_flow(packet, fwd)
     }
-
-    fn record(&self) -> std::borrow::Cow<'_, RustiFlow> {
-        if self.lengths.is_some() {
-            let mut record = self.clone();
-            record.restore_lengths();
-            std::borrow::Cow::Owned(record.state)
-        } else {
-            std::borrow::Cow::Borrowed(&self.state)
-        }
-    }
 }
 
 // Storing the common case inline avoids an allocation and an extra
@@ -138,7 +122,7 @@ pub(crate) enum CompactFlow {
 }
 
 impl CompactFlow {
-    fn basic(&self) -> &BasicFlow {
+    pub(super) fn basic(&self) -> &BasicFlow {
         match self {
             Self::Stream(stream) => &stream.basic,
             Self::Full(flow) => &flow.state.basic_flow,
@@ -157,20 +141,9 @@ impl CompactFlow {
         };
         flow
     }
-}
 
-impl Flow for CompactFlow {
-    fn new(
-        flow_id: impl Into<Option<String>>,
-        src: IpAddr,
-        sport: u16,
-        dst: IpAddr,
-        dport: u16,
-        protocol: u8,
-        timestamp_us: i64,
-    ) -> Self {
-        let basic = BasicFlow::new(flow_id, src, sport, dst, dport, protocol, timestamp_us);
-        if protocol == ip_protocol::UDP {
+    pub(super) fn from_basic(basic: BasicFlow) -> Self {
+        if basic.protocol == ip_protocol::UDP {
             Self::Stream(ForwardStream {
                 intervals: FeatureStats::new(),
                 lengths: ForwardLengths::new(),
@@ -185,7 +158,7 @@ impl Flow for CompactFlow {
         }
     }
 
-    fn update_flow(&mut self, packet: &PacketFeatures, fwd: bool) -> bool {
+    pub(super) fn observe(&mut self, packet: &PacketFeatures, fwd: bool) -> bool {
         if let Self::Stream(stream) = self {
             if fwd && stream.closed_at.is_none() && stream.observe(packet) {
                 return false;
@@ -194,7 +167,7 @@ impl Flow for CompactFlow {
         self.expand().observe(packet, fwd)
     }
 
-    fn close_flow(&mut self, timestamp_us: i64, cause: FlowExpireCause) {
+    pub(super) fn close(&mut self, timestamp_us: i64, cause: FlowExpireCause) {
         // Keep the terminal record compact across the encoder queue. The
         // writer can reconstruct and close its summaries on the stack.
         // A snapshot with cause None also needs its open bulk finalized.
@@ -210,75 +183,23 @@ impl Flow for CompactFlow {
         full.state.close_flow(timestamp_us, cause);
     }
 
-    fn write_fields(&self, output: &mut impl Record) {
+    pub(super) fn record(&self) -> Cow<'_, RustiFlow> {
         match self {
-            Self::Stream(stream) => stream.expand().write_fields(output),
-            Self::Full(flow) => flow.record().write_fields(output),
+            Self::Stream(stream) => Cow::Owned(stream.expand()),
+            Self::Full(flow) if flow.lengths.is_some() => {
+                let mut record = flow.as_ref().clone();
+                record.restore_lengths();
+                Cow::Owned(record.state)
+            }
+            Self::Full(flow) => Cow::Borrowed(&flow.state),
         }
-    }
-
-    fn write_clean_fields(&self, output: &mut impl Record) {
-        match self {
-            Self::Stream(stream) => stream.expand().write_clean_fields(output),
-            Self::Full(flow) => flow.record().write_clean_fields(output),
-        }
-    }
-
-    fn get_features() -> String {
-        RustiFlow::get_features()
-    }
-    fn get_features_without_contamination() -> String {
-        RustiFlow::get_features_without_contamination()
-    }
-    fn get_first_timestamp_us(&self) -> i64 {
-        self.basic().first_timestamp_us
-    }
-    fn is_expired(&self, ts: i64, active: u64, idle: u64) -> (bool, FlowExpireCause) {
-        self.basic().is_expired(ts, active, idle)
-    }
-
-    #[cfg(feature = "experiment-deadline-index")]
-    fn expiration_deadline_us(&self, active: u64, idle: u64) -> Option<i64> {
-        self.basic().expiration_deadline_us(active, idle)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{assert_equivalent, flow};
     use super::*;
-    use std::net::Ipv4Addr;
-
-    fn flow<T: Flow>(protocol: u8) -> T {
-        T::new(
-            Some("custom id".to_owned()),
-            Ipv4Addr::LOCALHOST.into(),
-            42,
-            Ipv4Addr::UNSPECIFIED.into(),
-            53,
-            protocol,
-            1_000_000,
-        )
-    }
-
-    fn assert_equivalent(reference: &RustiFlow, compact: &CompactFlow) {
-        assert_eq!(compact.dump(), reference.dump());
-        assert_eq!(
-            compact.dump_without_contamination(),
-            reference.dump_without_contamination()
-        );
-        let next = reference.basic_flow.last_timestamp_us + 3_000_001;
-        for (active, idle) in [(0, 0), (12, 2), (60, 60)] {
-            assert_eq!(
-                compact.is_expired(next, active, idle),
-                reference.is_expired(next, active, idle)
-            );
-            #[cfg(feature = "experiment-deadline-index")]
-            assert_eq!(
-                compact.expiration_deadline_us(active, idle),
-                reference.expiration_deadline_us(active, idle)
-            );
-        }
-    }
 
     #[test]
     fn continuous_udp_exports_and_transitions_are_exact() {
@@ -411,12 +332,7 @@ mod tests {
     }
 
     #[test]
-    fn other_protocols_retain_full_state_and_schema() {
-        assert_eq!(CompactFlow::get_features(), RustiFlow::get_features());
-        assert_eq!(
-            CompactFlow::get_features_without_contamination(),
-            RustiFlow::get_features_without_contamination()
-        );
+    fn other_protocols_retain_full_state() {
         for protocol in [ip_protocol::TCP, ip_protocol::ICMP, ip_protocol::ICMPV6] {
             let mut reference = flow::<RustiFlow>(protocol);
             let mut compact = flow::<CompactFlow>(protocol);

@@ -2,16 +2,15 @@
 //! inline with its flow key. Restore the general form before the first
 //! unsupported packet. Serialization uses the ordinary RustiFlow schema.
 use super::{
-    ip_protocol, ActiveIdleStats, BasicFlow, BulkStats, Flow, FlowExpireCause, IpAddr,
-    PacketFeatures, Record, RustiFlow,
+    ip_protocol, uninterrupted, ActiveIdleStats, BasicFlow, Flow, FlowExpireCause, PacketFeatures,
+    RustiFlow,
 };
 use crate::flows::features::{
-    active_idle_stats::ACTIVE_IDLE_TIMEOUT_US,
     biflow::{Lengths, RelativeTimes},
-    bulk_stats::{BulkState, BULK_IDLE_US},
-    subflow_stats::SUBFLOW_TIMEOUT,
+    bulk_stats::{BulkState, BulkStats},
     tcp_prefix::TcpPrefix,
 };
+use std::borrow::Cow;
 
 // The table hit reads the leading fields of BasicFlow, including its
 // timestamps. Put the key material and lifecycle tail at the far end.
@@ -41,13 +40,9 @@ impl Live {
         let gap = packet.timestamp_us.saturating_sub(last);
         let counts = self.iat.counts;
         let total = counts[0] + counts[1];
-        let limit = ACTIVE_IDLE_TIMEOUT_US
-            .min(SUBFLOW_TIMEOUT)
-            .min(BULK_IDLE_US);
         if packet.protocol != self.basic.protocol
             || packet.length == 0
-            || !(0..=limit).contains(&gap)
-            || (total == 0 && gap != 0)
+            || !uninterrupted(gap, total == 0)
             || total == u32::MAX
             || !self.lengths.accepts(packet)
         {
@@ -114,7 +109,7 @@ pub(crate) enum CompactFlow {
 }
 
 impl CompactFlow {
-    fn basic(&self) -> &BasicFlow {
+    pub(super) fn basic(&self) -> &BasicFlow {
         match self {
             Self::Active(live) => &live.basic,
             Self::Expanded(flow) => &flow.basic_flow,
@@ -130,20 +125,9 @@ impl CompactFlow {
         };
         flow
     }
-}
 
-impl Flow for CompactFlow {
-    fn new(
-        flow_id: impl Into<Option<String>>,
-        src: IpAddr,
-        sport: u16,
-        dst: IpAddr,
-        dport: u16,
-        protocol: u8,
-        timestamp_us: i64,
-    ) -> Self {
-        let basic = BasicFlow::new(flow_id, src, sport, dst, dport, protocol, timestamp_us);
-        if matches!(protocol, ip_protocol::TCP | ip_protocol::UDP) {
+    pub(super) fn from_basic(basic: BasicFlow) -> Self {
+        if matches!(basic.protocol, ip_protocol::TCP | ip_protocol::UDP) {
             Self::Active(Live {
                 iat: RelativeTimes::default(),
                 lengths: Lengths::default(),
@@ -157,7 +141,7 @@ impl Flow for CompactFlow {
         }
     }
 
-    fn update_flow(&mut self, packet: &PacketFeatures, fwd: bool) -> bool {
+    pub(super) fn observe(&mut self, packet: &PacketFeatures, fwd: bool) -> bool {
         if let Self::Active(live) = self {
             if let Some(done) = live.observe(packet, fwd) {
                 if done {
@@ -170,43 +154,15 @@ impl Flow for CompactFlow {
         self.expand().update_flow(packet, fwd)
     }
 
-    fn close_flow(&mut self, timestamp_us: i64, cause: FlowExpireCause) {
+    pub(super) fn close(&mut self, timestamp_us: i64, cause: FlowExpireCause) {
         self.expand().close_flow(timestamp_us, cause);
     }
 
-    fn write_fields(&self, output: &mut impl Record) {
+    pub(super) fn record(&self) -> Cow<'_, RustiFlow> {
         match self {
-            Self::Active(live) => live.record().write_fields(output),
-            Self::Expanded(flow) => flow.write_fields(output),
+            Self::Active(live) => Cow::Owned(live.record()),
+            Self::Expanded(flow) => Cow::Borrowed(flow),
         }
-    }
-
-    fn write_clean_fields(&self, output: &mut impl Record) {
-        match self {
-            Self::Active(live) => live.record().write_clean_fields(output),
-            Self::Expanded(flow) => flow.write_clean_fields(output),
-        }
-    }
-
-    fn get_features() -> String {
-        RustiFlow::get_features()
-    }
-
-    fn get_features_without_contamination() -> String {
-        RustiFlow::get_features_without_contamination()
-    }
-
-    fn get_first_timestamp_us(&self) -> i64 {
-        self.basic().first_timestamp_us
-    }
-
-    fn is_expired(&self, ts: i64, active: u64, idle: u64) -> (bool, FlowExpireCause) {
-        self.basic().is_expired(ts, active, idle)
-    }
-
-    #[cfg(feature = "experiment-deadline-index")]
-    fn expiration_deadline_us(&self, active: u64, idle: u64) -> Option<i64> {
-        self.basic().expiration_deadline_us(active, idle)
     }
 }
 
