@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["RustiFlow"]};
+window.SIDEBAR_ITEMS = {"mod":["compact"],"struct":["RustiFlow"]};

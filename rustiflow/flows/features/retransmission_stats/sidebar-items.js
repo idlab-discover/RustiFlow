@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"constant":["MAX_SEQUENCE_RANGES"],"struct":["RetransmissionStats","SequenceHistory"]};
+window.SIDEBAR_ITEMS = {"constant":["MAX_SEQUENCE_RANGES"],"struct":["EarlierRanges","RetransmissionStats","SequenceHistory"]};

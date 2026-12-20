@@ -666,7 +666,7 @@
 <a href=#666 id=666 data-nosnippet>666</a>
 <a href=#667 id=667 data-nosnippet>667</a><span class="doccomment">/// Locate the network header once, then decode Ethernet and Linux cooked
 <a href=#668 id=668 data-nosnippet>668</a>/// frames through the same IP parser, including single-tag VLAN captures.
-<a href=#669 id=669 data-nosnippet>669</a></span><span class="kw">fn </span>decode_frame(
+<a href=#669 id=669 data-nosnippet>669</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>decode_frame(
 <a href=#670 id=670 data-nosnippet>670</a>    data: <span class="kw-2">&amp;</span>[u8],
 <a href=#671 id=671 data-nosnippet>671</a>    timestamp_us: i64,
 <a href=#672 id=672 data-nosnippet>672</a>    capture_tcp_payload: bool,
