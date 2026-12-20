@@ -17,8 +17,8 @@ case $kind in
     *) exit 2 ;;
 esac
 export RUSTIFLOW_EBPF_DIR="$run_dir/$object_dir/bpfel-unknown-none/release"
-unset RUSTIFLOW_EXPERIMENT_SINGLE_TC RUSTIFLOW_REALTIME_STATS
-if [[ $kind == candidate ]]; then export RUSTIFLOW_EXPERIMENT_SINGLE_TC=1; fi
+unset RUSTIFLOW_EXPERIMENT_INGRESS RUSTIFLOW_REALTIME_STATS
+if [[ $kind == candidate ]]; then export RUSTIFLOW_EXPERIMENT_INGRESS=single-tc; fi
 cap=rf-validate-cap-$BASHPID
 send=rf-validate-src-$BASHPID
 pid=

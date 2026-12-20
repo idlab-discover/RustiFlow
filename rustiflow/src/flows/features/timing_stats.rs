@@ -42,7 +42,7 @@ impl TimingStats {
     }
 
     /// Return the previous maximum in this direction for interarrival time.
-    pub(super) fn observe(&mut self, timestamp_us: i64, is_forward: bool) -> Option<i64> {
+    pub(in crate::flows) fn observe(&mut self, timestamp_us: i64, is_forward: bool) -> Option<i64> {
         let direction = if is_forward {
             &mut self.fwd
         } else {

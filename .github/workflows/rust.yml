@@ -43,31 +43,25 @@ jobs:
     - name: Check formatting
       run: cargo fmt --all -- --check
 
-    - name: Build eBPF program ipv4
-      run: cargo xtask ebpf-ipv4
-
-    - name: Build eBPF program ipv6
-      run: cargo xtask ebpf-ipv6
+    - name: Build release with both embedded TC classifiers
+      run: |
+        cargo build --release --locked
+        for family in ipv4 ipv6; do
+          test -s target/release/build/rustiflow-*/out/bpfel-unknown-none/release/rustiflow-ebpf-$family
+        done
 
     # Opt-in experiments (docs/profiling/experiments.md) are not in default
     # builds; build and test them here so they cannot break silently.
-    - name: Build experimental eBPF objects
+    - name: Build the experimental eBPF object
       working-directory: ebpf-ipv6
       run: |
-        cargo build --locked --features dual-stack --bin rustiflow-ebpf-dual-stack
         cargo build --locked --features xdp-experiment --bin rustiflow-ebpf-ingress-experiment
-
-    - name: Build userspace program
-      run: cargo build --locked --verbose
 
     - name: Run Clippy
       run: cargo clippy --locked -p rustiflow --all-targets -- -D warnings
 
-    - name: Run Clippy with profiling
-      run: cargo clippy --locked -p rustiflow --all-targets --features profiling -- -D warnings
-
-    - name: Run Clippy with experiment features
-      run: cargo clippy --locked -p rustiflow --all-targets --features experiment-deadline-index,staged-flow-lookup -- -D warnings
+    - name: Run Clippy with portable experiments and profiling
+      run: cargo clippy --locked -p rustiflow --all-targets --features profiling,io-uring-prefetch,experiment-deadline-index,staged-flow-lookup -- -D warnings
 
     # Documentation is only published from main; pull requests just build it.
     - name: Fetch gh-pages branch
@@ -83,6 +77,11 @@ jobs:
       
     - name: Run tests
       run: cargo test --locked --verbose
+
+    - name: Test scalar and forward-only RustiFlow layouts
+      run: |
+        cargo test --locked -p rustiflow --no-default-features
+        cargo test --locked -p rustiflow --no-default-features --features compact-flow
 
     - name: Run tests with experiment features
       run: cargo test --locked -p rustiflow --features experiment-deadline-index,staged-flow-lookup

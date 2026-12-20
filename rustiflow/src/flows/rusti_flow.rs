@@ -1,3 +1,6 @@
+#[cfg(feature = "compact-flow")]
+pub(crate) mod compact;
+
 use crate::flows::row::Record;
 use common::ip_protocol;
 use std::net::IpAddr;
@@ -45,26 +48,11 @@ pub struct RustiFlow {
     pub bulk_stats: BulkStats,
 }
 
-impl Flow for RustiFlow {
-    fn new(
-        flow_id: impl Into<Option<String>>,
-        ipv4_source: IpAddr,
-        port_source: u16,
-        ipv4_destination: IpAddr,
-        port_destination: u16,
-        protocol: u8,
-        timestamp_us: i64,
-    ) -> Self {
-        RustiFlow {
-            basic_flow: BasicFlow::new(
-                flow_id,
-                ipv4_source,
-                port_source,
-                ipv4_destination,
-                port_destination,
-                protocol,
-                timestamp_us,
-            ),
+impl RustiFlow {
+    fn from_basic(basic_flow: BasicFlow) -> Self {
+        let timestamp_us = basic_flow.first_timestamp_us;
+        Self {
+            basic_flow,
             packet_len_stats: PacketLengthStats::new(),
             iat_stats: IATStats::new(),
             tcp_flags_stats: TcpFlagStats::new(),
@@ -80,15 +68,11 @@ impl Flow for RustiFlow {
         }
     }
 
-    fn update_flow(&mut self, packet: &PacketFeatures, fwd: bool) -> bool {
+    fn update_without_lengths(&mut self, packet: &PacketFeatures, fwd: bool) -> bool {
         let last_timestamp_us = self.basic_flow.last_timestamp_us;
         let is_terminated = self.basic_flow.update_flow(packet, fwd);
 
-        self.packet_len_stats.update(packet, fwd, last_timestamp_us);
         self.iat_stats.update(packet, fwd, last_timestamp_us);
-        self.header_len_stats.update(packet, fwd, last_timestamp_us);
-        self.payload_len_stats
-            .update(packet, fwd, last_timestamp_us);
         self.bulk_stats.update(packet, fwd, last_timestamp_us);
         self.subflow_stats.update(packet, fwd, last_timestamp_us);
         self.active_idle_stats
@@ -106,12 +90,13 @@ impl Flow for RustiFlow {
         } else {
             self.icmp_stats.update(packet, fwd, last_timestamp_us);
         }
+        if is_terminated {
+            self.close_features(packet.timestamp_us, self.basic_flow.flow_expire_cause);
+        }
         is_terminated
     }
 
-    fn close_flow(&mut self, timestamp_us: i64, cause: FlowExpireCause) {
-        self.basic_flow.close_flow(timestamp_us, cause);
-
+    fn close_features(&mut self, timestamp_us: i64, cause: FlowExpireCause) {
         self.packet_len_stats.close(timestamp_us, cause);
         self.iat_stats.close(timestamp_us, cause);
         self.tcp_flags_stats.close(timestamp_us, cause);
@@ -124,6 +109,41 @@ impl Flow for RustiFlow {
         self.retransmission_stats.close(timestamp_us, cause);
         self.tcp_quality_stats.close(timestamp_us, cause);
         self.window_size_stats.close(timestamp_us, cause);
+    }
+}
+
+impl Flow for RustiFlow {
+    fn new(
+        flow_id: impl Into<Option<String>>,
+        ipv4_source: IpAddr,
+        port_source: u16,
+        ipv4_destination: IpAddr,
+        port_destination: u16,
+        protocol: u8,
+        timestamp_us: i64,
+    ) -> Self {
+        Self::from_basic(BasicFlow::new(
+            flow_id,
+            ipv4_source,
+            port_source,
+            ipv4_destination,
+            port_destination,
+            protocol,
+            timestamp_us,
+        ))
+    }
+
+    fn update_flow(&mut self, packet: &PacketFeatures, fwd: bool) -> bool {
+        let last = self.basic_flow.last_timestamp_us;
+        self.packet_len_stats.update(packet, fwd, last);
+        self.header_len_stats.update(packet, fwd, last);
+        self.payload_len_stats.update(packet, fwd, last);
+        self.update_without_lengths(packet, fwd)
+    }
+
+    fn close_flow(&mut self, timestamp_us: i64, cause: FlowExpireCause) {
+        self.basic_flow.close_flow(timestamp_us, cause);
+        self.close_features(timestamp_us, cause);
     }
 
     fn write_fields(&self, output: &mut impl Record) {

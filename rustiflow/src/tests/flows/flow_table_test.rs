@@ -364,6 +364,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repeated_tuple_resets_orientation_snapshot_grid_and_deadlines() {
+        let (tx, mut rx) = mpsc::channel::<RustiFlow>(8);
+        let mut table = FlowTable::new(2, 60, NonZeroU64::new(1), tx, 60);
+        let a = build_packet(0);
+        let reply = |time| PacketFeatures {
+            source_ip: a.destination_ip,
+            destination_ip: a.source_ip,
+            source_port: a.destination_port,
+            destination_port: a.source_port,
+            ..build_packet(time)
+        };
+        let batch = [
+            build_packet(0),
+            // The replacement starts with the opposite endpoint.
+            reply(3_100_000),
+            build_packet(4_000_000),
+            reply(4_100_000),
+            // This replacement terminates on its first packet.
+            PacketFeatures {
+                flags: RST_FLAG,
+                ..build_packet(6_100_000)
+            },
+            // A SYN-ACK as the first packet identifies the responder.
+            PacketFeatures {
+                flags: SYN_FLAG | crate::packet_features::ACK_FLAG,
+                ..reply(6_200_000)
+            },
+        ];
+        table.process_offline_batch(&batch).await;
+        table.export_expired_flows(9_200_000).await;
+        table.export_all_flows(10_000_000).await;
+        let exports: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|flow| {
+                (
+                    flow.basic_flow.first_timestamp_us,
+                    flow.basic_flow.port_source,
+                    flow.packet_len_stats.fwd_packet_len.get_count(),
+                    flow.packet_len_stats.bwd_packet_len.get_count(),
+                    flow.basic_flow.flow_expire_cause,
+                )
+            })
+            .collect();
+        assert_eq!(
+            exports,
+            [
+                (0, 12345, 1, 0, FlowExpireCause::ActiveTimeout),
+                (3_100_000, 443, 2, 1, FlowExpireCause::None),
+                (3_100_000, 443, 2, 1, FlowExpireCause::ActiveTimeout),
+                (6_100_000, 12345, 1, 0, FlowExpireCause::TcpReset),
+                (6_200_000, 12345, 0, 1, FlowExpireCause::ActiveTimeout),
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn sweep_rechecks_refreshed_flows_at_exact_deadlines() {
         let (tx, mut rx) = mpsc::channel::<BasicFlow>(8);
         let mut table = FlowTable::new(5, 2, None, tx, 60);

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Tier 2 physical benchmark. Qualify split-host pktgen before each RustiFlow run."""
+"""Tier 2 physical benchmark. Qualify the split-host sender before each RustiFlow run."""
 import argparse
 from contextlib import ExitStack, contextmanager, nullcontext
 import csv
 import hashlib
+from importlib.util import find_spec
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -14,9 +16,11 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 
-from calibrate import assess, counters, delta
-from gauntlet import NET, SIZES, capture_summary, export_path, start_capture, write_json
+from calibrate import (SESSION_PACKETS, STREAM_PROFILES, assess, counters, delta, port_sample,
+                       tuple_digest, verbs_device, wire_intervals)
+from gauntlet import NET, SIZES, capture_summary, export_path, frame_mix, start_capture, write_json
 
 
 def ssh(host, *cmd):
@@ -33,6 +37,7 @@ def prepare(args):
     case.pop("out")
     if args.sender == args.receiver:
         raise ValueError("Tier 2 requires separate sender and receiver hosts")
+    required_mtu = max(frame for frame, _ in frame_mix(args.size)) - 18
     for role, host, dev in (("tx", args.sender, args.tx), ("rx", args.receiver, args.rx)):
         if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", dev):
             raise ValueError("invalid interface")
@@ -41,6 +46,10 @@ def prepare(args):
                                     ("carrier", "speed", "address"))).split()
         if carrier != "1" or int(speed) < args.rate * 1000:
             raise ValueError(f"{dev} link unavailable or too slow")
+        if required_mtu > 1500:
+            mtu = int(query(host, "cat", str(nic / "mtu")))
+            if mtu < required_mtu:
+                raise ValueError(f"{dev} requires MTU {required_mtu} or higher")
         case[role + "_mac"] = mac
         case[role + "_mbps"] = int(speed)
     if case["rx_mac"] == case["tx_mac"]:
@@ -49,51 +58,385 @@ def prepare(args):
     if args.cpus is None:
         case["cpus"] = json.loads(query(args.sender, "python3", "-B", case["worker"],
                                         "--cpus", args.tx))
+        if args.verbs_profile in STREAM_PROFILES:
+            case["cpus"] = case["cpus"][:args.verbs_flows]
     return case
+
+
+def latency_summary(log):
+    match = re.search(
+        r"Realtime feature updates before_detach=(\d+) during_shutdown=(\d+) "
+        r"stride=(\d+) samples=(\d+) max_age_us=(\d+) age_us_log2=(\[[0-9, ]+\])", log)
+    if not match:
+        raise RuntimeError("missing realtime latency statistics")
+    before, during, stride, samples, maximum = map(int, match.groups()[:5])
+    bins = json.loads(match[6])
+    if sum(bins) != samples:
+        raise RuntimeError("inconsistent latency sample count")
+    return dict(before_detach=before, during_shutdown=during, stride=stride, samples=samples,
+                max_age_us=maximum, age_us_log2=bins)
+
+
+def age_summary(log, queues, expected):
+    """Validate packet-weighted group bounds, including any empty queues."""
+    counts = [0] * 32
+    groups = maximum = 0
+    workers = set()
+    for row in re.findall(
+            r"Verbs age queue=(\d+) packets=(\d+) groups=(\d+) upper_us=(\d+) "
+            r"packets_by_bound=(\[[0-9, ]+\])", log):
+        queue, packets, n, bound = map(int, row[:4])
+        buckets = json.loads(row[4])
+        if (queue in workers or not 0 <= queue < queues or len(buckets) != len(counts)
+                or sum(buckets) != packets or n > packets or bool(n) != bool(packets)
+                or bool(bound) != bool(packets)):
+            raise RuntimeError("invalid feature age bounds")
+        if packets:
+            highest = min(bound.bit_length() - 1, len(counts) - 1)
+            if not buckets[highest] or any(buckets[highest + 1:]):
+                raise RuntimeError("maximum inconsistent with age bounds")
+        workers.add(queue)
+        groups += n
+        maximum = max(maximum, bound)
+        for i, count in enumerate(buckets):
+            counts[i] += count
+    if len(workers) != queues or sum(counts) != expected:
+        raise RuntimeError("incomplete coverage of feature age bounds")
+    return dict(packets=expected, groups=groups, upper_us=maximum, packets_by_bound=counts)
+
+
+def ordering_summary(log, queues, window_ns):
+    rows = sorted(tuple(map(int, row)) for row in re.findall(
+        r"Verbs ordering queue=(\d+) window_ns=(\d+) late=(\d+) forced=(\d+) remaining=(\d+)", log))
+    if ([index for index, *_ in rows] != list(range(queues)) or
+            any(ns != window_ns or remaining for _, ns, _, _, remaining in rows)):
+        raise RuntimeError("missing, inconsistent or undrained verbs ordering queues")
+    return dict(window_ns=window_ns, late=sum(row[2] for row in rows),
+                forced=sum(row[3] for row in rows))
+
+
+def striding_summary(log, queues, layout):
+    observed = re.findall(r"Verbs striding queues=(\d+) strides=(\d+) bytes=(\d+)\b", log)
+    strides, width = layout.split("x")
+    if observed != [(str(queues), strides, width)]:
+        raise RuntimeError("unverified striding queue configuration")
+    return dict(strides=int(strides), stride_bytes=int(width))
+
+
+def place_receiver(pid, queues, rx_cpus, separate_aux, poll_nice=None):
+    """At readiness each verbs poller owns one of the first N allowed CPUs."""
+    allowed = os.sched_getaffinity(pid)
+    original = sorted(allowed)[:queues]
+    target = rx_cpus or original
+    spare = allowed.difference(target)
+    if not allowed.issuperset(target) or (separate_aux and not spare):
+        raise ValueError(f"receiver placement unavailable on CPUs {sorted(allowed)}")
+    pollers = {}
+    others = []
+    for task in Path(f"/proc/{pid}/task").iterdir():
+        tid = int(task.name)
+        mask = os.sched_getaffinity(tid)
+        if mask == allowed:
+            others.append(tid)
+        elif len(mask) == 1 and mask.isdisjoint(pollers):
+            pollers[next(iter(mask))] = tid
+        else:
+            raise RuntimeError(f"unexpected receiver affinity {mask}")
+    if sorted(pollers) != original:
+        raise RuntimeError(f"unexpected polling CPUs {sorted(pollers)}")
+    for old, new in zip(original, target, strict=True):
+        if old != new:
+            os.sched_setaffinity(pollers[old], {new})
+    if poll_nice is not None:
+        # On Linux nice values are per thread. Keep the controller, export
+        # workers and all unrelated tasks at their original priority.
+        for tid in pollers.values():
+            os.setpriority(os.PRIO_PROCESS, tid, poll_nice)
+            if os.getpriority(os.PRIO_PROCESS, tid) != poll_nice:
+                raise RuntimeError(f"receiver thread {tid} did not take nice {poll_nice}")
+    if separate_aux:
+        for tid in others:
+            os.sched_setaffinity(tid, spare)
+    placement = dict(polling_cpus=target, auxiliary_cpus=sorted(spare if separate_aux else allowed),
+                     auxiliary_threads=len(others))
+    if poll_nice is not None:
+        placement["poll_nice"] = poll_nice
+    return placement
+
+
+def observe_window(case, export=None):
+    """Sample the same port around either window. Only live windows have an export."""
+    samples = []
+    port = []
+    track_live_file = export is not None and (
+        case.get("active_timeout") is not None or case.get("verbs_profile") == "mixed-sessions")
+    start = time.monotonic()
+    if case.get("wire_samples"):
+        misses = (verbs_device(case["rx"]) / "ports/1/hw_counters/out_of_buffer"
+                  if export is not None and case.get("verbs_queues") else None)
+        port.append(port_sample(case["rx"], start, misses))
+    print("ready", flush=True)
+    deadline = start + case["seconds"] + 75
+    while True:
+        timeout = deadline - time.monotonic()
+        if timeout <= 0:
+            raise TimeoutError("controller stopped responding")
+        if track_live_file or port:
+            timeout = min(timeout, 1)
+        if select.select([sys.stdin], [], [], timeout)[0]:
+            break
+        if port:
+            port.append(port_sample(case["rx"], start, misses))
+        if track_live_file:
+            samples.append([round(time.monotonic() - start, 3), export.stat().st_size])
+    sys.stdin.readline()
+    if port:
+        port.append(port_sample(case["rx"], start, misses))
+    data = {}
+    if port:
+        data["wire_samples"] = port
+    if samples:
+        data["csv_size_samples"] = samples
+    return data
 
 
 def receive(case):
     work = Path(__file__).resolve().parent
     os.environ["RUSTIFLOW_EBPF_DIR"] = str(work)
-    args = argparse.Namespace(binary=str(work / case["binary"]), rx=case["rx"],
-                              export="full-csv", out=Path(tempfile.mkdtemp(dir=work, prefix="trial-")))
+    if case.get("runtime_workers"):
+        os.environ["TOKIO_WORKER_THREADS"] = str(case["runtime_workers"])
+    if case.get("staged_lookup"):
+        os.environ["RUSTIFLOW_EXPERIMENT_STAGED_FLOW_LOOKUP"] = "1"
+    if case.get("latency"):
+        os.environ["RUSTIFLOW_REALTIME_STATS"] = "bounded" if case.get("age_bound") else "latency"
+    if case.get("verbs_queues"):
+        os.environ["RUSTIFLOW_EXPERIMENT_INGRESS"] = "verbs"
+        os.environ["RUSTIFLOW_VERBS_REORDER_NS"] = str(case.get("reorder_ns", 0))
+    if case.get("verbs_striding"):
+        os.environ["RUSTIFLOW_VERBS_STRIDING"] = case["verbs_striding"]
+    else:
+        os.environ.pop("RUSTIFLOW_VERBS_STRIDING", None)
+    if case.get("reserve_per_queue") is not None:
+        os.environ["RUSTIFLOW_VERBS_RESERVE_PER_QUEUE"] = str(case["reserve_per_queue"])
+    if case.get("csv_queue_capacity") is not None:
+        os.environ["RUSTIFLOW_TEXT_QUEUE_CAPACITY"] = str(case["csv_queue_capacity"])
+    if case.get("parquet_queue_capacity") is not None:
+        os.environ["RUSTIFLOW_PARQUET_QUEUE_CAPACITY"] = str(case["parquet_queue_capacity"])
+    else:
+        os.environ.pop("RUSTIFLOW_PARQUET_QUEUE_CAPACITY", None)
+    projection = case.get("projection", "csv")
+    args = argparse.Namespace(verbs_queues=case.get("verbs_queues"), binary=str(work / case["binary"]),
+                              active_timeout=case.get("active_timeout"),
+                              rx=case["rx"], export=f"full-{projection}",
+                              out=Path(tempfile.mkdtemp(dir=work, prefix="trial-")))
     print(f"Receiver artifacts: {args.out}", file=sys.stderr)
+    placement = {}
     with ExitStack() as cleanup:
-        start_capture(args, cleanup)
-        print("ready", flush=True)
-        if not select.select([sys.stdin], [], [], case["seconds"] + 75)[0]:
-            raise TimeoutError("controller stopped responding")
-        sys.stdin.readline()
+        child = start_capture(args, cleanup)
+        if case.get("rx_cpus") or case.get("separate_aux") or case.get("poll_nice") is not None:
+            placement = place_receiver(child.pid, args.verbs_queues, case.get("rx_cpus"),
+                                       case.get("separate_aux"), case.get("poll_nice"))
+        window = observe_window(case, export_path(args))
+        live_bytes = export_path(args).stat().st_size
     summary = capture_summary(args)
-    total = test = 0
-    with export_path(args).open() as stream:
-        rows = csv.reader(stream)
-        header = next(rows)
-        src, dst, proto, sport, count = [header.index(k) for k in
-            ("source_ip", "destination_ip", "protocol", "source_port", "packet_count")]
-        for row in rows:
-            packets = int(row[count])
-            total += packets
-            if (row[src], row[dst], row[proto], row[sport]) == ("198.18.0.1", "198.19.0.1", "17", "9"):
-                test += packets
-    summary.update(csv_packets=total, exported=test, remote_dir=str(args.out),
+    summary.update(placement)
+    summary["bytes_before_stop"] = live_bytes
+    summary.update(window)
+    if bool(case.get("verbs_queues")) != ("received_frames" in summary):
+        raise RuntimeError("unexpected capture backend")
+    if (case.get("latency") or case.get("reorder_ns") or case.get("verbs_striding")
+            or case.get("parquet_queue_capacity")):
+        log = (args.out / "capture.log").read_text(errors="replace")
+    if capacity := case.get("parquet_queue_capacity"):
+        observed = re.findall(r"Parquet projection queue capacity=(\d+) per shard", log)
+        if observed != [str(capacity)]:
+            raise RuntimeError("unverified Parquet queue capacity")
+        summary["parquet_queue_capacity"] = capacity
+    if case.get("verbs_striding"):
+        summary.update(striding_summary(log, args.verbs_queues, case["verbs_striding"]))
+    if case.get("reorder_ns"):
+        summary["ordering"] = ordering_summary(log, args.verbs_queues, case["reorder_ns"])
+    if case.get("latency"):
+        latency = latency_summary(log)
+        expected = summary["processed_packets"] if case.get("verbs_queues") else summary["submitted"]
+        if latency["before_detach"] + latency["during_shutdown"] != expected:
+            raise RuntimeError("feature update counts differ from capture totals")
+        summary["latency"] = latency
+        if case.get("age_bound"):
+            bounds = age_summary(log, args.verbs_queues, expected)
+            if bounds["upper_us"] < latency["max_age_us"]:
+                raise RuntimeError("group bound below observed sample")
+            summary["age_bounds"] = bounds
+    if projection == "parquet":
+        with export_path(args).open("rb") as file:
+            summary["export_sha256"] = hashlib.file_digest(file, "sha256").hexdigest()
+    else:
+        summary.update(csv_summary(export_path(args), case.get("verbs_flows"),
+                                   case.get("verbs_profile", "udp"), args.active_timeout))
+    summary.update(remote_dir=str(args.out),
                    binary_sha256=hashlib.sha256(Path(args.binary).read_bytes()).hexdigest())
     print(json.dumps(summary))
 
 
+def csv_summary(path, flows, profile="udp", active_timeout=None):
+    total = test = 0
+    test_rows = active_rows = active_packets = 0
+    paired = profile != "udp"
+    counts = [0] * ((flows or 0) * (2 if paired else 1))
+    streams = profile in STREAM_PROFILES
+    sessions = profile == "mixed-sessions"
+    terminated = handshakes = 0
+    payloads = [0] * len(counts) if streams else []
+    peers = {"198.19.0.1", "2001:db8:19::1"} if streams else {"198.19.0.1"}
+    first_v6 = int(ipaddress.IPv6Address("2001:db8:18::1"))
+    tcp_packets = retransmissions = invalid_rows = ipv6_packets = 0
+    with path.open() as stream:
+        rows = csv.reader(stream)
+        header = next(rows)
+        src, dst, proto, sport, count = [header.index(k) for k in
+            ("source_ip", "destination_ip", "protocol", "source_port", "packet_count")]
+        dport = header.index("destination_port")
+        if active_timeout is not None or sessions:
+            cause = header.index("flow_expire_cause")
+        if sessions:
+            handshake, style, syn, fin = [header.index(k) for k in (
+                "tcp_handshake_completed", "tcp_close_style", "total_syn_flag_count",
+                "total_fin_flag_count")]
+            active, idle, iat = [header.index(k) for k in ("active_total", "idle_total", "iat_total")]
+        if paired:
+            fwd, bwd, ack, retx = [header.index(k) for k in (
+                "fwd_packet_count", "bwd_packet_count", "total_ack_flag_count",
+                "flow_retransmission_count")]
+        if streams:
+            fwd_bytes, bwd_bytes, data, headers, lengths = [header.index(k) for k in (
+                "fwd_payload_len_total", "bwd_payload_len_total", "payload_len_total",
+                "header_len_total", "packet_len_total")]
+        for row in rows:
+            packets = int(row[count])
+            total += packets
+            # RustiFlow takes the orientation of the first data packet.
+            reverse = paired and row[src] in peers
+            a, b, p, q = (dst, src, dport, sport) if reverse else (src, dst, sport, dport)
+            if row[b] not in peers or row[p] != "9":
+                continue
+            if not paired and row[proto] != "17":
+                continue
+            if counts:
+                port = int(row[q]) - 10000
+                v6 = row[b] == "2001:db8:19::1"
+                if v6:
+                    index = int(ipaddress.IPv6Address(row[a])) - first_v6
+                    ipv6_packets += packets
+                else:
+                    address = int(ipaddress.IPv4Address(row[a])) - 0xc6120001
+                    index = address * 55535 + port
+                if (not 0 <= index < flows or port != index % 55535
+                        or (streams and v6 != bool(index & 2))):
+                    raise ValueError("unexpected test tuple")
+                if paired:
+                    tcp = profile == "tcp-pairs" or index % 2 == 1
+                    forward, backward = int(row[fwd]), int(row[bwd])
+                    if reverse:
+                        forward, backward = backward, forward
+                    counts[index] += forward
+                    counts[flows + index] += backward
+                    # Paired templates repeat one TCP segment. Streams
+                    # advance the sequence space on every data packet.
+                    repeats = 0 if streams else packets - bool(forward) - bool(backward)
+                    expected_ack = packets if tcp else 0
+                    controls = 0
+                    bad_session = False
+                    if sessions and tcp:
+                        expected_ack -= 1  # only the opening SYN lacks ACK
+                        closed = packets == SESSION_PACKETS
+                        terminated += row[cause] == "TCP Normal Termination"
+                        handshakes += int(row[handshake])
+                        tail = max(0, packets - (SESSION_PACKETS - 4))
+                        controls = min(3, packets) + tail
+                        # Both clocks advance from the first observed packet.
+                        # A late packet can move the minimum timestamp earlier,
+                        # so use total IAT instead of the extreme-to-extreme span.
+                        covered = float(row[active]) + float(row[idle])
+                        bad_session = (
+                            reverse or not 1 <= packets <= SESSION_PACKETS
+                            or not math.isclose(covered, float(row[iat]), abs_tol=1e-6)
+                            or int(row[syn]) != min(2, packets)
+                            or int(row[fin]) != (tail >= 1) + (tail >= 3)
+                            or int(row[handshake]) != (packets >= 3)
+                            or row[cause] != ("TCP Normal Termination" if closed else "Exporter Shutdown")
+                            or (closed and row[style] != "four_way_fin"))
+                    bad_lengths = False
+                    if streams:
+                        fb, bb = float(row[fwd_bytes]), float(row[bwd_bytes])
+                        if not fb.is_integer() or not bb.is_integer():
+                            raise ValueError("non-integer payload total")
+                        fb, bb = int(fb), int(bb)
+                        if reverse:
+                            fb, bb = bb, fb
+                        payloads[index] += fb
+                        payloads[flows + index] += bb
+                        transport = packets * (20 if tcp else 8)
+                        expected = fb + bb + transport + packets * (40 if v6 else 20)
+                        bad_lengths = ((not controls and (fb < forward or bb < backward))
+                                       or fb + bb < packets - controls or float(row[data]) != fb + bb
+                                       or float(row[headers]) != transport or float(row[lengths]) != expected)
+                    if (bad_session or bad_lengths or row[proto] != ("6" if tcp else "17")
+                            or forward + backward != packets or int(row[ack]) != expected_ack
+                            or int(row[retx]) != (repeats if tcp else 0)):
+                        invalid_rows += 1
+                    if tcp:
+                        tcp_packets += packets
+                        retransmissions += int(row[retx])
+                else:
+                    counts[index] += packets
+            elif row[src] != "198.18.0.1":
+                continue
+            test += packets
+            test_rows += 1
+            if active_timeout is not None and row[cause] == "Active Timeout":
+                active_rows += 1
+                active_packets += packets
+    summary = dict(csv_packets=total, exported=test)
+    if sessions:
+        summary.update(test_rows=test_rows, tcp_sessions=terminated, tcp_handshakes=handshakes)
+    if active_timeout is not None:
+        summary.update(test_rows=test_rows, active_rows=active_rows, active_packets=active_packets)
+    if counts:
+        summary["counts_sha256"] = tuple_digest(counts)
+        if streams:
+            summary.update(payload_bytes=sum(payloads), payload_sha256=tuple_digest(payloads),
+                           ipv6_packets=ipv6_packets)
+        if paired:
+            active = sum(bool(counts[i] or counts[flows + i]) for i in range(flows))
+            summary.update(active_tuples=active, tcp_packets=tcp_packets,
+                           retransmissions=retransmissions, invalid_rows=invalid_rows)
+        else:
+            summary["active_tuples"] = sum(bool(n) for n in counts)
+    return summary
+
+
 @contextmanager
-def capture(case):
+def capture(case, stop_together=None):
     worker = str(Path(case["workdir"]) / "benchmark.py")
-    cmd = ssh(case["receiver"], "sudo", "-n", "python3", "-B", worker, "--receive", json.dumps(case))
+    action = "--receive" if case.get("capture", True) else "--wire-only"
+    cmd = ssh(case["receiver"], "sudo", "-n", "python3", "-B", worker, action, json.dumps(case))
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
         try:
             if not select.select([proc.stdout], [], [], 40)[0] or proc.stdout.readline() != "ready\n":
                 raise RuntimeError("receiver failed to start")
+            if stop_together is not None:
+                # Tell both receivers to stop before waiting for either file
+                # readback. A large export can take longer than the trial.
+                @stop_together.callback
+                def request_stop():
+                    proc.stdin.write("\n")
+                    proc.stdin.flush()
+
             metrics = {}
             yield metrics
         finally:
             try:
-                result, _ = proc.communicate(timeout=150)
+                result, _ = proc.communicate(timeout=max(150, 2 * case["seconds"]))
             except subprocess.TimeoutExpired:
                 proc.kill()
                 raise
@@ -103,34 +446,161 @@ def capture(case):
 
 
 def trial(case, out, *, live):
+    case = dict(case, capture=live)
     out.mkdir()
-    write_json(out / "case.json", dict(case, capture=live))
+    write_json(out / "case.json", case)
     if case["prime"]:
         query(case["receiver"], "ping", "-6", "-I", case["rx"], "-c1", "-W2", case["prime"])
+    if case.get("duplex"):
+        return duplex_trial(case, out, live)
     stats = ("sudo", "-n", "ethtool", "-S", case["rx"])
-    with capture(case) if live else nullcontext() as metrics:
+    with capture(case) if live or case.get("wire_samples") else nullcontext() as metrics:
         before = counters(query(case["receiver"], *stats))
         tx = json.loads(query(case["sender"], "sudo", "-n", "python3", "-B", case["worker"],
                               "--send", json.dumps(case), timeout=case["seconds"] + 40))
         write_json(out / "tx.json", tx)
-        rx = delta(before, counters(query(case["receiver"], *stats)))
-        write_json(out / "rx.json", rx)
+        after = counters(query(case["receiver"], *stats))
+        # A long calibration can wrap mlx5's 32-bit rx_out_of_buffer.
+        # Retain both readings even when the delta cannot be trusted.
+        write_json(out / "rx-counters.json", dict(before=before, after=after))
+    if case.get("wire_samples"):
+        save_intervals([(out, metrics)])
+    rx = delta(before, after)
+    write_json(out / "rx.json", rx)
+    return summarize(case, out, tx, rx, metrics if live else None)
+
+
+def save_intervals(recordings):
+    # Keep both directions even if a decrease invalidates the first.
+    windows = [(out, metrics.pop("wire_samples")) for out, metrics in recordings]
+    for out, samples in windows:
+        write_json(out / "wire-samples.json", samples)
+    for out, samples in windows:
+        if len(samples) < 2:
+            raise RuntimeError("missing wire interval")
+        write_json(out / "wire-intervals.json", wire_intervals(samples))
+
+
+def summarize(case, out, tx, rx, metrics):
     summary = assess(case, tx, rx)
-    if live:
+    if metrics is not None:
+        if case.get("projection") == "parquet":
+            from parquet_readback import checked_projection
+            with checked_projection(case, out, metrics, ssh) as fields:
+                metrics.update(csv_summary(fields, case.get("verbs_flows"),
+                                           case.get("verbs_profile", "udp"), case.get("active_timeout")))
         summary.update(metrics, sent=tx["sent"], coverage=metrics["exported"] / tx["sent"])
-        summary["reconciled"] = (metrics["csv_packets"] == metrics["submitted"] and
-                                 metrics["matched"] == metrics["submitted"] + metrics["ring_dropped"])
+        if "received_frames" in metrics:
+            # Raw receive queues bypass the kernel netdev counters.
+            summary["netdev_gap"] = summary.pop("host_gap")
+            summary["netdev_buffer_misses"] = summary.pop("buffer_misses")
+            summary["buffer_misses"] = metrics["port_buffer_misses"]
+            summary["host_gap"] = rx["rx_packets_phy"] - metrics["received_frames"]
+            summary["reconciled"] = (metrics["csv_packets"] == metrics["processed_packets"] and
+                                     metrics["processed_packets"] <= metrics["received_frames"])
+        else:
+            summary["reconciled"] = (metrics["csv_packets"] == metrics["submitted"] and
+                                     metrics["matched"] == metrics["submitted"] + metrics["ring_dropped"])
+        summary["complete"] = (summary["qualified"] and summary["reconciled"] and
+                               not summary["buffer_misses"] and not metrics.get("ring_dropped") and
+                               not summary.get("priority_discards") and not rx.get("rx_discards_phy") and
+                               metrics["exported"] == tx["sent"])
+        if case.get("verbs_flows"):
+            summary["per_flow_match"] = metrics["counts_sha256"] == tx["counts_sha256"]
+            if case.get("verbs_profile") in STREAM_PROFILES:
+                summary["payload_match"] = metrics["payload_sha256"] == tx["payload_sha256"]
+                summary["per_flow_match"] &= summary["payload_match"]
+            if case.get("verbs_profile") == "mixed-sessions":
+                summary["session_match"] = all(metrics[key] == tx[key] for key in
+                                               ("tcp_sessions", "tcp_handshakes"))
+                summary["complete"] &= summary["session_match"]
+            summary["complete"] &= summary["per_flow_match"] and not metrics.get("invalid_rows")
+    write_json(out / "summary.json", summary)
+    print(out, json.dumps(summary), flush=True)
+    return summary
+
+
+def synchronized_senders(cases):
+    with ExitStack() as stack:
+        senders = []
+        for case in cases:
+            cmd = ssh(case["sender"], "sudo", "-n", "python3", "-B", case["worker"],
+                      "--send", json.dumps(case))
+            # Keep protocol lines unbuffered. A TextIOWrapper can read ahead
+            # into the JSON result that communicate() must still collect.
+            proc = stack.enter_context(subprocess.Popen(
+                cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0))
+            senders.append(proc)
+        for proc in senders:
+            if not select.select([proc.stdout], [], [], 40)[0] or proc.stdout.readline() != b"ready\n":
+                raise RuntimeError("duplex sender failed to start")
+        start = time.monotonic()
+        for proc in senders:
+            proc.stdin.write(b"\n")
+            proc.stdin.flush()
+        for proc in senders:
+            if (not select.select([proc.stdout], [], [], cases[0]["seconds"] + 30)[0] or
+                    proc.stdout.readline() != b"done\n"):
+                raise RuntimeError("duplex sender failed to finish")
+        elapsed = time.monotonic() - start
+        results = []
+        for proc in senders:
+            output, _ = proc.communicate(timeout=20)
+            if proc.returncode:
+                raise RuntimeError("invalid duplex result")
+            results.append(json.loads(output))
+        return results, elapsed
+
+
+def duplex_trial(case, out, live):
+    reverse = dict(case, sender=case["receiver"], receiver=case["sender"],
+                   tx=case["rx"], rx=case["tx"], tx_mac=case["rx_mac"], rx_mac=case["tx_mac"],
+                   tx_mbps=case["rx_mbps"], rx_mbps=case["tx_mbps"], prime=None)
+    cases = [case, reverse]
+    with ExitStack() as stack, ExitStack() as stops:
+        observe = live or case.get("wire_samples")
+        captures = [stack.enter_context(capture(c, stops)) if observe else None for c in cases]
+        transmitters, elapsed = synchronized_senders(cases)
+        directions = [out / "forward", out / "reverse"]
+        for i, path in enumerate(directions):
+            path.mkdir()
+            write_json(path / "case.json", cases[i])
+            write_json(path / "tx.json", transmitters[i])
+            write_json(path / "rx.json", transmitters[1 - i]["counters"])
+    if case.get("wire_samples"):
+        save_intervals(zip(directions, captures, strict=True))
+    results = [summarize(cases[i], path, transmitters[i],
+                         transmitters[1 - i]["counters"], captures[i] if live else None)
+               for i, path in enumerate(directions)]
+    # Use one controller clock around both runs. This includes SSH latency
+    # and makes no assumption that the remote clocks are synchronized.
+    wire_bytes = sum(tx["counters"]["rx_bytes_phy"] + 20 * tx["counters"]["rx_packets_phy"]
+                     for tx in transmitters)
+    overlap = max(0, sum(tx["seconds"] for tx in transmitters) - elapsed)
+    summary = dict(aggregate_gbps=wire_bytes * 8e-9 / elapsed, elapsed=elapsed,
+                   overlap_lower_bound_s=overlap,
+                   qualified=overlap >= .95 * case["seconds"] and all(r["qualified"] for r in results))
+    if live:
+        summary["reconciled"] = all(r["reconciled"] for r in results)
+        summary["complete"] = summary["qualified"] and all(r["complete"] for r in results)
     write_json(out / "summary.json", summary)
     print(out, json.dumps(summary), flush=True)
     return summary
 
 
 def campaign(args):
+    if args.projection == "parquet" and not args.calibrate_only and find_spec("duckdb") is None:
+        raise RuntimeError("Parquet readback requires the Python duckdb package on the controller")
     args.out.mkdir(parents=True, exist_ok=False)
     status = 0
+    incomplete = False
     for index in range(1, args.repeat + 1):
         case = prepare(args)
-        baseline = trial(case, args.out / f"{index}-baseline", live=False)
+        calibration = case
+        if args.calibration_seconds is not None:
+            # Keep the requested live duration even when calibration fails.
+            calibration = dict(case, seconds=args.calibration_seconds, capture_seconds=args.seconds)
+        baseline = trial(calibration, args.out / f"{index}-baseline", live=False)
         if not baseline["qualified"]:
             status = max(status, 2)
             continue
@@ -140,7 +610,9 @@ def campaign(args):
                 status = max(status, 2)
             if not result["reconciled"]:
                 status = 3
-    return status
+            if args.require_complete and not result["complete"]:
+                incomplete = True
+    return status or (4 if incomplete else 0)
 
 
 def parse_args(argv):
@@ -149,18 +621,127 @@ def parse_args(argv):
         parser.add_argument("--" + option, required=True)
     parser.add_argument("--cpus", type=lambda s: list(map(int, s.split(","))),
                         help="sender CPU IDs (default: up to 32 CPUs with TX queues)")
-    parser.add_argument("--size", choices=SIZES, default="caida-b")
+    parser.add_argument("--size", default="caida-b", metavar="PROFILE|BYTES",
+                        help=f"{', '.join(SIZES)} or 64–9018 frame bytes including FCS")
     parser.add_argument("--burst", type=int, choices=[1, 2, 4, 8, 16], default=1)
+    parser.add_argument("--pktgen-unshared", action="store_true",
+                        help="disable Linux pktgen buffer sharing with --burst 1")
+    parser.add_argument("--pktgen-no-timestamp", action="store_true",
+                        help="omit the Linux pktgen payload timestamp")
     parser.add_argument("--rate", type=float, required=True, help="offered Gb/s")
     parser.add_argument("--seconds", type=int, default=5)
+    parser.add_argument("--calibration-seconds", type=int,
+                        help="duration of each capture-off window (default: same as --seconds)")
+    parser.add_argument("--active-timeout", type=int,
+                        help="force periodic flow turnover during capture (whole seconds)")
     parser.add_argument("--prime", help="sender link-local IPv6 to ping from RX before sampling")
     parser.add_argument("--binary", default="rustiflow", help="executable in the receiver workdir")
-    parser.add_argument("--calibrate-only", action="store_true")
+    parser.add_argument("--duplex", action="store_true", help="send concurrently in both directions")
+    parser.add_argument("--verbs-flows", type=int, help="use verbs TX with N randomized tuples")
+    parser.add_argument("--verbs-tagged", action="store_true",
+                        help="include packet IDs and changing checksummed data in mixed streams or sessions")
+    parser.add_argument("--verbs-empw", action="store_true",
+                        help="use the mlx5 multi-packet verbs_tx_empw sender")
+    parser.add_argument("--verbs-profile", choices=("udp", "tcp-pairs", "mixed-pairs", *STREAM_PROFILES),
+                        default="udp", help="generate one-way UDP or both IP directions of each tuple")
+    parser.add_argument("--verbs-queues", type=int, choices=range(1, 33), metavar="N",
+                        help="divert unicast IP traffic to hardware queues on an isolated receiver")
+    parser.add_argument("--verbs-striding", metavar="COUNTxBYTES",
+                        help="use a striding hardware receive queue, e.g. 131072x256")
+    parser.add_argument("--reserve-per-queue", type=int, help="initial flow capacity per verbs queue")
+    parser.add_argument("--reorder-ns", type=int, default=0,
+                        help="sort raw completions by hardware time within this window (default off)")
+    parser.add_argument("--rx-cpus", type=lambda s: list(map(int, s.split(","))),
+                        help="receiver CPU IDs in verbs queue order")
+    parser.add_argument("--poll-nice", type=int,
+                        help="set Linux nice value on the verbs polling threads only")
+    parser.add_argument("--separate-aux", action="store_true",
+                        help="move other receiver threads to CPUs outside the polling set")
+    parser.add_argument("--runtime-workers", type=int, help="receiver Tokio worker thread count")
+    parser.add_argument("--staged-lookup", action="store_true",
+                        help="request prefetch on a staged-flow-lookup build")
+    parser.add_argument("--export", dest="projection", choices=("csv", "parquet"), default="csv",
+                        help="full output format (Parquet readback needs local DuckDB)")
+    parser.add_argument("--csv-queue-capacity", type=int, help="pending CSV records per encoder")
+    parser.add_argument("--parquet-queue-capacity", type=int,
+                        help="pending Parquet records per shard, default inline projection")
+    parser.add_argument("--latency", action="store_true", help="sample live feature update age")
+    parser.add_argument("--age-bound", action="store_true",
+                        help="also bound the feature age of every update group on verbs ingress")
+    parser.add_argument("--wire-samples", action="store_true",
+                        help="record physical RX counters about once per second in both windows")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--calibrate-only", action="store_true")
+    mode.add_argument("--require-complete", action="store_true",
+                      help="also fail if any qualified and reconciled capture is incomplete")
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
+    try:
+        sizes = frame_mix(args.size)
+    except ValueError as error:
+        parser.error(str(error))
     if not 1 <= args.seconds <= 300 or not 1 <= args.rate <= 800:
         parser.error("use 1–300 seconds and 1–800 Gb/s")
+    if args.calibration_seconds is not None:
+        if not 1 <= args.calibration_seconds <= 300:
+            parser.error("--calibration-seconds must be in 1–300")
+        if args.calibrate_only:
+            parser.error("use --seconds for the duration of a --calibrate-only run")
+    if args.active_timeout is not None and args.active_timeout < 1:
+        parser.error("--active-timeout must be positive")
+    if args.duplex and (not args.verbs_flows or args.cpus is None):
+        parser.error("--duplex requires --verbs-flows and explicit --cpus on both machines")
+    if args.verbs_flows is not None and (args.pktgen_unshared or args.pktgen_no_timestamp):
+        parser.error("pktgen flags cannot be combined with --verbs-flows")
+    if args.pktgen_unshared and args.burst != 1:
+        parser.error("--pktgen-unshared requires --burst 1")
+    if args.verbs_tagged and (not args.verbs_flows or args.verbs_profile not in STREAM_PROFILES
+                              or min(size for size, _ in sizes) < 86):
+        parser.error("--verbs-tagged requires mixed-streams or mixed-sessions and data frames >= 86 bytes")
+    if args.verbs_empw and not args.verbs_flows:
+        parser.error("--verbs-empw requires --verbs-flows")
+    if args.verbs_profile != "udp" and not args.verbs_flows:
+        parser.error("paired profiles require --verbs-flows")
+    if args.verbs_flows is not None:
+        if (not 1 <= args.verbs_flows <= 300000 or (args.cpus and len(args.cpus) > 32)
+                or args.burst != 1):
+            parser.error("verbs TX requires at most 32 CPUs, 1–300000 tuples and --burst 1")
+        if args.verbs_profile == "mixed-sessions" and args.active_timeout is not None:
+            parser.error("mixed-sessions checks intact TCP sessions and requires the default active timeout")
+        if args.verbs_profile in STREAM_PROFILES:
+            if min(n for n, _ in sizes) < 79 or (args.cpus and len(args.cpus) > args.verbs_flows):
+                parser.error("stream data needs frames of at least 79 bytes and one or more flows per CPU")
+        elif len(sizes) != 1:
+            parser.error("variable frame sizes with verbs TX require mixed-streams or mixed-sessions")
+    if args.verbs_striding is not None:
+        valid = {f"{1 << k}x{width}" for k in range(15, 21) for width in (64, 256)}
+        if not args.verbs_queues or args.verbs_striding not in valid:
+            parser.error("--verbs-striding requires --verbs-queues and 32768 to 1048576 "
+                         "power-of-two strides of 64 or 256 bytes")
+    if args.reserve_per_queue is not None and (args.reserve_per_queue < 0 or not args.verbs_queues):
+        parser.error("--reserve-per-queue requires --verbs-queues and nonnegative capacity")
+    if args.reorder_ns and (not args.verbs_queues or not 1 <= args.reorder_ns <= 1_000_000):
+        parser.error("--reorder-ns requires --verbs-queues and a window from 0 to 1000000 ns")
+    if args.age_bound:
+        if not args.verbs_queues:
+            parser.error("--age-bound requires --verbs-queues")
+        args.latency = True
+    if (args.rx_cpus or args.separate_aux) and not args.verbs_queues:
+        parser.error("receiver CPU selection requires --verbs-queues")
+    if args.poll_nice is not None and (not args.verbs_queues or not -20 <= args.poll_nice <= 19):
+        parser.error("--poll-nice requires --verbs-queues and a Linux nice value from -20 to 19")
+    if args.rx_cpus and (len(args.rx_cpus) != args.verbs_queues or
+                         len(set(args.rx_cpus)) != args.verbs_queues or min(args.rx_cpus) < 0):
+        parser.error("select one distinct nonnegative receiver CPU per queue")
+    if args.runtime_workers is not None and args.runtime_workers < 1:
+        parser.error("--runtime-workers must be positive")
+    for kind in ("csv", "parquet"):
+        capacity = getattr(args, f"{kind}_queue_capacity")
+        if capacity is not None and capacity < 1:
+            parser.error(f"--{kind}-queue-capacity must be positive")
+        if capacity is not None and args.projection != kind:
+            parser.error(f"--{kind}-queue-capacity requires --export {kind}")
     if args.cpus is not None and (len(set(args.cpus)) != len(args.cpus) or min(args.cpus) < 0):
         parser.error("select distinct nonnegative CPUs")
     if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", args.binary):
@@ -175,5 +756,7 @@ def parse_args(argv):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--receive"]:
         receive(json.loads(sys.argv[2]))
+    elif sys.argv[1:2] == ["--wire-only"]:
+        print(json.dumps(observe_window(json.loads(sys.argv[2]))))
     else:
         sys.exit(campaign(parse_args(sys.argv[1:])))

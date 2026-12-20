@@ -1,0 +1,383 @@
+// Tier 2 Ethernet source for an isolated test cable.
+// Randomized flows with batched doorbells. Stream TX assigns each flow to one worker.
+#define _GNU_SOURCE
+#include "stream_packet.h"
+#include <errno.h>
+#include <inttypes.h>
+#include <infiniband/verbs.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+enum { BATCH = 32, DEPTH = 1024, MAX_WORKERS = 32 };
+#ifdef RUSTIFLOW_EMPW
+#include "empw.h"
+#else
+enum { FRAMES_PER_WQE = 1 };
+#endif
+
+struct worker {
+    struct ibv_cq *cq;
+    struct ibv_qp *qp;
+    uint64_t *counts;
+    uint64_t *eligible;
+    uint64_t sent, finish;
+    unsigned cpu, rng;
+    pthread_t thread;
+#ifdef RUSTIFLOW_EMPW
+    struct empw_queue empw;
+#endif
+};
+
+static struct worker workers[MAX_WORKERS];
+static struct ibv_mr *mr;
+static unsigned size, stride, flows, templates, nworkers, seconds;
+static enum packet_profile profile;
+static int tagged;
+static struct ether_header eth;
+static uint64_t *payloads;
+static unsigned mix[100];
+static uint64_t pps, bytes_per_second, start;
+static pthread_barrier_t ready;
+
+static void die(const char *what) {
+    perror(what);
+    exit(1);
+}
+
+static uint64_t now(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) die("clock_gettime");
+    return (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+static unsigned number(const char *text, unsigned min, unsigned max) {
+    char *end;
+    unsigned long val = strtoul(text, &end, 10);
+    if (!text[0] || *end || val < min || val > max) {
+        fprintf(stderr, "invalid argument: %s\n", text);
+        exit(1);
+    }
+    return val;
+}
+
+// Parse the controller's Ethernet lengths including FCS and packet shares.
+static void parse_mix(char *text) {
+    unsigned used = 0;
+    for (char *item = strtok(text, ","); item; item = strtok(NULL, ",")) {
+        char *weight = strchr(item, 'x');
+        if (!weight || used >= 100) {
+            fprintf(stderr, "expected frame_bytes x packet_percent\n");
+            exit(1);
+        }
+        *weight++ = 0;
+        // Ethernet + IPv6 + TCP + FCS and either one byte or a full tag.
+        unsigned len = number(item, tagged ? 86 : 79, 9018) - 4;
+        unsigned n = number(weight, 1, 100 - used);
+        if (len > size) size = len;
+        while (n--) mix[used++] = len;
+    }
+    if (used != 100) {
+        fprintf(stderr, "frame percentages must sum to 100\n");
+        exit(1);
+    }
+    // When control packets replace data, pace the actual Ethernet bytes.
+    uint64_t total = 0;
+    for (unsigned i = 0; i < used; i++)
+        total += mix[i] + 24; // FCS, preamble and interframe gap
+    bytes_per_second = pps * total / used;
+}
+
+static inline uint32_t random_value(uint32_t *state) {
+    uint32_t x = *state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return *state = x;
+}
+
+static void setup(struct worker *w, struct ibv_pd *pd) {
+    w->counts = calloc(templates, sizeof(uint64_t));
+    if (!w->counts) die("counts");
+    if (profile == MIXED_SESSIONS) {
+        w->eligible = calloc(flows / nworkers + 1, sizeof(uint64_t));
+        if (!w->eligible) die("session spacing");
+    }
+    w->cq = ibv_create_cq(pd->context, DEPTH, NULL, NULL, 0);
+    if (!w->cq) die("cq");
+#ifdef RUSTIFLOW_EMPW
+    w->qp = empw_open(&w->empw, pd, w->cq);
+#else
+    struct ibv_qp_init_attr qa = {.send_cq = w->cq,
+                                  .recv_cq = w->cq,
+                                  .qp_type = IBV_QPT_RAW_PACKET,
+                                  .cap = {.max_send_wr = DEPTH, .max_send_sge = 1}};
+    w->qp = ibv_create_qp(pd, &qa);
+#endif
+    if (!w->qp) die("qp");
+    struct ibv_qp_attr a = {.port_num = 1};
+    const enum ibv_qp_state states[] = {IBV_QPS_INIT, IBV_QPS_RTR, IBV_QPS_RTS};
+    for (int i = 0; i < 3; i++) {
+        a.qp_state = states[i];
+        if (ibv_modify_qp(w->qp, &a, IBV_QP_STATE | (i == 0 ? IBV_QP_PORT : 0))) die("qp state");
+    }
+}
+
+static void reap(struct worker *w, unsigned *outstanding, uint64_t deadline) {
+    struct ibv_wc wc[16];
+    int n = ibv_poll_cq(w->cq, 16, wc);
+    if (n < 0 || (!n && now() > deadline)) {
+        fprintf(stderr, "TX completion failure or timeout\n");
+        exit(1);
+    }
+    for (int i = 0; i < n; i++) {
+        if (wc[i].status != IBV_WC_SUCCESS) {
+            fprintf(stderr, "TX error: %s\n", ibv_wc_status_str(wc[i].status));
+            exit(1);
+        }
+#ifdef RUSTIFLOW_EMPW
+        w->empw.completed += BATCH;
+        if (wc[i].wr_id != w->empw.completed || *outstanding < BATCH) {
+            fprintf(stderr, "mismatched eMPW completion\n");
+            exit(1);
+        }
+#endif
+        *outstanding -= BATCH;
+    }
+}
+
+static void *send_loop(void *arg) {
+    struct worker *w = arg;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(w->cpu, &set);
+    if (sched_setaffinity(0, sizeof(set), &set)) die("CPU pin");
+    struct ibv_sge scatter[BATCH];
+    for (unsigned i = 0; i < BATCH; i++)
+        scatter[i] = (struct ibv_sge){.length = size, .lkey = mr->lkey};
+#ifndef RUSTIFLOW_EMPW
+    struct ibv_send_wr wr[BATCH], *bad;
+    for (unsigned i = 0; i < BATCH; i++) {
+        wr[i] = (struct ibv_send_wr){.sg_list = &scatter[i],
+                                     .num_sge = 1,
+                                     .opcode = IBV_WR_SEND,
+                                     .send_flags = i == BATCH - 1 ? IBV_SEND_SIGNALED : 0,
+                                     .next = i == BATCH - 1 ? NULL : &wr[i + 1]};
+    }
+#endif
+    // The main thread sets the common start after every worker has pinned.
+    pthread_barrier_wait(&ready);
+    pthread_barrier_wait(&ready);
+    uint64_t end = start + (uint64_t)seconds * 1000000000;
+    uint64_t deadline = end + 2000000000;
+    // The last signaled WR in each ordered batch retires the preceding ones.
+    unsigned outstanding = 0;
+    uint32_t x = w->rng;
+    unsigned worker = w - workers;
+    unsigned first = flows * worker / nworkers;
+    unsigned owned = flows * (worker + 1) / nworkers - first;
+    unsigned spacing = owned < 128 ? owned / 2 : 64;
+    uint64_t wire = 0;
+    for (;;) {
+        uint64_t units = profile == MIXED_SESSIONS ? wire : w->sent;
+        uint64_t rate = profile == MIXED_SESSIONS ? bytes_per_second : pps;
+        uint64_t target = start + ((__uint128_t)units * nworkers * 1000000000) / rate;
+        while (outstanding >= DEPTH)
+            reap(w, &outstanding, deadline);
+        uint64_t t;
+        while ((t = now()) < target && t < end) {
+        }
+        if (t >= end) break;
+        for (unsigned i = 0; i < BATCH; i++) {
+            uint64_t choice = random_value(&x);
+            if (payloads) {
+                unsigned pick = (choice * (2 * owned)) >> 32;
+                if (w->eligible) {
+                    // A control exchange needs time between opposite directions.
+                    // Exclude the last few tuples, keeping at least half the
+                    // worker's partition eligible even on very small runs.
+                    uint64_t position = w->sent + i;
+                    while (w->eligible[pick / 2] > position)
+                        pick = ((uint64_t)random_value(&x) * (2 * owned)) >> 32;
+                    w->eligible[pick / 2] = position + spacing + 1;
+                }
+                unsigned id = first + pick / 2, reverse = pick & 1;
+                unsigned bytes = mix[((uint64_t)random_value(&x) * 100) >> 32];
+                struct segment seg;
+                if (profile == MIXED_SESSIONS && (id & 1)) {
+                    uint64_t ordinal = w->counts[id] + w->counts[id + flows];
+                    seg = session_segment(id, ordinal, bytes, reverse, payloads[id], payloads[id + flows]);
+                } else {
+                    seg = (struct segment){bytes, reverse, 1 + payloads[id + reverse * flows],
+                                           1 + payloads[id + (1 - reverse) * flows], TH_ACK};
+                }
+                // At most DEPTH sends can be outstanding, retired in BATCH
+                // order. A slot is never rewritten before its completion.
+                unsigned slot = worker * DEPTH + (w->sent + i) % DEPTH;
+                uint8_t *frame = (uint8_t *)mr->addr + (size_t)stride * slot;
+                unsigned index = id + seg.reverse * flows;
+                unsigned length = build_frame(frame, eth, profile, id, seg);
+                if (tagged)
+                    tag_payload(frame, id, seg, w->counts[id] + w->counts[id + flows], length);
+                payloads[index] += length;
+                w->counts[index]++;
+                scatter[i].length = seg.size < ETH_ZLEN ? ETH_ZLEN : seg.size;
+                wire += scatter[i].length + 24;
+                scatter[i].addr = (uintptr_t)frame;
+            } else {
+                unsigned id = (choice * templates) >> 32;
+                w->counts[id]++;
+                scatter[i].addr = (uintptr_t)mr->addr + (size_t)stride * id;
+            }
+        }
+#ifdef RUSTIFLOW_EMPW
+        int rc = empw_send(&w->empw, scatter, w->sent);
+        if (rc) {
+            errno = rc;
+            die("post eMPW");
+        }
+#else
+        if (ibv_post_send(w->qp, wr, &bad)) die("post send");
+#endif
+        w->sent += BATCH;
+        outstanding += BATCH;
+    }
+    while (outstanding)
+        reap(w, &outstanding, deadline);
+    w->finish = now();
+    return NULL;
+}
+
+static void mac(const char *text, uint8_t *dest) {
+    if (sscanf(text, "%hhx:%hhx:%hhx:%hhx:%hhx:%hhx", dest, dest + 1, dest + 2, dest + 3, dest + 4,
+               dest + 5) != 6 ||
+        dest[0] & 1) {
+        fprintf(stderr, "expected unicast MAC\n");
+        exit(1);
+    }
+}
+
+int main(int argc, char **argv) {
+    if (argc < 9 || argc > 10 + MAX_WORKERS) {
+        fprintf(stderr, "verbs_tx DEVICE SRC_MAC DST_MAC FRAME_BYTES FLOWS PPS SECONDS [tcp-pairs|mixed-pairs|mixed-streams|mixed-sessions] [--tagged] CPU...\n");
+        return 2;
+    }
+    mac(argv[2], eth.ether_shost);
+    mac(argv[3], eth.ether_dhost);
+    flows = number(argv[5], 1, 300000);
+    pps = number(argv[6], 1, 1200000000);
+    seconds = number(argv[7], 1, 300);
+    if (!strcmp(argv[8], "tcp-pairs")) profile = TCP_PAIRS;
+    if (!strcmp(argv[8], "mixed-pairs")) profile = MIXED_PAIRS;
+    if (!strcmp(argv[8], "mixed-streams")) profile = MIXED_STREAMS;
+    if (!strcmp(argv[8], "mixed-sessions")) profile = MIXED_SESSIONS;
+    int dynamic = profile == MIXED_STREAMS || profile == MIXED_SESSIONS;
+    unsigned first_cpu = profile == UDP ? 8 : 9;
+    if (dynamic && first_cpu < (unsigned)argc && !strcmp(argv[first_cpu], "--tagged")) {
+        tagged = 1;
+        first_cpu++;
+    }
+    if (dynamic)
+        parse_mix(argv[4]);
+    else
+        size = number(argv[4], 64, 9018) - 4;
+    stride = (size + 63) & ~63u;
+    nworkers = argc - first_cpu;
+    if (!nworkers || nworkers > MAX_WORKERS || (dynamic && nworkers > flows))
+        return 2;
+    templates = flows * (profile == UDP ? 1 : 2);
+    struct ibv_device **devices = ibv_get_device_list(NULL);
+    if (!devices) die("device list");
+    struct ibv_context *ctx = NULL;
+    for (int i = 0; devices[i]; i++) {
+        if (!strcmp(ibv_get_device_name(devices[i]), argv[1])) {
+            ctx = ibv_open_device(devices[i]);
+            break;
+        }
+    }
+    if (!ctx) die("device");
+    ibv_free_device_list(devices);
+    struct ibv_pd *pd = ibv_alloc_pd(ctx);
+    if (!pd) die("pd");
+    size_t slots = dynamic ? nworkers * DEPTH : templates;
+    size_t bytes = slots * stride;
+    uint8_t *buffer = calloc(1, bytes);
+    if (!buffer) die("packets");
+    if (dynamic) {
+        payloads = calloc(templates, sizeof(uint64_t));
+        if (!payloads) die("payload counters");
+    } else {
+        for (unsigned i = 0; i < templates; i++)
+            build_frame(buffer + i * (size_t)stride, eth, profile, i % flows,
+                        (struct segment){size, i >= flows, 1, 1, TH_ACK});
+    }
+    mr = ibv_reg_mr(pd, buffer, bytes, 0);
+    if (!mr) die("register packets");
+    int err = pthread_barrier_init(&ready, NULL, nworkers + 1);
+    if (err) {
+        errno = err;
+        die("barrier");
+    }
+    for (unsigned i = 0; i < nworkers; i++) {
+        struct worker *w = &workers[i];
+        w->cpu = number(argv[first_cpu + i], 0, CPU_SETSIZE - 1);
+        w->rng = 0x9e3779b9u * (i + 1);
+        setup(w, pd);
+        err = pthread_create(&w->thread, NULL, send_loop, w);
+        if (err) {
+            errno = err;
+            die("thread");
+        }
+    }
+    pthread_barrier_wait(&ready);
+    // Both peers must finish registering buffers before a duplex run.
+    if (getenv("RUSTIFLOW_TX_SYNC")) {
+        puts("ready");
+        fflush(stdout);
+        if (getchar() != '\n') return 1;
+    }
+    start = now() + 10000000;
+    pthread_barrier_wait(&ready);
+    uint64_t finish = 0, sent = 0;
+    for (unsigned i = 0; i < nworkers; i++) {
+        struct worker *w = &workers[i];
+        err = pthread_join(w->thread, NULL);
+        if (err) {
+            errno = err;
+            die("join");
+        }
+        if (w->finish > finish) finish = w->finish;
+        sent += w->sent;
+        if (i)
+            for (unsigned j = 0; j < templates; j++)
+                workers[0].counts[j] += w->counts[j];
+        ibv_destroy_qp(w->qp);
+        ibv_destroy_cq(w->cq);
+    }
+    printf("{\"sent\":%" PRIu64 ",\"seconds\":%.9f,\"errors\":0,\"post_batch\":%d,"
+           "\"frames_per_wqe\":%d,\"tagged\":%s,\"counts\":[",
+           sent, (finish - start) * 1e-9, BATCH, FRAMES_PER_WQE, tagged ? "true" : "false");
+    for (unsigned j = 0; j < templates; j++)
+        printf("%s%" PRIu64, j ? "," : "", workers[0].counts[j]);
+    if (payloads) {
+        printf("],\"payload_bytes\":[");
+        for (unsigned i = 0; i < templates; i++)
+            printf("%s%" PRIu64, i ? "," : "", payloads[i]);
+        free(payloads);
+    }
+    puts("]}");
+    for (unsigned i = 0; i < nworkers; i++) {
+        free(workers[i].eligible);
+        free(workers[i].counts);
+    }
+    pthread_barrier_destroy(&ready);
+    ibv_dereg_mr(mr);
+    free(buffer);
+    ibv_dealloc_pd(pd);
+    ibv_close_device(ctx);
+    return 0;
+}

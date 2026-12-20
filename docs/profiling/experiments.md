@@ -13,10 +13,73 @@ history: `git show 2cd5df81:docs/profiling/overnight-<name>.md`.
 | 4 | Shard batch buffer recycling | Default for live capture, Basic and RustiFlow replay | `RUSTIFLOW_EXPERIMENT_RECYCLE_SHARD_BATCHES=0/1` |
 | 5 | Staged, prefetched flow-table lookup | Opt-in, x86-64 | feature `staged-flow-lookup` + `RUSTIFLOW_EXPERIMENT_STAGED_FLOW_LOOKUP=1` |
 | 6 | Bucketed expiry deadline index | Opt-in | feature `experiment-deadline-index` |
-| 7 | Single dual-stack tc classifier | Opt-in, `--ingress-only` | `RUSTIFLOW_EXPERIMENT_SINGLE_TC=1` |
-| 8 | Bounded ring drain budget | Opt-in | `RUSTIFLOW_EXPERIMENT_RING_DRAIN_BUDGET=1` |
-| 9 | Dedicated ring source reactors | Opt-in, `--ingress-only` | `RUSTIFLOW_EXPERIMENT_SOURCE_REACTORS=N` |
+| 7 | Single dual-stack tc classifier | Opt-in, `--ingress-only` | `RUSTIFLOW_EXPERIMENT_INGRESS=single-tc` |
+| 8 | Bounded ring drain budget | Removed | none |
+| 9 | Dedicated ring source reactors | Removed | none |
 | 10 | Passive XDP ingress | Opt-in, `--ingress-only` | `RUSTIFLOW_EXPERIMENT_INGRESS=xdp-driver` or `xdp-skb` |
+
+The later [mlx5 raw Ethernet experiment](verbs.md) uses the opt-in
+`verbs-ingress` feature and `RUSTIFLOW_EXPERIMENT_INGRESS=verbs`.
+It diverts traffic on a dedicated test interface.
+
+## Compact flow state
+
+The [two-way layout](#two-way-streams) is the default for `-f rustiflow`
+across pcap, replay and realtime capture. Use `--no-default-features` for
+the scalar reference or `--no-default-features --features compact-flow` for
+the forward layout described below. Keep the same receive backend and
+other feature flags across comparisons. All output fields and their order
+stay the same.
+
+An uninterrupted forward UDP stream has identical forward and aggregate
+interarrival and payload statistics, a single open bulk, one subflow and
+one active period. Update one set of these statistics in arrival order.
+Unchanged packet, header and payload sizes share one count. The first
+size change restores all three distributions from the constant prefix
+before recording the new sample. A reply, timestamp regression, period
+boundary, zero packet length or exact integer accumulation limit restores
+ordinary state before applying the next packet. `BasicFlow` continues to
+control expiry. Closed streams and early snapshots carry their close time
+through the export queue. The encoder reconstructs and finalizes their
+statistics on the stack, keeping full records off the receive worker's
+heap during a wave of expirations.
+
+Bidirectional flows and other protocols use ordinary timing, TCP and
+lifecycle state. While all three sizes stay constant across both
+directions, a pair of counters suffices to reconstruct each distribution.
+The first distinct size restores the accumulated statistics before the
+packet is processed. Snapshots and TCP termination preserve the same
+counts, totals and variances. Once sizes vary, updates use the regular
+statistics for the rest of that flow.
+
+The smaller inline entry trades extra allocation on expanded flows
+for better locality on streams. Test the actual protocol and direction mix.
+
+### Two-way streams
+
+The default `compact-biflow` feature enables `compact-flow` and selects
+the two-way layout in its place. Only the RustiFlow exporter uses that
+layout. Compare each build with the same input and thread placement.
+
+The flow keeps relative timestamps in microseconds, directional counts
+and both packet and payload distributions inline. It updates the same
+floating-point moments in the same order as the regular implementation.
+For in-order TCP with a constant nonzero window, the next sequence
+numbers, payload byte totals, SYN counts and FIN counts describe the two
+continuous ranges. The flow stores additional flag and duplicate ACK
+history when needed. `BasicFlow` still decides when a connection ends.
+
+A timestamp regression, a gap beyond the subflow limit, a change in
+header layout or frame-to-payload length difference, a zero or changed
+TCP window, or a discontinuous TCP sequence switches to the general
+record. So does exceeding 4,294,967,295 packets or 4,294,967,295 µs of
+elapsed time. The switch restores prior measurements before applying
+the triggering packet once. Snapshots and closed flows use the ordinary
+full or contamination-free schema.
+
+The two-way entry takes more space than the one-way UDP entry. Measure
+both layouts for predominantly one-way traffic. Frequent changes in TCP
+windows or header lengths can erase the benefit early in a connection.
 
 ## Results
 
@@ -125,17 +188,16 @@ a 1.5 GiB cgroup limit. With the default 64 MiB per ring, all four ran out of
 memory. Under unrestricted memory the smaller plan lost IPv4 events in two of
 four high-load veth runs at about 6 Mpps delivered. The default rings retained
 every packet in that comparison. Size for the peak rate and reader stall on
-the busiest ring in each family. The [configuration example](../../README.md#tuning-and-experiments)
+the busiest ring in each family. The [configuration example](../configuration.md#sizing-event-rings)
 shows how to check the total budget for one or both capture directions.
 
 ## Building the experimental eBPF objects
 
-Experiments 7 and 10 load separate objects. Point `RUSTIFLOW_EBPF_DIR` at the
-directory that holds them:
+Experiments 7 and 10 share one object. Point `RUSTIFLOW_EBPF_DIR` at the
+directory that holds it:
 
 ```bash
 cd ebpf-ipv6
-cargo build --locked --release --features dual-stack --bin rustiflow-ebpf-dual-stack
 cargo build --locked --release --features xdp-experiment --bin rustiflow-ebpf-ingress-experiment
 # Objects land in target/bpfel-unknown-none/release/
 ```
@@ -145,7 +207,7 @@ cargo build --locked --release --features xdp-experiment --bin rustiflow-ebpf-in
 | Script | Used for |
 | --- | --- |
 | `deadline_pcap.py` | Experiment 6 workloads: mostly-live and mixed-churn pcaps |
-| `generate_skewed_pcap.py` | Experiment 9 skewed source fanout |
-| `ring_drain.sh`, `check_ring_parquet.rs` | Experiments 8 and 9 live runs and Parquet continuity checks |
+| `generate_skewed_pcap.py` | Skewed source fanout fixture |
+| `ring_drain.sh`, `check_ring_parquet.rs` | Live drain and shutdown runs and Parquet continuity checks |
 | `single_tc_fixture.py`, `validate_single_tc.sh`, `compare_live_parquet.rs` | Experiment 7 correctness fixture and split/dual comparison |
 | `xdp_capture.sh`, `summarize_xdp.py` | Experiment 10 live runs and summaries |

@@ -65,6 +65,9 @@ impl<'a> CsvRow<'a> {
     }
 }
 impl Record for CsvRow<'_> {
+    // At a field call the Value variant is known. Fold away the dispatch
+    // just as the typed Parquet projection does.
+    #[inline(always)]
     fn append(&mut self, value: Value<'_>) {
         if !self.first {
             self.chunk.push(',');
@@ -90,13 +93,15 @@ const EXACT_INTEGER_F64_LIMIT: f64 = 9_007_199_254_740_992.0; // 2^53
 /// statistics (lengths, counts, totals, empty stats) are integral. Negative zero
 /// keeps the float path because `-0` has no `i64` representation.
 fn append_float(output: &mut String, value: f64) {
+    // Empty summaries often account for most of a row. Leave -0 to Display.
+    if value == 0.0 && !value.is_sign_negative() {
+        output.push('0');
+        return;
+    }
     // The round trip through i64 tests integrality without a libm `trunc` call;
     // NaN fails the range check.
     let integer = value as i64;
-    if value.abs() < EXACT_INTEGER_F64_LIMIT
-        && integer as f64 == value
-        && !(value == 0.0 && value.is_sign_negative())
-    {
+    if value.abs() < EXACT_INTEGER_F64_LIMIT && integer as f64 == value && value != 0.0 {
         push_i64_digits(output, integer);
     } else {
         let _ = write!(output, "{value}");
@@ -106,21 +111,11 @@ fn append_float(output: &mut String, value: f64) {
 /// Appends the decimal form of `value`, matching its `Display` output without
 /// going through the `fmt` machinery.
 fn push_i64_digits(output: &mut String, value: i64) {
-    if value < 0 {
-        output.push('-');
+    if (0..=9).contains(&value) {
+        output.push(char::from(b'0' + value as u8));
+    } else {
+        output.push_str(itoa::Buffer::new().format(value));
     }
-    let mut remaining = value.unsigned_abs();
-    let mut digits = [0u8; 20]; // u64::MAX has 20 decimal digits
-    let mut start = digits.len();
-    loop {
-        start -= 1;
-        digits[start] = b'0' + (remaining % 10) as u8;
-        remaining /= 10;
-        if remaining == 0 {
-            break;
-        }
-    }
-    output.extend(digits[start..].iter().map(|&digit| char::from(digit)));
 }
 
 macro_rules! fields {
@@ -129,3 +124,37 @@ macro_rules! fields {
     };
 }
 pub(crate) use fields;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csv_numbers_match_display_at_formatting_boundaries() {
+        let mut row = String::new();
+        let mut expected = Vec::new();
+        let mut csv = CsvRow::new(&mut row);
+        for value in [i64::MIN, -9, -1, 0, 1, 9, 10, 100, i64::MAX] {
+            csv.field(value);
+            expected.push(value.to_string());
+        }
+        for value in [
+            -0.0,
+            0.0,
+            9.0,
+            -0.125,
+            f64::MIN_POSITIVE,
+            EXACT_INTEGER_F64_LIMIT - 1.0,
+            EXACT_INTEGER_F64_LIMIT,
+            -EXACT_INTEGER_F64_LIMIT,
+            f64::MAX,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            csv.field(value);
+            expected.push(value.to_string());
+        }
+        assert_eq!(row, expected.join(","));
+    }
+}

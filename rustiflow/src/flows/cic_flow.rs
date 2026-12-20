@@ -57,6 +57,19 @@ pub struct CicFlow {
     pub retransmission_stats: RetransmissionStats,
 }
 
+impl CicFlow {
+    fn close_features(&mut self, timestamp_us: i64, cause: FlowExpireCause) {
+        self.iat_stats.close(timestamp_us, cause);
+        self.tcp_flags_stats.close(timestamp_us, cause);
+        self.payload_len_stats.close(timestamp_us, cause);
+        self.bulk_stats.close(timestamp_us, cause);
+        self.subflow_stats.close(timestamp_us, cause);
+        self.active_idle_stats.close(timestamp_us, cause);
+        self.icmp_stats.close(timestamp_us, cause);
+        self.retransmission_stats.close(timestamp_us, cause);
+    }
+}
+
 impl Flow for CicFlow {
     fn new(
         flow_key: impl Into<Option<String>>,
@@ -112,20 +125,15 @@ impl Flow for CicFlow {
         self.retransmission_stats
             .update(packet, fwd, last_timestamp_us);
 
+        if is_terminated {
+            self.close_features(packet.timestamp_us, self.basic_flow.flow_expire_cause);
+        }
         is_terminated
     }
 
     fn close_flow(&mut self, timestamp_us: i64, cause: FlowExpireCause) {
         self.basic_flow.close_flow(timestamp_us, cause);
-
-        self.iat_stats.close(timestamp_us, cause);
-        self.tcp_flags_stats.close(timestamp_us, cause);
-        self.payload_len_stats.close(timestamp_us, cause);
-        self.bulk_stats.close(timestamp_us, cause);
-        self.subflow_stats.close(timestamp_us, cause);
-        self.active_idle_stats.close(timestamp_us, cause);
-        self.icmp_stats.close(timestamp_us, cause);
-        self.retransmission_stats.close(timestamp_us, cause);
+        self.close_features(timestamp_us, cause);
     }
 
     fn write_fields(&self, output: &mut impl Record) {

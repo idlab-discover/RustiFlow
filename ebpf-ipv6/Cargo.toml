@@ -4,7 +4,6 @@ version = "0.1.0"
 edition = "2021"
 
 [features]
-dual-stack = []
 xdp-experiment = []
 
 [dependencies]
@@ -15,11 +14,6 @@ zerocopy = { version = "0.8.63", default-features = false }
 [[bin]]
 name = "rustiflow-ebpf-ipv6"
 path = "src/main.rs"
-
-[[bin]]
-name = "rustiflow-ebpf-dual-stack"
-path = "src/dual_stack.rs"
-required-features = ["dual-stack"]
 
 [[bin]]
 name = "rustiflow-ebpf-ingress-experiment"

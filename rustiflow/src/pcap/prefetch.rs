@@ -20,13 +20,17 @@ pub(super) struct Reader {
     position: u64,
 }
 
+fn log_fallback(error: &io::Error) {
+    log::warn!("io_uring prefetch unavailable, continuing with ordinary reads: {error}");
+}
+
 impl Reader {
     pub(super) fn new(file: File) -> Self {
         let hints = file
             .metadata()
             .ok()
             .filter(|m| m.is_file() && m.len() >= MIN_FILE_BYTES)
-            .and_then(|m| Hints::new(m.len()).ok());
+            .and_then(|m| Hints::new(m.len()).inspect_err(log_fallback).ok());
         Self {
             hints,
             file,
@@ -37,11 +41,12 @@ impl Reader {
 
 impl Read for Reader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self
-            .hints
-            .as_mut()
-            .is_some_and(|hints| hints.schedule(&self.file, self.position).is_err())
-        {
+        if self.hints.as_mut().is_some_and(|hints| {
+            hints
+                .schedule(&self.file, self.position)
+                .inspect_err(log_fallback)
+                .is_err()
+        }) {
             self.hints = None;
         }
         let n = self.file.read(buf)?;

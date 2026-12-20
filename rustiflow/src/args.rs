@@ -5,12 +5,24 @@ use std::{
     num::{NonZeroU64, NonZeroUsize},
 };
 
+const fn default_active_timeout() -> u64 {
+    3600
+}
+
+const fn default_idle_timeout() -> u64 {
+    120
+}
+
+const fn default_expiration_check_interval() -> u64 {
+    60
+}
+
 #[derive(Debug, Parser)]
 #[clap(author, version, about)]
-#[clap(group(ArgGroup::new("config_group").args(&["config_file"])), group(ArgGroup::new("cli_group").args(&["features", "output", "active_timeout", "idle_timeout", "export_path"]).multiple(true)))]
+#[clap(group(ArgGroup::new("cli_group").multiple(true)))]
 pub struct Cli {
-    /// Configuration file path
-    #[clap(long, short = 'c', group = "config_group")]
+    /// TOML settings in place of global CLI options
+    #[clap(long, short = 'c', conflicts_with = "cli_group")]
     pub config_file: Option<String>,
 
     /// The feature set to use (required if no config file is provided)
@@ -23,11 +35,11 @@ pub struct Cli {
     pub features: Option<FlowType>,
 
     /// The maximum time a flow is allowed to last in seconds (optional)
-    #[clap(long, default_value_t = 3600, group = "cli_group")]
+    #[clap(long, default_value_t = default_active_timeout(), group = "cli_group")]
     pub active_timeout: u64,
 
     /// The maximum time with no packets for a flow in seconds (optional)
-    #[clap(long, default_value_t = 120, group = "cli_group")]
+    #[clap(long, default_value_t = default_idle_timeout(), group = "cli_group")]
     pub idle_timeout: u64,
 
     /// Export a cumulative snapshot of each open flow every N seconds after its
@@ -38,11 +50,11 @@ pub struct Cli {
 
     /// Interval (in seconds) for checking and expiring flows in the flowtable.
     /// This represents how often the flowtable should be scanned to remove inactive flows.
-    #[clap(long, default_value_t = 60, group = "cli_group")]
+    #[clap(long, default_value_t = default_expiration_check_interval(), group = "cli_group")]
     pub expiration_check_interval: u64,
 
-    /// The numbers of threads to use for processing packets (optional)
-    /// (default: realtime uses 12, capped at the number of logical CPUs; pcap uses 5; maximum: number of logical CPUs)
+    /// Flow workers (optional)
+    /// (default: realtime and replay use 12, pcap uses 5, all capped at available logical CPUs)
     #[clap(long, group = "cli_group")]
     pub threads: Option<u8>,
 
@@ -50,8 +62,8 @@ pub struct Cli {
     #[clap(long, short, group = "cli_group", default_value = "parquet")]
     pub output: ExportMethodType,
 
-    /// Output file path (Parquet defaults to output.parquet)
-    #[clap(long, group = "cli_group", required_if_eq("output", "csv"))]
+    /// Output file path (defaults to output.parquet or output.csv, without overwriting)
+    #[clap(long, group = "cli_group")]
     pub export_path: Option<String>,
 
     /// Enable the realtime packet graph when exporting to a file
@@ -159,59 +171,27 @@ impl fmt::Display for Commands {
     }
 }
 
-#[derive(Serialize, Deserialize, Args, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ExportConfig {
-    /// The feature set to use
-    #[clap(short, long, value_enum)]
     pub features: FlowType,
-
-    /// The maximum time a flow is allowed to last in seconds
-    #[clap(long, default_value_t = 3600)]
+    #[serde(default = "default_active_timeout")]
     pub active_timeout: u64,
-
-    /// The maximum time with no packets for a flow in seconds
-    #[clap(long, default_value_t = 120)]
+    #[serde(default = "default_idle_timeout")]
     pub idle_timeout: u64,
-
-    /// Export a cumulative snapshot of each open flow every N seconds after its
-    /// first packet (optional; must be at least 1 and smaller than the active timeout).
-    /// Snapshots are triggered by packets and have flow_expire_cause None
-    #[clap(long)]
     pub early_export: Option<NonZeroU64>,
-
-    /// Interval (in seconds) for checking and expiring flows in the flowtable.
-    /// This represents how often the flowtable should be scanned to remove inactive flows.
-    #[clap(long, default_value_t = 60, group = "cli_group")]
+    #[serde(default = "default_expiration_check_interval")]
     pub expiration_check_interval: u64,
-
-    /// The numbers of threads to use for processing packets (optional)
-    /// (default: realtime uses 12, capped at the number of logical CPUs; pcap uses 5; maximum: number of logical CPUs)
-    #[clap(short, long)]
     pub threads: Option<u8>,
 }
 
-#[derive(Serialize, Deserialize, Args, Debug, Default, Clone)]
+#[derive(Serialize, Deserialize, Debug, Default, Clone)]
 #[serde(default)]
 pub struct OutputConfig {
-    /// Output method
-    #[clap(short, long, value_enum, default_value = "parquet")]
     pub output: ExportMethodType,
-
-    /// Output file path (Parquet defaults to output.parquet)
-    #[clap(required_if_eq("output", "csv"))]
     pub export_path: Option<String>,
-
-    /// Enable the realtime packet graph when exporting to a file
-    #[clap(long = "packet-graph", alias = "performance-mode", action = clap::ArgAction::SetTrue)]
     #[serde(default, alias = "performance_mode")]
     pub packet_graph: bool,
-
-    /// Include the header in CSV or console output
-    #[clap(long, action = clap::ArgAction::SetTrue)]
     pub header: bool,
-
-    /// Whether to drop contaminant features
-    #[clap(long, action = clap::ArgAction::SetTrue)]
     pub drop_contaminant_features: bool,
 }
 
@@ -292,9 +272,9 @@ impl Default for ConfigFile {
         ConfigFile {
             config: ExportConfig {
                 features: FlowType::Basic,
-                active_timeout: 3600,
-                idle_timeout: 120,
-                expiration_check_interval: 60,
+                active_timeout: default_active_timeout(),
+                idle_timeout: default_idle_timeout(),
+                expiration_check_interval: default_expiration_check_interval(),
                 early_export: None,
                 threads: None,
             },
@@ -389,6 +369,24 @@ mod tests {
 
         assert_eq!(tui_names, cli_names);
     }
+    #[test]
+    fn configuration_cannot_silently_discard_cli_settings() {
+        for option in [
+            vec!["--threads", "2"],
+            vec!["-f", "basic"],
+            vec!["--header"],
+        ] {
+            let args = ["rustiflow", "-c", "config.toml"]
+                .into_iter()
+                .chain(option)
+                .chain(["pcap", "file"]);
+            assert_eq!(
+                Cli::try_parse_from(args).unwrap_err().kind(),
+                ErrorKind::ArgumentConflict
+            );
+        }
+    }
+
     #[test]
     fn capture_requires_features_without_config() {
         for args in [

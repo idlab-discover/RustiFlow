@@ -20,6 +20,25 @@ const INSTALLED_SUBDIR: &str = "lib/rustiflow";
 /// eBPF target the userspace loader expects; the only supported one today.
 const EBPF_TARGET: &str = "bpfel-unknown-none";
 
+/// An explicit object directory always wins, even when it is invalid.
+#[cfg(embedded_ebpf)]
+pub(super) fn embedded(program: &str) -> Option<&'static [u8]> {
+    if std::env::var_os(EBPF_DIR_ENV).is_some() {
+        return None;
+    }
+    match program {
+        "rustiflow-ebpf-ipv4" => Some(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/bpfel-unknown-none/release/rustiflow-ebpf-ipv4"
+        ))),
+        "rustiflow-ebpf-ipv6" => Some(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/bpfel-unknown-none/release/rustiflow-ebpf-ipv6"
+        ))),
+        _ => None,
+    }
+}
+
 /// Resolves `program_name` to an existing object file from the current
 /// process environment, or reports every directory that was searched.
 pub fn ebpf_object_path(program_name: &str) -> Result<PathBuf, anyhow::Error> {
@@ -42,21 +61,19 @@ pub fn ebpf_object_path(program_name: &str) -> Result<PathBuf, anyhow::Error> {
         .map(|dir| format!("  {}", dir.display()))
         .collect::<Vec<_>>()
         .join("\n");
-    if program_name == "rustiflow-ebpf-dual-stack" {
-        bail!(
-            "eBPF object {program_name} not found. Searched:\n{searched}\n\
-             Build the experimental object using docs/profiling/experiments.md \
-             and set {EBPF_DIR_ENV} to its directory."
-        );
-    }
     let build = if program_name == INGRESS_EXPERIMENT_OBJECT {
         "cd ebpf-ipv6 && cargo build --locked --release --features xdp-experiment \
          --bin rustiflow-ebpf-ingress-experiment"
             .to_owned()
     } else {
         format!(
-            "cargo xtask {}",
-            program_name.trim_start_matches("rustiflow-")
+            "cargo xtask {}{}",
+            program_name.trim_start_matches("rustiflow-"),
+            if cfg!(debug_assertions) {
+                ""
+            } else {
+                " --release"
+            }
         )
     };
     bail!(

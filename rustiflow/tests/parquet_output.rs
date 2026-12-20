@@ -167,6 +167,27 @@ fn empty_capture_has_a_readable_schema_and_no_rows() {
 }
 
 #[test]
+fn invalid_projection_capacity_preserves_the_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flows.parquet");
+    fs::write(&path, b"existing").unwrap();
+    for capacity in ["0", "invalid", "18446744073709551615"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_rustiflow"))
+            .env("RUSTIFLOW_PARQUET_QUEUE_CAPACITY", capacity)
+            .args(["-f", "rustiflow", "--export-path"])
+            .arg(&path)
+            .args(["pcap", FIXTURE])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("RUSTIFLOW_PARQUET_QUEUE_CAPACITY")
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"existing");
+    }
+}
+
+#[test]
 fn double_columns_preserve_value_bits_and_statistics_across_tails() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let schema = Arc::new(parse_message_type("message flow { REQUIRED DOUBLE value; }").unwrap());
@@ -276,6 +297,10 @@ fn double_columns_preserve_value_bits_and_statistics_across_tails() {
 fn replay_drains_multiple_row_groups_and_the_partial_tail() {
     check_replay_parquet_tail(Command::new(env!("CARGO_BIN_EXE_rustiflow")));
 
+    let mut queued = Command::new(env!("CARGO_BIN_EXE_rustiflow"));
+    queued.env("RUSTIFLOW_PARQUET_QUEUE_CAPACITY", "1");
+    check_replay_parquet_tail(queued);
+
     let mut recycling = Command::new(env!("CARGO_BIN_EXE_rustiflow"));
     recycling
         .env("RUSTIFLOW_EXPERIMENT_RECYCLE_SHARD_BATCHES", "1")
@@ -362,7 +387,11 @@ fn corrupt_input_fails_after_closing_the_valid_parquet_prefix() {
 #[test]
 fn config_can_omit_output_and_implicit_path_preserves_existing_files() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("config.toml"), "[config]\nfeatures='Basic'\nactive_timeout=3600\nidle_timeout=120\nexpiration_check_interval=60\n").unwrap();
+    fs::write(
+        dir.path().join("config.toml"),
+        "[config]\nfeatures='Basic'\n",
+    )
+    .unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustiflow"));
     cmd.current_dir(dir.path())
         .args(["-c", "config.toml", "pcap", FIXTURE]);
@@ -376,19 +405,23 @@ fn config_can_omit_output_and_implicit_path_preserves_existing_files() {
 #[cfg(target_os = "linux")]
 #[test]
 fn parquet_write_errors_reach_the_cli() {
-    let result = Command::new(env!("CARGO_BIN_EXE_rustiflow"))
-        .args([
-            "-f",
-            "rustiflow",
-            "--threads",
-            "2",
-            "--export-path",
-            "/dev/full",
-            "pcap",
-            FIXTURE,
-        ])
-        .output()
-        .unwrap();
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("No space left on device"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rustiflow"));
+    command.args([
+        "-f",
+        "rustiflow",
+        "--threads",
+        "2",
+        "--export-path",
+        "/dev/full",
+        "pcap",
+        FIXTURE,
+    ]);
+    for queued in [false, true] {
+        if queued {
+            command.env("RUSTIFLOW_PARQUET_QUEUE_CAPACITY", "1");
+        }
+        let result = command.output().unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("No space left on device"));
+    }
 }

@@ -16,13 +16,20 @@ the same flow table, so their flow semantics match.
 
 ## Quick start
 
+After installing the [build prerequisites](#prerequisites), run
+`cargo build --release` and use `target/release/rustiflow`. The standard
+build needs no feature flags. Realtime capture requires Linux and capture
+privileges. The examples below assume the binary is on your PATH.
+
 ```bash
 rustiflow -f rustiflow pcap trace.pcap                            # writes output.parquet
-rustiflow -f basic -o csv --header --export-path flows.csv pcap trace.pcap
-sudo rustiflow -f cic --export-path live.parquet realtime eth0    # Ctrl-C flushes and finalizes
+rustiflow -f rustiflow -o csv --header pcap trace.pcap           # writes output.csv
+sudo rustiflow -f rustiflow realtime eth0                        # Ctrl-C flushes and finalizes
 rustiflow -c config.toml pcap trace.pcap                          # settings from a config file
 rustiflow                                                         # interactive TUI
 ```
+
+See the [configuration guide](docs/configuration.md) for deployment choices, advanced settings and measurements.
 
 ## Feature sets
 
@@ -59,7 +66,7 @@ See the [feature definitions and compatibility notes](docs/unsw-nb15.md).
 | `-o` | Result |
 | --- | --- |
 | `parquet` (default) | Typed, Snappy-compressed Apache Parquet. Without `--export-path` it writes `output.parquet` and refuses to overwrite an existing one. An explicit path is overwritten. |
-| `csv` | CSV file at `--export-path`. Add `--header` for a header row. |
+| `csv` | Defaults to `output.csv` with the same overwrite rules as Parquet. Add `--header` for a header row. |
 | `print` | Console output. `--header` applies. |
 
 Parquet embeds the feature names and types, even for empty captures. Fields
@@ -80,7 +87,7 @@ offline exports are deterministic across runs and thread counts.
 | `--expiration-check-interval` | 60 s | How often the flow table is swept |
 | `--threads` | realtime 12, pcap 5 | Flow-table workers, capped at the logical CPU count |
 | `-o, --output` | `parquet` | `parquet`, `csv`, or `print` |
-| `--export-path` | `output.parquet` | Output file |
+| `--export-path` | `output.parquet` or `output.csv` | Output file |
 | `--header` | off | Header row for CSV and console output |
 | `--drop-contaminant-features` | off | Omit raw identifiers |
 | `--packet-graph` | off | Live packet graph during realtime file exports |
@@ -127,6 +134,9 @@ their combined packet count to match the number of decoded packets.
   peer's FIN.
 - Packets that arrive after a flow was exported start a new flow, so observed
   packet counts are preserved. This includes retransmitted FINs.
+- On TCP termination or reset, RustiFlow and CIC include the terminating
+  packet, the last active interval and any final qualifying bulk in the
+  exported record. Earlier versions could omit that interval and bulk.
 - Retransmission counters keep at most 1,024 merged sequence ranges per
   direction and evict the lowest first. Retransmissions that overlap only
   evicted history can be missed. This is not full stream reassembly.
@@ -190,44 +200,37 @@ on a crash, and a `promisc on` set by an operator stays in place. This needs
 `CAP_NET_RAW` and the `AF_PACKET` socket family. Config files do not store the
 flag, so pass it on the command line or in `RUSTIFLOW_REALTIME_ARGS`.
 
+### Direct hardware receive experiment
+
+On an isolated Linux mlx5 test port, the optional [verbs receiver](docs/profiling/verbs.md)
+can steer unicast IP traffic directly to pinned host workers. **It diverts
+traffic away from the kernel. Keep it off management and service interfaces.**
+Build with `--features verbs-ingress`, set `RUSTIFLOW_EXPERIMENT_INGRESS=verbs`
+and select 1 to 32 workers with `--threads` and `--ingress-only`.
+For close control exchanges, `RUSTIFLOW_VERBS_REORDER_NS=1024` enables
+bounded ordering by hardware timestamp. The default is completion order.
+On x86-64 mlx5 hosts, `RUSTIFLOW_VERBS_STRIDING=1048576x64` enables
+[multi-packet receive queues](docs/profiling/verbs.md#multi-packet-receive-queues)
+with one hardware timestamp per frame.
+
 ### Tuning and experiments
 
-| Variable | Effect |
-| --- | --- |
-| `RUSTIFLOW_EBPF_DIR` | Directory holding the eBPF objects |
-| `RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE` | Shard batch capacity in packets for realtime capture and replay (default: 512) |
-| `RUSTIFLOW_REALTIME_SHARD_QUEUE_CAPACITY`, `RUSTIFLOW_REALTIME_SOURCE_DISPATCH_QUEUE_CAPACITY` | Pipeline queue capacities |
-| `RUSTIFLOW_REALTIME_STATS=1` | Per-source drain and dispatch timing, plus sampled feature update latency in live capture |
-| `RUSTIFLOW_REALTIME_STATS=latency` | In live capture, sample [feature update latency](docs/profiling/README.md#live-feature-update-latency) and count work completed during shutdown without timing every event |
-| `RUSTIFLOW_EXPERIMENT_SHARD_BY_RING=1` | Limit each live ring to a group of workers. Requires matching symmetric classifier queue assignments on both hooks. |
-| `RUSTIFLOW_EXPERIMENT_RECYCLE_SHARD_BATCHES` | Reuse empty packet buffers. Enabled for live capture and for Basic and RustiFlow replay. Set to `0` to disable or `1` to enable. |
-| `RUSTIFLOW_EXPERIMENT_RING_BYTES` | Realtime event-map data bytes, in decimal as `IPv4_per_map,IPv6_per_map,total_cap`. Unset uses the sizes in the selected eBPF object. |
-| `RUSTIFLOW_EXPERIMENT_*` | Opt-in experiments (XDP ingress, single tc classifier, staged lookup, and others) and switches for on-by-default optimizations |
+The default RustiFlow exporter handles ordered two-way TCP and UDP and
+expands to general state as needed. For a dedicated high-cardinality
+one-way UDP workload, see the [layout measurements](docs/configuration.md#build-and-state).
 
-[docs/profiling/experiments.md](docs/profiling/experiments.md) lists every
-experiment switch, its default, and its measured effect.
-
-On Linux, each family has eight event rings per capture direction. Explicit
-sizes must be powers of two of at least one host page. RustiFlow checks the
-total against the supplied cap before loading a classifier. The cap covers
-event-ring data only. Map metadata, flow tables and export need additional
-memory. Smaller rings can drop packets during reader stalls.
-
-For example, the following command calculates a setting on the capture host
-for a 120 ms stall. Supply peak packets/s in the busiest **software ring of
-each family**. For two-hook capture, use the higher peak across the two hooks
-for each family and omit `--ingress-only`.
-
-```bash
-python3 docs/profiling/size_event_rings.py --ingress-only --cap-mib 65 \
-    --stall-ms 120 --ipv4-hot-pps 1350000 --ipv6-hot-pps 10000
-# 8388608,131072,68157440
-```
-
-Set `RUSTIFLOW_EXPERIMENT_RING_BYTES` to the printed value for the capture.
-The calculator reports an error if the requested burst exceeds the budget.
+The [runtime inventory](docs/configuration.md#runtime-inventory) covers
+queue limits, [event-ring sizing](docs/configuration.md#sizing-event-rings),
+profiling and [experimental backends](docs/profiling/experiments.md).
+Use `RUST_LOG=info` to see the selected TC objects and queue settings.
 
 ## Configuration file and TUI
+
+A minimal file contains only `[config]` and `features = "Rustiflow"` on
+separate lines. Omitted settings use the CLI defaults. Use `-c` in place
+of all other global options. Combining them now reports an error because
+previous versions silently ignored the CLI values. Capture options such
+as `realtime eth0 --ingress-only` still apply.
 
 ```toml
 [config]
@@ -236,7 +239,7 @@ active_timeout = 3600
 idle_timeout = 120
 early_export = 10               # optional
 expiration_check_interval = 60
-threads = 8                     # optional
+# threads = 8                   # omit for automatic selection
 
 [output]
 output = "Parquet"              # Parquet, Csv, or Print
@@ -269,8 +272,8 @@ cd /usr/local && sha256sum -c share/rustiflow/INSTALLED.sha256  # verify later
 ```
 
 The installer checks the bundle and refuses an unsupported CPU. It never writes
-to `/etc`. The binary looks for its eBPF objects in `<prefix>/lib/rustiflow/`,
-or in `RUSTIFLOW_EBPF_DIR`.
+to `/etc`. Set `RUSTIFLOW_EBPF_DIR` to override embedded and installed objects.
+A missing file in that directory is an error.
 
 ### Debian package
 
@@ -339,7 +342,7 @@ build, pass `--build-arg RUSTIFLOW_TARGET_CPU=<cpu>`.
 
 - Rust via [rustup](https://rustup.rs). `rust-toolchain.toml` pins the
   userspace toolchain. The eBPF crates use nightly with `rust-src`:
-  `rustup toolchain install nightly --component rust-src`.
+  `(cd ebpf-ipv4 && rustup toolchain install)` and likewise for `ebpf-ipv6`.
 - `bpf-linker` 0.12.0. Use the upstream prebuilt binary, because building it
   with `cargo install` needs a matching system LLVM:
 
@@ -353,11 +356,18 @@ build, pass `--build-arg RUSTIFLOW_TARGET_CPU=<cpu>`.
 ### Build, run, test
 
 ```bash
-cargo xtask ebpf-ipv4 && cargo xtask ebpf-ipv6   # eBPF objects
-cargo build                                       # userspace
+cargo build --release                            # includes standard TC on native Linux with prerequisites
 cargo xtask run -- [OPTIONS] <COMMAND>            # build everything and run
 cargo test -p rustiflow
 ```
+
+Native Linux release builds embed both TC classifiers when `bpf-linker` is
+available. Install the pinned nightlies first. Compilation errors stop the build.
+Without the linker, Cargo warns and builds userspace. For external objects
+use `cargo xtask ebpf-ipv4 --release` and `cargo xtask ebpf-ipv6 --release`.
+Debug and cross builds also use external files. RustiFlow checks
+`<prefix>/lib/rustiflow/` then the matching development target directory.
+Use `RUST_LOG=info` to see which objects load.
 
 `cargo xtask` enforces the committed lockfiles. Pass `--locked` to direct Cargo
 commands for the same guarantee. Set `RUST_LOG=info` or `RUST_LOG=debug` for
@@ -429,5 +439,47 @@ end-to-end capture and reprocesses it with the local checkout.
 
 Use Tier 2 whenever the hardware is available. The default runner pairs a
 capture-off Linux pktgen calibration with a full-feature RustiFlow capture.
+With single-packet pacing, try `--pktgen-unshared --pktgen-no-timestamp`
+to reduce sender work. Both options are off by default. The controller checks
+the requested flags on every worker during calibration and capture.
 Report the measured wire rate, packet rate and loss at each stage. The
-negotiated link determines the available range up to 800 Gb/s.
+negotiated link determines the available range up to 800 Gb/s. Add
+`--latency` to the Tier 2 runner to measure sampled feature-update age
+and count updates during shutdown. Tier 2 accepts named size profiles and
+exact Ethernet lengths from 64 to 9018 bytes including FCS. For example,
+`--size 230 --rate 200` targets 100 Mpps. Compare `--size 364` and
+`--size mix-364` for constant and varying lengths at the same mean. Use
+`--verbs-queues 16` only with the dedicated direct receiver described above.
+On that receiver, `--age-bound` enables sampling and conservative bounds
+for every packet processed during the trial. Use `--verbs-striding 1048576x64`
+to select and verify a multi-packet receive layout on a supported device.
+Try `--seconds 30 --active-timeout 4` to exercise live CSV turnover and
+measure how many packets are exported in expired flows. Add `--wire-samples`
+to save physical RX counters and approximately one-second rates during
+both calibration and capture. The two windows have the same duration by
+default. For a long capture on a host with a 32-bit miss counter, try
+`--calibration-seconds 20 --seconds 300` and report both durations.
+Use `--require-complete` to fail a benchmark if any capture loses packets
+or fails its flow checks, even when the counters explain the loss.
+Use [`--export parquet`](docs/ethernet-gauntlet.md#parquet-readback)
+to verify the full Parquet file on the controller. Add
+`--parquet-queue-capacity N` to queue up to N flows per shard.
+The [receiver placement options](docs/ethernet-gauntlet.md#optional-direct-receiver)
+include `--rx-cpus`, `--separate-aux`, `--runtime-workers`, `--poll-nice` and
+`--staged-lookup`.
+
+The [optional verbs sender](docs/ethernet-gauntlet.md#optional-randomized-fixed-frame-sender)
+uses `--verbs-flows N` to randomize fixed-size traffic and check finalized
+packet totals for each tuple. On an mlx5 device with enhanced multi-packet
+send support, [`--verbs-empw`](docs/ethernet-gauntlet.md#multi-packet-transmit)
+groups 16 independent frames per descriptor. Use `--verbs-profile tcp-pairs` or
+`mixed-pairs` to check two-way IP conversations on one ingress port.
+For variable sizes and advancing TCP sequences, use `--verbs-profile
+mixed-streams --size caida-b`. It checks per-direction packet and payload
+totals for both IPv4 and IPv6. Use [`mixed-sessions`](docs/ethernet-gauntlet.md#tcp-connection-turnover)
+to include TCP handshakes, FIN exchanges and repeated tuple reuse.
+For either stream profile, [`--verbs-tagged`](docs/ethernet-gauntlet.md#changing-data-in-every-packet)
+embeds an identifier and fills each data packet with changing, checksummed bytes.
+Add `--duplex` with explicit sender CPUs to
+measure simultaneous traffic on both hosts. Report each direction and the
+shared-interval aggregate separately.

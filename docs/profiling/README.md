@@ -265,6 +265,10 @@ the samples. A short capture may have no samples. Use the same settings
 for both builds when comparing timing. `RUSTIFLOW_REALTIME_STATS=1` also
 records more expensive per-event source statistics.
 
+On the direct verbs path, `RUSTIFLOW_REALTIME_STATS=bounded` also records
+[bounds for every processed packet](verbs.md#feature-age-bounds). Use
+these alongside the samples when a rare delay could decide the result.
+
 ### Generating more distinct flows per send
 
 When the sender limits the veth rate, try `--fanout 32`. This requires

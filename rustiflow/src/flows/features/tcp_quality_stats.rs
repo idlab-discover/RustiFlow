@@ -40,6 +40,15 @@ impl TcpQualityStats {
         packet.protocol == ip_protocol::TCP && packet.flags == ACK_FLAG && packet.data_length == 0
     }
 
+    #[cfg(feature = "compact-biflow")]
+    pub(in crate::flows) fn has_candidate(&self, forward: bool) -> bool {
+        if forward {
+            self.last_fwd_ack.is_some()
+        } else {
+            self.last_bwd_ack.is_some()
+        }
+    }
+
     fn update_duplicate_ack_state(
         last_ack: &mut Option<AckObservation>,
         duplicate_ack_count: &mut i64,

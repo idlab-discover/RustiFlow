@@ -9,7 +9,7 @@ use crate::{
         row::{CsvRow, Record},
     },
 };
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use connection_order::Message;
 use log::error;
 use std::{
@@ -34,11 +34,12 @@ pub enum FlowExporter<T> {
     Csv {
         clean: bool,
         chunks: mpsc::Sender<String>,
+        queue_capacity: usize,
     },
 }
 
-/// One flow table's output. Parquet projects directly from the owned flow
-/// while it is still hot in the table worker's cache.
+/// One flow table's output. By default Parquet projects fields on the table
+/// worker. A bounded queue can move this work off a busy capture thread.
 pub enum ShardOutput<T> {
     Shared {
         messages: mpsc::Sender<Message<T>>,
@@ -46,6 +47,7 @@ pub enum ShardOutput<T> {
     },
     Channel(mpsc::Sender<T>),
     Parquet(parquet::Shard<T>),
+    QueuedParquet(parquet::Queued<T>),
 }
 
 impl<T> From<mpsc::Sender<T>> for ShardOutput<T> {
@@ -63,6 +65,7 @@ impl<T: Flow> ShardOutput<T> {
                 }
             }
             Self::Parquet(shard) => shard.export(&flow).await,
+            Self::QueuedParquet(queue) => queue.export(flow).await,
             Self::Shared { messages, .. } => {
                 if messages.send(Message::Flow(flow)).await.is_err() {
                     error!("Failed to send flow: export channel is closed");
@@ -87,8 +90,10 @@ impl<T: Flow> ShardOutput<T> {
     }
 
     pub async fn flush(&mut self) {
-        if let Self::Parquet(shard) = self {
-            shard.flush().await;
+        match self {
+            Self::Parquet(shard) => shard.flush().await,
+            Self::QueuedParquet(queue) => queue.flush().await,
+            Self::Shared { .. } | Self::Channel(_) => {}
         }
     }
 }
@@ -112,17 +117,21 @@ impl<T: Flow> FlowSink<T> for mpsc::Sender<T> {
 
 impl<T: Flow> FlowSink<T> for FlowExporter<T> {
     fn shard_output(&self) -> ShardOutput<T> {
-        let (clean, chunk_sender) = match self {
+        let (clean, chunk_sender, capacity) = match self {
             Self::Shared(messages) => {
                 return ShardOutput::Shared {
                     messages: messages.clone(),
                     offline_shard: None,
                 }
             }
-            Self::Parquet(exporter) => return ShardOutput::Parquet(exporter.shard()),
-            Self::Csv { clean, chunks } => (*clean, chunks.clone()),
+            Self::Parquet(exporter) => return exporter.output(),
+            Self::Csv {
+                clean,
+                chunks,
+                queue_capacity,
+            } => (*clean, chunks.clone(), *queue_capacity),
         };
-        let (flow_sender, mut flow_receiver) = mpsc::channel::<T>(SHARD_FLOW_QUEUE_CAPACITY);
+        let (flow_sender, mut flow_receiver) = mpsc::channel::<T>(capacity);
 
         tokio::spawn(async move {
             let mut flows = Vec::with_capacity(ENCODER_FLOW_BATCH);
@@ -204,6 +213,26 @@ pub fn spawn_output_writer<T: Flow>(
     Ok((FlowExporter::Shared(sender), task))
 }
 
+fn queue_capacity(key: &str) -> Result<Option<usize>> {
+    let value = match std::env::var(key) {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let capacity = value
+        .parse::<usize>()
+        .with_context(|| format!("invalid {key}"))?;
+    ensure!(
+        (1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&capacity),
+        "{key} outside channel limits"
+    );
+    Ok(Some(capacity))
+}
+
+fn text_queue_capacity() -> Result<usize> {
+    Ok(queue_capacity("RUSTIFLOW_TEXT_QUEUE_CAPACITY")?.unwrap_or(SHARD_FLOW_QUEUE_CAPACITY))
+}
+
 fn spawn_writer<T: Flow>(
     output: OutputConfig,
 ) -> Result<(FlowExporter<T>, JoinHandle<Result<()>>)> {
@@ -213,25 +242,27 @@ fn spawn_writer<T: Flow>(
     } else {
         T::get_features()
     };
-    let open =
-        |path: &str| File::create(path).with_context(|| format!("creating output file {path}"));
-    let destination: Box<dyn Write + Send> = match output.output {
+    let open = |default_path: &str| match output.export_path.as_deref() {
+        Some(path) => File::create(path).with_context(|| format!("creating output file {path}")),
+        None => File::create_new(default_path).with_context(|| {
+            format!("creating {default_path} (set --export-path to choose a destination)")
+        }),
+    };
+    let (destination, queue_capacity): (Box<dyn Write + Send>, _) = match output.output {
         ExportMethodType::Parquet => {
-            let file = match output.export_path.as_deref() {
-                Some(path) => open(path)?,
-                None => File::create_new("output.parquet").context(
-                    "creating output.parquet (set --export-path to choose a destination)",
-                )?,
-            };
-            return parquet::spawn::<T>(file, &headers, clean);
+            let capacity = queue_capacity("RUSTIFLOW_PARQUET_QUEUE_CAPACITY")?;
+            if let Some(capacity) = capacity {
+                log::info!("Parquet projection queue capacity={capacity} per shard");
+            }
+            let file = open("output.parquet")?;
+            return parquet::spawn::<T>(file, &headers, clean, capacity);
         }
-        ExportMethodType::Csv => Box::new(open(
-            output
-                .export_path
-                .as_deref()
-                .context("CSV output requires an export path")?,
-        )?),
-        ExportMethodType::Print => Box::new(std::io::stdout()),
+        ExportMethodType::Csv => {
+            // Validate before creating or truncating the destination file.
+            let capacity = text_queue_capacity()?;
+            (Box::new(open("output.csv")?), capacity)
+        }
+        ExportMethodType::Print => (Box::new(std::io::stdout()), text_queue_capacity()?),
     };
     let mut writer = BufWriter::new(destination);
     if output.header {
@@ -247,5 +278,12 @@ fn spawn_writer<T: Flow>(
         writer.flush()?;
         Ok(())
     });
-    Ok((FlowExporter::Csv { clean, chunks }, task))
+    Ok((
+        FlowExporter::Csv {
+            clean,
+            chunks,
+            queue_capacity,
+        },
+        task,
+    ))
 }

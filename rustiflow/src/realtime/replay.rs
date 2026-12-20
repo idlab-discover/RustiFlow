@@ -20,7 +20,7 @@ use zerocopy::{Immutable, IntoBytes};
 
 use super::{
     compute_realtime_offset_us, finish_shard_workers, log_source_stats, queue_label, read_clock_us,
-    source_reactors::finish_sources, spawn_shard_workers, BatchProgress, EventDecoder,
+    ring_sources::finish_sources, spawn_shard_workers, BatchProgress, EventDecoder,
     FlowTableSettings, PipelineMode, PipelineSettings, RealtimeSourceStats, Shutdown,
     SourceBatcher, SourceSelector,
 };

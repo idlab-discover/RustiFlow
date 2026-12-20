@@ -6,7 +6,9 @@ mod promiscuous;
 mod replay;
 mod ring_drain;
 mod ring_sizes;
-mod source_reactors;
+mod ring_sources;
+#[cfg(feature = "verbs-ingress")]
+mod verbs;
 
 pub use replay::replay_bench;
 
@@ -37,10 +39,9 @@ use common::{EbpfEventIpv4, EbpfEventIpv6};
 use latency::CaptureLatency;
 use log::{error, info};
 use promiscuous::PromiscuousMembership;
-use ring_drain::{DrainPolicy, RingStats};
-use source_reactors::{
-    unexpected_source_exit, ReactorCount, RingRouting, RingSource, RingSourcePipeline, Shutdown,
-    SourceSelector,
+use ring_drain::RingStats;
+use ring_sources::{
+    unexpected_source_exit, RingRouting, RingSource, RingSourcePipeline, Shutdown, SourceSelector,
 };
 use tokio::sync::watch;
 use tokio::{
@@ -419,10 +420,42 @@ pub async fn handle_realtime<T>(
 where
     T: Flow,
 {
-    let reactor_count = ReactorCount::from_env(ingress_only)?;
+    let table_settings = FlowTableSettings {
+        active_timeout,
+        idle_timeout,
+        early_export,
+        expiration_check_interval,
+    };
+    if std::env::var("RUSTIFLOW_EXPERIMENT_INGRESS").as_deref() == Ok("verbs") {
+        #[cfg(not(feature = "verbs-ingress"))]
+        anyhow::bail!("verbs requires a build with --features verbs-ingress");
+        #[cfg(feature = "verbs-ingress")]
+        {
+            anyhow::ensure!(
+                ingress_only
+                    && promiscuous_mode == PromiscuousMode::Disabled
+                    && packet_graph_mode == PacketGraphMode::Disabled,
+                "verbs requires --ingress-only without promiscuous mode or packet graph"
+            );
+            return verbs::run(
+                interface,
+                usize::from(num_threads),
+                table_settings,
+                exporter,
+            )
+            .await;
+        }
+    }
     let settings = PipelineSettings::from_env(PipelineMode::Capture);
     let shard_count =
         NonZeroUsize::new(usize::from(num_threads)).context("thread count must be at least 1")?;
+    info!(
+        "Realtime workers={shard_count} batch={} shard_queue={} dispatch_queue={} recycle={}",
+        settings.shard_batch_size,
+        settings.shard_queue_capacity,
+        settings.source_dispatch_queue_capacity,
+        settings.recycle_shard_batches
+    );
     let routing = RingRouting::from_env(shard_count);
 
     // Needed for older kernels
@@ -466,18 +499,12 @@ where
     let (shard_senders, workers) = spawn_shard_workers(
         shard_count,
         &settings,
-        &FlowTableSettings {
-            active_timeout,
-            idle_timeout,
-            early_export,
-            expiration_check_interval,
-        },
+        &table_settings,
         &exporter,
         latency.as_ref(),
     );
 
     // Spawn a drain task and a dispatcher per event source
-    let drain_policy = DrainPolicy::from_env();
     let mut source_stats = Vec::new();
     let sources = event_sources_v4
         .into_iter()
@@ -505,16 +532,14 @@ where
             }
         })
         .collect();
-    let mut reactors = RingSourcePipeline {
+    let sources = RingSourcePipeline {
         shard_senders,
         routing,
         settings,
         packet_graph,
-        drain_policy,
         realtime_offset_us,
     }
-    .start(reactor_count, &mut handle_set, sources)
-    .await?;
+    .start(&mut handle_set, sources)?;
 
     info!("Waiting for Ctrl-C...");
 
@@ -524,7 +549,6 @@ where
 
     let capture_result = tokio::select! {
         signal = signal::ctrl_c() => signal.context("waiting for Ctrl-C"),
-        error = reactors.unexpected_exit() => Err(error),
         result = handle_set.join_next(), if !handle_set.is_empty() => {
             Err(unexpected_source_exit(result))
         }
@@ -539,7 +563,7 @@ where
     } else {
         Shutdown::Abort
     };
-    let drain_result = reactors.shutdown(shutdown, &mut handle_set).await;
+    let drain_result = sources.shutdown(shutdown, &mut handle_set).await;
     let shard_result = finish_shard_workers(workers).await;
     for (label, stats) in &source_stats {
         if let Some(stats) = stats.as_ref() {
@@ -650,11 +674,16 @@ async fn enqueue_shard_batch(
 }
 
 fn read_env_usize(var_name: &str, default_value: usize) -> usize {
-    std::env::var(var_name)
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(default_value)
+    let Some(value) = std::env::var_os(var_name) else {
+        return default_value;
+    };
+    match value.to_str().and_then(|s| s.parse::<NonZeroUsize>().ok()) {
+        Some(size) => size.get(),
+        None => {
+            log::warn!("Invalid {var_name}={value:?}, using {default_value}");
+            default_value
+        }
+    }
 }
 
 const PACKET_GRAPH_INTERVAL: Duration = Duration::from_millis(100);
@@ -796,7 +825,7 @@ mod tests {
         }
         batcher.flush().await;
         drop(batcher);
-        source_reactors::finish_sources(&mut sources, Shutdown::Drain)
+        ring_sources::finish_sources(&mut sources, Shutdown::Drain)
             .await
             .unwrap();
         assert_eq!(finish_shard_workers(workers).await.unwrap(), 5);

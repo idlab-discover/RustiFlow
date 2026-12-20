@@ -1045,7 +1045,8 @@ fn render_current_selections(f: &mut Frame, app: &App, area: Rect) {
                 app.config.output.export_path.as_deref().unwrap_or(
                     match app.config.output.output {
                         ExportMethodType::Parquet => "output.parquet",
-                        ExportMethodType::Csv | ExportMethodType::Print => "—",
+                        ExportMethodType::Csv => "output.csv",
+                        ExportMethodType::Print => "—",
                     },
                 ),
                 Style::default().fg(Color::Yellow),
@@ -1189,7 +1190,8 @@ fn render_popups(f: &mut Frame, app: &App, size: Rect) {
         let input_text = app.config.output.export_path.as_deref().unwrap_or("");
         let title = match app.config.output.output {
             ExportMethodType::Parquet => "Output Path (default: output.parquet)",
-            ExportMethodType::Csv | ExportMethodType::Print => "Enter Output Path",
+            ExportMethodType::Csv => "Output Path (default: output.csv)",
+            ExportMethodType::Print => "Enter Output Path",
         };
         render_popup_input(f, size, input_text, title);
     }

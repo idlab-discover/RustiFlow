@@ -4,11 +4,11 @@ active_timeout = 3600    # Maximum time a flow is allowed to last in seconds
 idle_timeout = 120       # Maximum time with no packets for a flow in seconds
 early_export = 300       # Optional, print interval for open flows in seconds
 expiration_check_interval = 60  # How often the flow table is scanned for expired flows, in seconds
-threads = 4              # Number of threads to use for processing packets, optional
+# threads = 4            # Omit for CPU-capped defaults
 
 [output]
 output = "Parquet"                   # Parquet (default), Csv, or Print
-export_path = "output.parquet"       # File destination
+# export_path = "flows.parquet"      # Explicit paths overwrite. Defaults protect output.parquet or output.csv
 header = true                        # Include headers for Csv or Print
 drop_contaminant_features = false    # Whether to drop contaminant features
 

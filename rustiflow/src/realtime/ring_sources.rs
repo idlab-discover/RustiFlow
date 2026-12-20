@@ -1,5 +1,4 @@
 use std::{
-    future,
     num::NonZeroUsize,
     ops::Range,
     sync::{
@@ -8,21 +7,14 @@ use std::{
     },
 };
 
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{anyhow, Context, Result};
 use aya::maps::{MapData, RingBuf};
-use tokio::{
-    io::unix::AsyncFd,
-    runtime::Builder,
-    sync::{oneshot, watch},
-    task::JoinSet,
-};
+use tokio::{io::unix::AsyncFd, sync::watch, task::JoinSet};
 
 use super::{
-    read_env_usize, DrainPolicy, EventDecoder, PacketFeatures, PacketGraphState, PipelineSettings,
+    ring_drain, EventDecoder, PacketFeatures, PacketGraphState, PipelineSettings,
     RealtimeSourceStats, ShardSelector, SourceBatcher,
 };
-
-pub(super) struct ReactorCount(usize);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Shutdown {
@@ -35,19 +27,6 @@ pub(super) enum Shutdown {
 pub(super) struct SourceControl {
     pub(super) stop: watch::Receiver<Shutdown>,
     pub(super) decoded_packets: Arc<AtomicU64>,
-}
-
-impl ReactorCount {
-    pub(super) fn from_env(ingress_only: bool) -> Result<Self> {
-        let count = read_env_usize("RUSTIFLOW_EXPERIMENT_SOURCE_REACTORS", 0);
-        // Separate ingress and egress rings can carry the same biflow. The
-        // experiment relies on capture at one hook for ring-local ordering.
-        ensure!(
-            ingress_only || count == 0,
-            "dedicated source reactors require --ingress-only"
-        );
-        Ok(Self(count))
-    }
 }
 
 pub(super) struct RingSource {
@@ -137,100 +116,22 @@ impl RingRouting {
 pub(super) struct RingSourcePipeline {
     pub(super) shard_senders: Vec<super::ShardBatchSender>,
     pub(super) routing: RingRouting,
-    pub(super) drain_policy: DrainPolicy,
     pub(super) settings: PipelineSettings,
     pub(super) packet_graph: Option<PacketGraphState>,
     pub(super) realtime_offset_us: i64,
 }
 
 impl RingSourcePipeline {
-    pub(super) async fn start(
+    pub(super) fn start(
         self,
-        count: ReactorCount,
-        shared_tasks: &mut JoinSet<Result<()>>,
-        sources: Vec<RingSource>,
-    ) -> Result<SourceReactors> {
-        let count = count.0.min(sources.len());
-        let (stop, _) = watch::channel(Shutdown::Running);
-        let control = SourceControl {
-            stop: stop.subscribe(),
-            decoded_packets: Arc::new(AtomicU64::new(0)),
-        };
-        let mut reactors = SourceReactors {
-            stop,
-            workers: JoinSet::new(),
-            decoded_packets: Arc::clone(&control.decoded_packets),
-        };
-        if count == 0 {
-            self.spawn_sources(shared_tasks, sources, &control)?;
-            return Ok(reactors);
-        }
-
-        // Each ring and its dispatcher stay together on one reactor. The
-        // assignment is static so a busy source never has concurrent readers.
-        let mut groups: Vec<_> = (0..count).map(|_| Vec::new()).collect();
-        for (index, source) in sources.into_iter().enumerate() {
-            groups[index % count].push(source);
-        }
-
-        let pipeline = Arc::new(self);
-        let mut ready = Vec::with_capacity(count);
-        for (index, sources) in groups.into_iter().enumerate() {
-            let pipeline = Arc::clone(&pipeline);
-            let mut control = control.clone();
-            let (started, startup) = oneshot::channel();
-            ready.push(startup);
-            // Each blocking thread drives one current-thread I/O reactor.
-            // Dropping the owner closes the watch channel and wakes every reactor.
-            reactors.workers.spawn_blocking(move || {
-                let runtime = Builder::new_current_thread()
-                    .enable_io()
-                    .build()
-                    .with_context(|| format!("building source reactor {index}"))?;
-                runtime.block_on(async {
-                    let mut tasks = JoinSet::new();
-                    pipeline
-                        .spawn_sources(&mut tasks, sources, &control)
-                        .with_context(|| format!("starting source reactor {index}"))?;
-                    drop(pipeline);
-                    let _ = started.send(());
-
-                    tokio::select! {
-                        biased;
-                        _ = control.stop.changed() => {
-                            let shutdown = *control.stop.borrow();
-                            finish_sources(&mut tasks, shutdown).await
-                        }
-                        result = tasks.join_next() => {
-                            Err(unexpected_source_exit(result))
-                                .with_context(|| format!("source reactor {index}"))
-                        }
-                    }
-                })
-            });
-        }
-        for startup in ready {
-            if startup.await.is_err() {
-                let error = reactors.unexpected_exit().await;
-                if let Err(shutdown_error) = reactors.shutdown(Shutdown::Abort, shared_tasks).await
-                {
-                    log::error!(
-                        "Stopping the remaining source reactors failed: {shutdown_error:#}"
-                    );
-                }
-                return Err(error);
-            }
-        }
-        log::info!("Started {count} dedicated source reactors");
-        Ok(reactors)
-    }
-
-    fn spawn_sources(
-        &self,
         tasks: &mut JoinSet<Result<()>>,
         sources: Vec<RingSource>,
-        control: &SourceControl,
-    ) -> Result<()> {
+    ) -> Result<RingSources> {
+        let (stop, receiver) = watch::channel(Shutdown::Running);
+        let control = SourceControl {
+            stop: receiver,
+            decoded_packets: Arc::new(AtomicU64::new(0)),
+        };
         for RingSource {
             index,
             ring,
@@ -251,7 +152,7 @@ impl RingSourcePipeline {
                 &self.settings,
                 stats,
             );
-            tasks.spawn(self.drain_policy.run(
+            tasks.spawn(ring_drain::drain(
                 ring,
                 batcher,
                 self.packet_graph.clone(),
@@ -260,52 +161,27 @@ impl RingSourcePipeline {
                 control.clone(),
             ));
         }
-        Ok(())
+        Ok(RingSources {
+            stop,
+            decoded_packets: control.decoded_packets,
+        })
     }
 }
 
-pub(super) struct SourceReactors {
+pub(super) struct RingSources {
     stop: watch::Sender<Shutdown>,
-    workers: JoinSet<Result<()>>,
     decoded_packets: Arc<AtomicU64>,
 }
 
-impl SourceReactors {
-    /// Reports a worker failure during capture. The shared runtime needs no
-    /// dedicated workers, so in that case this future stays pending.
-    pub(super) async fn unexpected_exit(&mut self) -> anyhow::Error {
-        match self.workers.join_next().await {
-            Some(Ok(Ok(()))) => anyhow!("source reactor stopped during capture"),
-            Some(Ok(Err(error))) => error,
-            Some(Err(error)) => anyhow::Error::new(error).context("source reactor thread failed"),
-            None => future::pending().await,
-        }
-    }
-
+impl RingSources {
     pub(super) async fn shutdown(
-        mut self,
+        self,
         shutdown: Shutdown,
-        shared_tasks: &mut JoinSet<Result<()>>,
+        tasks: &mut JoinSet<Result<()>>,
     ) -> Result<u64> {
         self.stop.send_replace(shutdown);
-        let (shared, dedicated) =
-            tokio::join!(finish_sources(shared_tasks, shutdown), self.join_workers());
-        shared?;
-        dedicated?;
+        finish_sources(tasks, shutdown).await?;
         Ok(self.decoded_packets.load(Ordering::Relaxed))
-    }
-
-    async fn join_workers(&mut self) -> Result<()> {
-        let mut failure = None;
-        while let Some(result) = self.workers.join_next().await {
-            if let Err(error) = result
-                .context("joining source reactor")
-                .and_then(|inner| inner)
-            {
-                failure.get_or_insert(error);
-            }
-        }
-        failure.map_or(Ok(()), Err)
     }
 }
 

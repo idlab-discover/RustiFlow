@@ -17,8 +17,13 @@ RATES = (1, 2.5, 5, 10, 20, 40, 100, 200, 400)
 # Untagged frame bytes including FCS, and integer packet percentages.
 SIZES = {
     "min": [(64, 100)],
+    "256": [(256, 100)],
+    "364": [(364, 100)],
+    # Same mean as the fixed-size packet-rate probe, across five RX buckets.
+    "mix-364": [(100, 50), (250, 20), (500, 10), (622, 10), (1518, 10)],
     "512": [(512, 100)],
     "mtu": [(1518, 100)],
+    "jumbo": [(9018, 100)],
     "caida-a": [(85, 28), (255, 8), (741, 4), (1286, 14), (1490, 46)],
     "caida-b": [(81, 43), (248, 13), (753, 4), (1247, 8), (1503, 32)],
 }
@@ -34,8 +39,17 @@ NET = Path("/sys/class/net")
 PG = Path("/proc/net/pktgen")
 
 
+def frame_mix(size):
+    """Resolve a profile or an exact untagged frame size, including FCS."""
+    if size in SIZES:
+        return SIZES[size]
+    if re.fullmatch(r"[1-9][0-9]{1,3}", size) and 64 <= int(size) <= 9018:
+        return [(int(size), 100)]
+    raise ValueError(f"--size requires a profile or 64–9018 frame bytes, got {size!r}")
+
+
 def wire_bytes(size):
-    return sum((frame + 20) * weight / 100 for frame, weight in SIZES[size])
+    return sum((frame + 20) * weight / 100 for frame, weight in frame_mix(size))
 
 
 def target_pps(rate, size):
@@ -68,7 +82,7 @@ def configure_pktgen(case, cpu, queue, stack, *, port_min):
     dev = PG / f"{case['tx']}@{cpu}"
     pg_set(thread, f"add_device {dev.name}")
     stack.callback(pg_set, thread, "rem_device_all")
-    mix = SIZES[case["size"]]
+    mix = frame_mix(case["size"])
     size = ("pkt_size " + str(mix[0][0] - 4) if len(mix) == 1 else
             "imix_weights " + " ".join(f"{n-4},{weight}" for n, weight in mix))
     burst = case["burst"]
@@ -83,6 +97,10 @@ def configure_pktgen(case, cpu, queue, stack, *, port_min):
                 "dst_max 198.19.0.1", f"udp_dst_min {port_min}", "udp_dst_max 65535",
                 "flag UDPDST_RND"):
         pg_set(dev, cmd)
+    if case.get("pktgen_unshared"):
+        pg_set(dev, "flag !SHARED")
+    if case.get("pktgen_no_timestamp"):
+        pg_set(dev, "flag NO_TIMESTAMP")
     return dev
 
 
@@ -136,7 +154,10 @@ def export_path(args):
 
 def capture_command(args):
     flags = EXPORTS[args.export]
-    return [args.binary, *flags, "--export-path", str(export_path(args)),
+    threads = ["--threads", str(args.verbs_queues)] if getattr(args, "verbs_queues", None) else []
+    timeout = getattr(args, "active_timeout", None)
+    expiry = ["--active-timeout", str(timeout)] if timeout is not None else []
+    return [args.binary, *threads, *expiry, *flags, "--export-path", str(export_path(args)),
             "realtime", args.rx] + ([] if getattr(args, "send_to_peer", False) else ["--ingress-only"])
 
 
@@ -162,10 +183,14 @@ def capture_summary(args):
     log = (args.out / "capture.log").read_text(errors="replace")
     counters = re.findall(r"matched_packets=(\d+), submitted_events=(\d+), dropped_packets=(\d+)", log)
     export_bytes = export_path(args).stat().st_size
-    if "Total dropped packets:" not in log or not counters or not export_bytes:
+    verbs = re.search(r"Verbs received_frames=(\d+), processed_packets=(\d+), port_buffer_misses=(\d+)", log)
+    if "Total dropped packets:" not in log or not (counters or verbs) or not export_bytes:
         raise RuntimeError("missing final capture counters or export")
     totals = dict(zip(("matched", "submitted", "ring_dropped"),
                       map(sum, zip(*(map(int, row) for row in counters)))))
+    if verbs:
+        totals = dict(received_frames=int(verbs[1]), processed_packets=int(verbs[2]),
+                      port_buffer_misses=int(verbs[3]))
     return {**totals, "export_bytes": export_bytes,
             **json.loads((args.out / "capture-usage.json").read_text())}
 

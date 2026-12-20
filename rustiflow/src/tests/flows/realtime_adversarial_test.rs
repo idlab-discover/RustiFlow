@@ -204,8 +204,8 @@ mod tests {
         use crate::{flow_table::BatchCanonicalizer, packet_features::RST_FLAG, Flow};
         use std::num::NonZeroU64;
 
-        async fn rows(packets: &[PacketFeatures], batch: Option<usize>) -> Vec<String> {
-            let (tx, mut rx) = mpsc::channel::<RustiFlow>(packets.len() * 2);
+        async fn rows<T: Flow>(packets: &[PacketFeatures], batch: Option<usize>) -> Vec<String> {
+            let (tx, mut rx) = mpsc::channel::<T>(packets.len() * 2);
             let mut table = FlowTable::new(12, 2, NonZeroU64::new(1), tx, 5);
             if let Some(size) = batch {
                 let mut keys = BatchCanonicalizer::new(true);
@@ -246,12 +246,18 @@ mod tests {
                 packets.push(decode(family, &arrival));
             }
         }
-        let expected = rows(&packets, None).await;
+        let expected = rows::<RustiFlow>(&packets, None).await;
         for size in 1..=packets.len() {
             assert_eq!(
-                rows(&packets, Some(size)).await,
+                rows::<RustiFlow>(&packets, Some(size)).await,
                 expected,
                 "batch size {size}"
+            );
+            #[cfg(feature = "compact-flow")]
+            assert_eq!(
+                rows::<crate::flows::rusti_flow::compact::CompactFlow>(&packets, Some(size)).await,
+                expected,
+                "compact batch size {size}"
             );
         }
     }
@@ -306,12 +312,17 @@ mod tests {
 
     // Covers, among others: in-order delivery; the ingress ring delivering
     // the SYN-ACK before the egress ring delivers its SYN; the server's ACK and
-    // FIN arriving before the client FIN they answer; and server ISN u32::MAX
-    // with the client FIN just before the sequence wrap.
+    // FIN arriving before the client FIN they answer. Exercise zero as
+    // both handshake ACKs, both final ACKs and the sequence number of a FIN.
     #[tokio::test]
     async fn all_direction_preserving_interleavings_close_cleanly() {
         for family in FAMILIES {
-            for (client, server) in [(1000, 5000), (u32::MAX - 100, u32::MAX)] {
+            for (client, server) in [
+                (1000, 5000),
+                (u32::MAX, u32::MAX),
+                (u32::MAX - 101, u32::MAX - 201),
+                (u32::MAX - 100, u32::MAX),
+            ] {
                 for arrivals in direction_interleavings(&clean_connection(client, server)) {
                     let flows = run(family, &arrivals).await;
                     assert_eq!(

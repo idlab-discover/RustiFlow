@@ -22,7 +22,11 @@ mod realtime_mode;
 mod tests;
 mod tui;
 
-use crate::flows::{cic_flow::CicFlow, rusti_flow::RustiFlow};
+use crate::flows::cic_flow::CicFlow;
+#[cfg(feature = "compact-flow")]
+use crate::flows::rusti_flow::compact::CompactFlow as RustiFlow;
+#[cfg(not(feature = "compact-flow"))]
+use crate::flows::rusti_flow::RustiFlow;
 use crate::pcap::read_pcap_file;
 use crate::realtime::{handle_realtime, replay_bench};
 use args::{
