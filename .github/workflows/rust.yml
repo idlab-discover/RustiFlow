@@ -61,7 +61,7 @@ jobs:
       run: cargo clippy --locked -p rustiflow --all-targets -- -D warnings
 
     - name: Run Clippy with portable experiments and profiling
-      run: cargo clippy --locked -p rustiflow --all-targets --features profiling,io-uring-prefetch,experiment-deadline-index,staged-flow-lookup -- -D warnings
+      run: cargo clippy --locked -p rustiflow --all-targets --features profiling,io-uring-prefetch,experiment-deadline-index,staged-flow-lookup,deferred-biflow -- -D warnings
 
     # Documentation is only published from main; pull requests just build it.
     - name: Fetch gh-pages branch
@@ -82,6 +82,9 @@ jobs:
       run: |
         cargo test --locked -p rustiflow --no-default-features
         cargo test --locked -p rustiflow --no-default-features --features compact-flow
+
+    - name: Check deferred RustiFlow measurements with staged lookup
+      run: cargo test --locked -p rustiflow --features deferred-biflow,staged-flow-lookup
 
     - name: Run tests with experiment features
       run: cargo test --locked -p rustiflow --features experiment-deadline-index,staged-flow-lookup

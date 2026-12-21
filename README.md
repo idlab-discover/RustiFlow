@@ -214,6 +214,12 @@ The default RustiFlow exporter handles ordered two-way TCP and UDP and
 expands to general state as needed. For a dedicated high-cardinality
 one-way UDP workload, see the [layout measurements](docs/configuration.md#build-and-state).
 
+For many simultaneous two-way flows, try the experimental
+[deferred measurements](docs/profiling/experiments.md#deferred-measurements)
+with `cargo build --release --features deferred-biflow`. This batches up to
+16 observations per tuple. It changes when statistics are calculated and
+keeps the full CSV and Parquet schemas. TCP teardown and expiry stay immediate.
+
 The [runtime inventory](docs/configuration.md#runtime-inventory) covers
 queue limits, [event-ring sizing](docs/configuration.md#sizing-event-rings),
 profiling and [experimental backends](docs/profiling/experiments.md).

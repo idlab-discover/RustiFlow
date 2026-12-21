@@ -81,6 +81,34 @@ The two-way entry takes more space than the one-way UDP entry. Measure
 both layouts for predominantly one-way traffic. Frequent changes in TCP
 windows or header lengths can erase the benefit early in a connection.
 
+### Deferred measurements
+
+The `deferred-biflow` Cargo feature implies `compact-biflow`. For the direct
+receiver build with
+`cargo build --locked --release -p rustiflow --features verbs-ingress,staged-flow-lookup,deferred-biflow`.
+Use the [Tier 2 procedure](../ethernet-gauntlet.md) on an isolated port.
+The same measurement code runs offline and on the default TC receiver.
+
+Each eligible two-way flow records a microsecond gap (20 bits), IP packet
+length (11 bits) and direction (1 bit). The fixed layout supplies the header
+and payload offsets. TCP sequence checks, flags, handshake, reset, FIN and
+timeout decisions still run on each packet. A full batch of 16 observations
+updates interarrival, length and bulk summaries in arrival order, including
+the original floating-point operations. A larger value flushes the prefix
+then takes the ordinary summary update. A snapshot projects an independent
+copy. Closing or expanding a flow accounts for every pending observation
+before export or general processing.
+
+On the tested x86-64 build the inline value shrank from 432 to 232 bytes.
+A separate 288-byte summary is allocated on first fold. This can **increase**
+total memory for long-lived flows. At most 15 samples per eligible tuple
+remain pending between updates, or 4.5 million across 300,000 tuples.
+The regular live age bound measures acceptance into exact per-flow state
+and any computation triggered by that packet. It does not bound the wait for
+a future fold. A quiet flow may retain its tail until a snapshot, expiration
+or shutdown. Use the default layout when every moment must be updated
+immediately.
+
 ## Results
 
 The November trials explain the switches above. For detailed comparisons
