@@ -117,6 +117,12 @@ for 13 s each at 26.161 and 35.915 Mpps. UDP and the CAIDA controls were
 untagged. The CAIDA inputs reproduce size distributions only. The 300k
 tagged reference also passed at 145 and 180 Gb/s for 10 s each.
 
+Five more 8 s, untagged 364-byte UDP trials at 30k, 100k, 150k, 200k
+and 250k tuples ran at 65.077, 65.062, 65.090, 65.102 and 65.101 Mpps.
+All 2,603,532,864 generated packets were finalized with zero missed
+buffers, discards or PAUSE. Physical RX exceeded TX by one frame at
+150k. The sender and independent reader agreed on all test counts.
+
 Shortening the TCP session increases both close frequency and packet
 rate at 200 Gb/s. These are individual screens on 300k tuples. CSV used
 12,288 slots per queue. The native Parquet trial used inline projection.
@@ -135,6 +141,65 @@ queue, two runtime workers reached 76.69% and 70.76% in the controls
 bracketing the comparison. Four workers reached 80.47%. Receive-buffer
 misses accounted for the packet deficit in each case. A different
 file format alone did not recover line rate.
+
+## Changing TCP windows and header lengths
+
+The [independent challenge records](verbs-variable.csv) use the same
+sender executable, paired 3 s calibrations for short runs, 28 pollers,
+1,024 visits per TCP generation, tags and full CSV. The two receiver
+revisions were `498ebe48` with `sparse-biflow` and `e5fe4ca7` with
+[`variable-biflow`](experiments.md#variable-tcp-windows-and-headers).
+They are separate builds with intervening changes. In the first three
+trials only the traffic profile varied. Either sliding windows or TCP
+timestamp options caused a full expansion of many flow records.
+The new layout keeps the main ordered state compact and switches the
+affected measurements individually. It applies up to five pending
+window values with the current one in order. The timestamp profile
+uses 40-byte TCP headers on SYNs and 32-byte headers afterwards.
+
+| Trial | Layout | Tuples | Window | Options | s | Live Gb/s / Mpps | Physical TX / RX | Finalized | Misses | PAUSE | Coverage |
+| --- | --- | ---: | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| ocnonefixed300r200s0 | sparse | 300k | fixed | none | 10 | 199.944 / 65.282 | 652,836,129 / 652,836,129 | 652,836,128 | 0 | 0 | 100% |
+| ocnonesliding300r200s0 | sparse | 300k | sliding | none | 10 | 199.944 / 65.282 | 652,835,010 / 652,835,010 | 360,049,536 | 292,785,472 | 0 | 55.15% |
+| octimestampfixed300r200s0 | sparse | 300k | fixed | timestamp | 10 | 199.942 / 65.273 | 652,749,185 / 652,749,185 | 373,455,093 | 279,294,091 | 0 | 57.21% |
+| varfixed | variable | 300k | fixed | none | 10 | 199.942 / 65.281 | 652,829,824 / 652,829,825 | 652,829,824 | 0 | 0 | 100% |
+| varslide | variable | 300k | sliding | none | 10 | 199.943 / 65.282 | 652,831,777 / 652,831,777 | 652,831,776 | 0 | 0 | 100% |
+| varts | variable | 300k | fixed | timestamp | 10 | 199.944 / 65.274 | 652,756,481 / 652,756,481 | 652,756,480 | 0 | 0 | 100% |
+| varboth | variable | 300k | sliding | timestamp | 12 | 199.954 / 65.244 | 782,944,578 / 782,944,578 | 762,999,817 | 19,944,759 | 0 | 97.45% |
+| varwide | variable | 600k | fixed | none | 12 | 199.928 / 65.268 | 783,226,561 / 783,226,561 | 783,226,560 | 0 | 0 | 100% |
+| varboth180 | variable | 300k | sliding | timestamp | 12 | 180.000 / 58.750 | 705,004,963 / 705,004,964 | 705,004,960 | 0 | 0 | 100% |
+| varbothrep | variable | 300k | sliding | timestamp | 12 | 199.953 / 65.244 | 782,940,513 / 782,940,513 | 758,533,169 | 24,407,343 | 0 | 96.88% |
+| varslide60 | variable | 300k | sliding | none | 60 | 199.991 / 65.265 | 3,915,940,393 / 3,915,940,393 | 3,915,940,384 | 0 | 0 | 100% |
+
+The two single-change 300k screens passed. With both changes enabled,
+a 200, 180, 200 Gb/s sequence delivered 97.45%, 100% and 96.88%
+coverage. All three used the same executable and 12 s duration.
+At 200 Gb/s misses continued across the interior of both trials.
+Every missing test packet was accounted for by a receive-buffer miss.
+At 180 Gb/s the receiver finalized all 705,004,960 test packets.
+The 12 s pass at the lower rate leaves the maximum sustainable rate
+undetermined. Physical RX exceeded TX by one frame
+in the fixed 300k and 180 Gb/s trials.
+
+The separate sliding-window minute used a 10 s calibration, 12,288
+reserved entries and 12,288 CSV slots per poller, and the original
+1,048,576 × 64 receive depth. Capture-off measured 199.942 Gb/s and
+65.281 Mpps. All 3,915,940,384 test packets reached CSV in 2,101,482
+rows, with 1,801,519 completed TCP sessions and 1,951,416 handshakes.
+The maximum acceptance bound was 72.300 ms, peak RSS 5.81 GiB and
+shutdown 0.752 s. Of 3.606 GB of CSV, 3.108 GB was present before stop.
+All 1,801,519 closed rows were visible before stop. The shutdown
+dump included 299,963 still-active test flows and one incidental row.
+This result covers sliding windows without timestamp options. Only
+the earlier dense build has repeated five-minute evidence.
+
+For a separate functional check, 24 generated IPv4 and IPv6 profiles
+varied session length, window behavior and options. A total of 786,432
+packets went through scalar, variable CPU and all-feature builds with
+CUDA disabled and enabled. After row alignment each optimized build
+matched all 2,277,192 scalar values across the 203-field full and
+194-field clean CSV projections. The optional GPU paths were checked
+locally. All variable throughput figures here used CPU only.
 
 ## Time to a visible CSV record
 
