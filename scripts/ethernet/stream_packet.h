@@ -14,7 +14,8 @@
 #include <string.h>
 
 enum packet_profile { UDP, TCP_PAIRS, MIXED_PAIRS, MIXED_STREAMS, MIXED_SESSIONS };
-enum { PORTS = 55535, SESSION_PACKETS = 1024 };
+enum { PORTS = 55535, SESSION_PACKETS = 1024, MAX_FLOWS = 600000, TAG_ORDINAL_BITS = 42 };
+_Static_assert(MAX_FLOWS <= (1u << 20), "tuple ID exceeds the payload tag");
 
 struct segment {
     unsigned size, reverse;
@@ -131,12 +132,13 @@ static unsigned build_frame(uint8_t *frame, struct ether_header eth, enum packet
 
 // The first eight payload bytes identify a complete data packet within
 // its tuple. Both directions share a position, including control records.
-// 43 bits cover even one 300-second minimum-frame run at 800 Gb/s.
+// Keep the low 19 ID bits and direction in their original positions.
+// ID bit 19 uses bit 42, above the bounded per-tuple packet ordinal.
 static inline void tag_payload(uint8_t *frame, unsigned id, struct segment seg, uint64_t ordinal,
                                unsigned length) {
     if (!length) return; // SYN, FIN and pure ACK segments have no payload.
-    uint64_t tag = UINT64_C(1) << 63 | (uint64_t)id << 44 |
-                   (uint64_t)seg.reverse << 43 | ordinal;
+    uint64_t tag = UINT64_C(1) << 63 | (uint64_t)(id & 0x7ffff) << 44 |
+                   (uint64_t)seg.reverse << 43 | (uint64_t)(id >> 19) << TAG_ORDINAL_BITS | ordinal;
     uint8_t *body = frame + seg.size - length;
     uint64_t word = htobe64(tag);
     memcpy(body, &word, sizeof(word));

@@ -290,7 +290,7 @@ cc -O3 -march=native -Wall -Wextra -Werror -pthread verbs_tx.c -libverbs -o verb
 
 On the workstation add `--verbs-flows 55535 --size 364 --cpus "$(seq -s, 0 15)"`
 to the usual benchmark invocation. TX and RX backends are independent.
-Use 1–300000 flows and a fixed frame profile. Leave `--burst 1`. The
+Use 1–600000 flows and a fixed frame profile. Leave `--burst 1`. The
 sender posts 32 distinct packet selections per work request chain and
 paces chains, so label these runs separately from pktgen and its
 same-tuple bursts. Each worker uses a reproducible xorshift32 sequence
@@ -428,14 +428,23 @@ use these options on a qualified 200 Gb/s link.
   --rate 200 --seconds 60 --age-bound --wire-samples --require-complete
 ```
 
-The first eight payload bytes contain a big-endian identifier. The top
-bit is set. The next 19 bits identify the zero-based tuple, followed by
-one direction bit and a 43-bit zero-based packet number. The number
+The first eight payload bytes contain a big-endian identifier. Bit 63
+is set. Bits 62–44 hold the low 19 bits of the zero-based tuple ID,
+bit 43 holds the direction and bit 42 holds the high tuple bit.
+Bits 41–0 hold a zero-based packet number. The number
 counts all packets of that tuple across both directions, including
 control packets and previous connections. It restarts with each trial.
 Each remaining eight-byte word is a deterministic function of the
 identifier and its position. A short tail uses the leading bytes of
 that word. The sender includes all bytes in the TCP or UDP checksum.
+
+For a larger stress test use `--verbs-flows 600000` and rebuild both
+sender binaries with the updated `stream_packet.h`. With 28 queues,
+`--reserve-per-queue 24576` allows for the mean of 21,429 tuples per
+queue plus some imbalance. Compare with the 300,000-tuple reference
+separately. Existing trials keep the same wire bytes. Even a single
+tuple at 800 Gb/s for 300 seconds with minimum-size frames uses fewer
+than 2⁴² ordinals. The sender checks this bound before transmitting.
 
 Check `tagged` in `tx.json`. The controller rejects an unexpected sender
 mode. It checks counts and payload byte totals, leaving individual

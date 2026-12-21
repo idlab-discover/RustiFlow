@@ -51,7 +51,7 @@ class StreamsTest(unittest.TestCase):
 int main(void) {
     uint8_t bytes[9014] = {0};
     struct ether_header eth = {0};
-    unsigned ids[] = {0, 1, 299998, 299999};
+    unsigned ids[] = {0, 1, 299998, 299999, 524287, 524288, 524289, 599998, 599999};
     unsigned sizes[] = {82, 83, 91, 1501, 9014};
     for (unsigned j = 0; j < sizeof(ids) / sizeof(*ids); j++) {
         unsigned id = ids[j];
@@ -59,7 +59,8 @@ int main(void) {
             for (unsigned d = 0; d < 2; d++) {
                 struct segment seg = {sizes[k], d, 4, 8, TH_ACK};
                 unsigned n = build_frame(bytes, eth, MIXED_STREAMS, id, seg);
-                tag_payload(bytes, id, seg, (1ULL << 38) + k, n);
+                uint64_t ordinal = k == 4 ? (1ULL << 42) - 1 : (1ULL << 38) + k;
+                tag_payload(bytes, id, seg, ordinal, n);
                 fwrite(bytes, 1, seg.size, stdout);
             }
         }
@@ -77,7 +78,7 @@ int main(void) {
         subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-I", Path(__file__).parent,
                         "-x", "c", "-", "-o", exe], input=source, text=True, check=True)
         frames = BytesIO(subprocess.check_output([exe]))
-        for index in (0, 1, 299998, 299999):
+        for index in (0, 1, 299998, 299999, 524287, 524288, 524289, 599998, 599999):
             tcp = bool(index & 1)
             v6 = bool(index & 2)
             for k, size in enumerate((82, 83, 91, 1501, 9014)):
@@ -92,8 +93,13 @@ int main(void) {
                         pseudo = ip[12:20] + struct.pack("!BBH", 0, ip[9], len(segment))
                     self.assertEqual(checksum(pseudo + segment), 0)
                     payload = segment[20 if tcp else 8:]
-                    tag = (1 << 63) | (index << 44) | (reverse << 43) | (1 << 38) | k
-                    self.assertEqual(payload[:8], struct.pack("!Q", tag))
+                    tag = int.from_bytes(payload[:8], "big")
+                    low_id = (tag >> 44) & ((1 << 19) - 1)
+                    high_id = (tag >> 42) & 1
+                    ordinal = (1 << 42) - 1 if k == 4 else (1 << 38) + k
+                    self.assertEqual((tag >> 63, low_id | (high_id << 19),
+                                      (tag >> 43) & 1, tag & ((1 << 42) - 1)),
+                                     (1, index, reverse, ordinal))
                     if len(payload) >= 16:
                         self.assertTrue(any(payload[8:]))
             if tcp:
@@ -122,7 +128,7 @@ int main(void) {
     unsigned char frame[9014] = {0};
     struct ether_header eth = {0};
     unsigned sizes[] = {77, 244, 749, 1243, 1499, 9014};
-    unsigned ids[] = {3, 0, 1, 2, 55536, 55537, 299998, 299999};
+    unsigned ids[] = {3, 0, 1, 2, 55536, 55537, 299998, 299999, 599996, 599997, 599998, 599999};
     for (unsigned i = 0; i < sizeof(sizes) / sizeof(*sizes); i++)
         for (unsigned j = 0; j < sizeof(ids) / sizeof(*ids); j++)
             for (unsigned r = 0; r < 2; r++) {
@@ -139,7 +145,7 @@ int main(void) {
                         "-x", "c", "-", "-o", exe], input=source, text=True, check=True)
         frames = BytesIO(subprocess.check_output([exe]))
         for size in (77, 244, 749, 1243, 1499, 9014):
-            for index in (3, 0, 1, 2, 55536, 55537, 299998, 299999):
+            for index in (3, 0, 1, 2, 55536, 55537, 299998, 299999, 599996, 599997, 599998, 599999):
                 for reverse in (False, True):
                     frame = frames.read(size)
                     packet = frame[14:]
@@ -285,6 +291,29 @@ int main(void) {
         path.write_text(header + rows.replace("10003", "10002"))
         with self.assertRaisesRegex(ValueError, "unexpected test tuple"):
             csv_summary(path, 4, "mixed-streams")
+
+    def test_digest_distinguishes_high_tuple_ids_in_both_ip_families(self):
+        path = self.directory / "flows.csv"
+        header = ("source_ip,source_port,destination_ip,destination_port,protocol,packet_count,"
+                  "fwd_packet_count,bwd_packet_count,total_ack_flag_count,flow_retransmission_count,"
+                  "fwd_payload_len_total,bwd_payload_len_total,payload_len_total,header_len_total,"
+                  "packet_len_total\n")
+        rows = ("198.18.0.1,9,198.19.0.1,10000,17,1,1,0,0,0,8,0,8,8,36\n"
+                "198.18.0.10,9,198.19.0.1,34473,17,2,1,1,0,0,20,30,50,16,106\n"
+                "2001:db8:19::1,54649,2001:db8:18::9:27c0,9,6,3,2,1,3,0,500,40,540,60,720\n")
+        path.write_text(header + rows)
+        flows = 600_000
+        report = csv_summary(path, flows, "mixed-streams")
+        expected = [0] * (2 * flows)
+        expected[0] = expected[524288] = expected[flows + 524288] = expected[flows - 1] = 1
+        expected[-1] = 2
+        self.assertEqual(report["counts_sha256"], tuple_digest(expected))
+        expected[0], expected[524288], expected[flows + 524288] = 8, 20, 30
+        expected[flows - 1], expected[-1] = 40, 500
+        self.assertEqual(report["payload_sha256"], tuple_digest(expected))
+        self.assertEqual((report["invalid_rows"], report["active_tuples"]), (0, 3))
+        with self.assertRaisesRegex(ValueError, "unexpected test tuple"):
+            csv_summary(path, flows - 1, "mixed-streams")
 
     @patch("benchmark.assess")
     def test_payload_digest_guards_equal_packet_totals(self, assess):

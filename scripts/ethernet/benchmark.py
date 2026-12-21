@@ -22,6 +22,8 @@ from calibrate import (SESSION_PACKETS, STREAM_PROFILES, assess, counters, delta
                        tuple_digest, verbs_device, wire_intervals)
 from gauntlet import NET, SIZES, capture_summary, export_path, frame_mix, start_capture, write_json
 
+MAX_VERBS_FLOWS = 600_000
+
 
 def ssh(host, *cmd):
     return ["ssh", "-oBatchMode=yes", "-oConnectTimeout=5", "--", host, shlex.join(cmd)]
@@ -637,7 +639,8 @@ def parse_args(argv):
     parser.add_argument("--prime", help="sender link-local IPv6 to ping from RX before sampling")
     parser.add_argument("--binary", default="rustiflow", help="executable in the receiver workdir")
     parser.add_argument("--duplex", action="store_true", help="send concurrently in both directions")
-    parser.add_argument("--verbs-flows", type=int, help="use verbs TX with N randomized tuples")
+    parser.add_argument("--verbs-flows", type=int,
+                        help=f"use verbs TX with 1–{MAX_VERBS_FLOWS} randomized tuples")
     parser.add_argument("--verbs-tagged", action="store_true",
                         help="include packet IDs and changing checksummed data in mixed streams or sessions")
     parser.add_argument("--verbs-empw", action="store_true",
@@ -704,9 +707,9 @@ def parse_args(argv):
     if args.verbs_profile != "udp" and not args.verbs_flows:
         parser.error("paired profiles require --verbs-flows")
     if args.verbs_flows is not None:
-        if (not 1 <= args.verbs_flows <= 300000 or (args.cpus and len(args.cpus) > 32)
+        if (not 1 <= args.verbs_flows <= MAX_VERBS_FLOWS or (args.cpus and len(args.cpus) > 32)
                 or args.burst != 1):
-            parser.error("verbs TX requires at most 32 CPUs, 1–300000 tuples and --burst 1")
+            parser.error(f"verbs TX requires at most 32 CPUs, 1–{MAX_VERBS_FLOWS} tuples and --burst 1")
         if args.verbs_profile == "mixed-sessions" and args.active_timeout is not None:
             parser.error("mixed-sessions checks intact TCP sessions and requires the default active timeout")
         if args.verbs_profile in STREAM_PROFILES:

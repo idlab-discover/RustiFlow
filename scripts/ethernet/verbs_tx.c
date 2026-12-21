@@ -268,7 +268,7 @@ int main(int argc, char **argv) {
     }
     mac(argv[2], eth.ether_shost);
     mac(argv[3], eth.ether_dhost);
-    flows = number(argv[5], 1, 300000);
+    flows = number(argv[5], 1, MAX_FLOWS);
     pps = number(argv[6], 1, 1200000000);
     seconds = number(argv[7], 1, 300);
     if (!strcmp(argv[8], "tcp-pairs")) profile = TCP_PAIRS;
@@ -289,6 +289,13 @@ int main(int argc, char **argv) {
     nworkers = argc - first_cpu;
     if (!nworkers || nworkers > MAX_WORKERS || (dynamic && nworkers > flows))
         return 2;
+    // At least 84 wire bytes per frame, plus at most one final batch per
+    // worker. Also guard direct invocations above the controller's 800 Gb/s.
+    uint64_t packet_bound = bytes_per_second * seconds / (ETH_ZLEN + 24) + nworkers * BATCH;
+    if (tagged && packet_bound > (UINT64_C(1) << TAG_ORDINAL_BITS)) {
+        fprintf(stderr, "requested traffic could overflow the packet tag\n");
+        return 2;
+    }
     templates = flows * (profile == UDP ? 1 : 2);
     struct ibv_device **devices = ibv_get_device_list(NULL);
     if (!devices) die("device list");
@@ -304,8 +311,7 @@ int main(int argc, char **argv) {
     struct ibv_pd *pd = ibv_alloc_pd(ctx);
     if (!pd) die("pd");
     size_t slots = dynamic ? nworkers * DEPTH : templates;
-    size_t bytes = slots * stride;
-    uint8_t *buffer = calloc(1, bytes);
+    uint8_t *buffer = calloc(slots, stride);
     if (!buffer) die("packets");
     if (dynamic) {
         payloads = calloc(templates, sizeof(uint64_t));
@@ -315,7 +321,7 @@ int main(int argc, char **argv) {
             build_frame(buffer + i * (size_t)stride, eth, profile, i % flows,
                         (struct segment){size, i >= flows, 1, 1, TH_ACK});
     }
-    mr = ibv_reg_mr(pd, buffer, bytes, 0);
+    mr = ibv_reg_mr(pd, buffer, slots * stride, 0);
     if (!mr) die("register packets");
     int err = pthread_barrier_init(&ready, NULL, nworkers + 1);
     if (err) {

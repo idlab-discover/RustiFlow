@@ -326,6 +326,18 @@ class BenchmarkTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "eth2 requires MTU 4000"):
             prepare(self.args)
 
+    @patch("sys.stderr")
+    def test_verbs_tuple_count_limits(self, _stderr):
+        args = ["--sender", "s", "--receiver", "r", "--tx", "tx", "--rx", "rx",
+                "--workdir", "lab", "--out", "test", "--rate", "200", "--size", "364"]
+        for options in ([], ["--verbs-profile", "mixed-sessions", "--verbs-tagged"]):
+            cmd = [*args, *options, "--verbs-flows"]
+            for n in (1, 300000, 524289, 600000):
+                self.assertEqual(parse_args([*cmd, str(n)]).verbs_flows, n)
+            for n in (0, 600001):
+                with self.subTest(n=n), self.assertRaises(SystemExit):
+                    parse_args([*cmd, str(n)])
+
     def test_stream_minimum_applies_to_numeric_frame_sizes(self):
         from contextlib import redirect_stderr
         import io
