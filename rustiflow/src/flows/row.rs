@@ -103,6 +103,14 @@ fn append_float(output: &mut String, value: f64) {
     let integer = value as i64;
     if value.abs() < EXACT_INTEGER_F64_LIMIT && integer as f64 == value && value != 0.0 {
         push_i64_digits(output, integer);
+    } else if (1e-5..33_554_432.0).contains(&value.abs()) && value.to_bits() & 63 != 0 {
+        // Both formatters use plain decimal in this range. They can break
+        // ties between shortest strings differently. A binary64 needs at
+        // most 17 significant decimal digits, hence at most 21 places here.
+        // A tie would have a reduced denominator dividing 2^22. Below 2^25
+        // a nonzero low six-bit suffix requires a denominator of at least
+        // 2^(52 - 24 - 5) = 2^23, so the closest shortest string is unique.
+        output.push_str(ryu::Buffer::new().format_finite(value));
     } else {
         let _ = write!(output, "{value}");
     }
@@ -128,6 +136,41 @@ pub(crate) use fields;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortest_decimals_keep_display_rounding() {
+        let mut actual = String::new();
+        let mut expected = String::new();
+        let mut check = |x: f64| {
+            actual.clear();
+            expected.clear();
+            append_float(&mut actual, x);
+            write!(expected, "{x}").unwrap();
+            assert_eq!(actual, expected, "bits {:016x}", x.to_bits());
+        };
+        // The two equally close shortest strings for 1 + 2^-17 end in
+        // 12 and 13. Display chooses 13, while Ryū chooses the even digit.
+        let halfway = 1.0 + 1.0 / 131_072.0;
+        check(halfway);
+        check(-halfway);
+        for x in [1e-5_f64, 0.1, 0.5, 1.0, 1000.0, 33_554_432.0] {
+            for bits in (x.to_bits() - 128)..=(x.to_bits() + 128) {
+                check(f64::from_bits(bits));
+                check(-f64::from_bits(bits));
+            }
+        }
+        let mut word = 0x51470d6f2ac90134_u64;
+        for exponent in 1005_u64..=1050 {
+            for trailing in 0..52 {
+                word ^= word << 13;
+                word ^= word >> 7;
+                word ^= word << 17;
+                let bit = 1u64 << trailing;
+                let mantissa = (word & ((1u64 << 52) - 1) & !(bit - 1)) | bit;
+                check(f64::from_bits((exponent << 52) | mantissa));
+            }
+        }
+    }
 
     #[test]
     fn csv_numbers_match_display_at_formatting_boundaries() {

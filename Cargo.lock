@@ -1655,6 +1655,7 @@ dependencies = [
  "pcap-parser",
  "pprof",
  "ratatui",
+ "ryu",
  "serde",
  "tempfile",
  "tokio",
