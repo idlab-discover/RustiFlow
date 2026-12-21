@@ -1,0 +1,4 @@
+{
+    global: rf_gpu_*;
+    local: *;
+};
