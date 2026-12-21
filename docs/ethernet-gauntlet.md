@@ -420,6 +420,23 @@ both the packet rate and export demand. Report these as distinct workloads
 and compare the controller's recorded length against `session_packets`
 in `tx.json`. Omitting the option preserves the 1024-packet workload.
 
+To isolate the cost of changing the advertised TCP window, use
+`--verbs-windows` with `mixed-sessions`. Frame sizes, packet selection,
+sequence numbers and the seven control packets stay the same. The sender
+recalculates the TCP checksum. Compare the selected profile to
+`windows` in `tx.json`.
+
+| Profile | Window per TCP packet |
+| --- | --- |
+| `fixed` (default) | 8192 in both directions |
+| `endpoint` | 8192 from the initiator and 20480 in reverse |
+| `sliding` | Each endpoint's value plus `256 * ((index // 3) % 16)` bytes |
+| `zero` | 8192 in both directions, with zero at packet indices 9, 22, 35 and every 13 packets thereafter |
+
+Packet indices start at zero on each opening SYN and include both
+directions. These profiles exercise feature updates independently of any
+congestion control or peer response to an advertised zero window.
+
 The frame profile applies to data packets. TCP control frames occupy
 64 bytes for IPv4 and 78 for IPv6 including FCS. The generator paces
 actual wire bytes in batches of 32. The controller derives the expected

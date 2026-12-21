@@ -694,6 +694,8 @@ def parse_args(argv):
                         default="udp", help="generate one-way UDP or both IP directions of each tuple")
     parser.add_argument("--verbs-session-packets", type=int, choices=[1 << i for i in range(5, 13)],
                         help="TCP packets per connection including controls in mixed-sessions (default 1024)")
+    parser.add_argument("--verbs-windows", choices=("fixed", "endpoint", "sliding", "zero"),
+                        help="advertised TCP window pattern for mixed-sessions (default fixed)")
     parser.add_argument("--verbs-queues", type=int, choices=range(1, 33), metavar="N",
                         help="divert unicast IP traffic to hardware queues on an isolated receiver")
     parser.add_argument("--verbs-striding", metavar="COUNTxBYTES",
@@ -755,6 +757,8 @@ def parse_args(argv):
         parser.error("paired profiles require --verbs-flows")
     if args.verbs_session_packets is not None and args.verbs_profile != "mixed-sessions":
         parser.error("--verbs-session-packets requires --verbs-profile mixed-sessions")
+    if args.verbs_windows is not None and args.verbs_profile != "mixed-sessions":
+        parser.error("--verbs-windows requires --verbs-profile mixed-sessions")
     if args.verbs_flows is not None:
         if (not 1 <= args.verbs_flows <= MAX_VERBS_FLOWS or (args.cpus and len(args.cpus) > 32)
                 or args.burst != 1):

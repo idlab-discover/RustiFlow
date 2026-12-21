@@ -153,6 +153,8 @@ def assess(case, tx, rx):
             requested = case.get("verbs_session_packets") or SESSION_PACKETS
             if tx.get("session_packets", SESSION_PACKETS) != requested:
                 issues.append("unexpected TCP session length")
+            if tx.get("windows", "fixed") != (case.get("verbs_windows") or "fixed"):
+                issues.append("unexpected TCP window profile")
     elif case.get("pktgen_unshared") or case.get("pktgen_no_timestamp"):
         if not pktgen_flags_match(case, tx.get("reports", {})):
             issues.append("unexpected pktgen flags")
@@ -213,6 +215,8 @@ def send_verbs(case):
         cmd.append("--tagged")
     if case.get("verbs_session_packets"):
         cmd.extend(["--session-packets", str(case["verbs_session_packets"])])
+    if case.get("verbs_windows"):
+        cmd.extend(["--windows", case["verbs_windows"]])
     cmd.extend(map(str, case["cpus"]))
     stats = ["ethtool", "-S", case["tx"]]
     before = counters(subprocess.check_output(stats, text=True))

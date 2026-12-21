@@ -444,7 +444,8 @@ and Mpps with capture off and live. Report RX misses, ring drops where
 applicable and finalized versus sent packets. Label bursts and batched sends.
 
 Use `--verbs-session-packets` with `mixed-sessions` to vary TCP turnover
-on Tier 2. The default remains 1024 packets per connection.
+on Tier 2. The default remains 1024 packets per connection. Use
+`--verbs-windows` to vary the advertised TCP window independently.
 
 The [Tier 2 guide](docs/ethernet-gauntlet.md) covers paced pktgen,
 [long one-way trials with `--refresh-prime-at`](docs/ethernet-gauntlet.md#defaults-and-workload),

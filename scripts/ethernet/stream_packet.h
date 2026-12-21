@@ -14,6 +14,7 @@
 #include <string.h>
 
 enum packet_profile { UDP, TCP_PAIRS, MIXED_PAIRS, MIXED_STREAMS, MIXED_SESSIONS };
+enum window_profile { FIXED_WINDOW, ENDPOINT_WINDOWS, SLIDING_WINDOWS, ZERO_WINDOWS };
 enum { PORTS = 55535, SESSION_PACKETS = 1024, MAX_FLOWS = 600000, TAG_ORDINAL_BITS = 42 };
 _Static_assert(MAX_FLOWS <= (1u << 20), "tuple ID exceeds the payload tag");
 
@@ -55,6 +56,19 @@ static inline struct segment session_segment(unsigned id, uint64_t ordinal, unsi
     return sized_session_segment(id, ordinal, size, reverse, client, server, SESSION_PACKETS);
 }
 
+// Window-only controls leave the random tuple and byte streams unchanged.
+static inline uint16_t advertised_window(enum window_profile profile, unsigned reverse,
+                                         unsigned step) {
+    unsigned base = reverse ? 20480 : 8192;
+    switch (profile) {
+    case ENDPOINT_WINDOWS: return base;
+    case SLIDING_WINDOWS: return base + 256 * ((step / 3) % 16);
+    case ZERO_WINDOWS: return step % 13 == 9 ? 0 : 8192;
+    case FIXED_WINDOW: return 8192;
+    }
+    return 8192;
+}
+
 // Called only on even-sized headers and pseudo-headers. Zero-filled
 // payloads, including those with an odd byte count, add nothing.
 static uint32_t word_sum(const void *data, size_t length) {
@@ -74,8 +88,8 @@ static uint16_t checksum(const void *data, size_t length, uint32_t sum) {
 
 // The caller provides zero-initialized storage. Fixed templates are built
 // once. Dynamic slots can have held a longer header on the previous lap.
-static unsigned build_frame(uint8_t *frame, struct ether_header eth, enum packet_profile profile,
-                            unsigned id, struct segment seg) {
+static unsigned build_window_frame(uint8_t *frame, struct ether_header eth, enum packet_profile profile,
+                                   unsigned id, struct segment seg, uint16_t window) {
     int streams = profile == MIXED_STREAMS || profile == MIXED_SESSIONS;
     unsigned reverse = seg.reverse;
     int tcp = profile == TCP_PAIRS || (profile != UDP && (id & 1));
@@ -124,7 +138,7 @@ static unsigned build_frame(uint8_t *frame, struct ether_header eth, enum packet
     pseudo += proto + length;
     if (tcp) {
         struct tcphdr segment = {.source = src, .dest = dst, .seq = htonl(seg.seq),
-                                 .ack_seq = htonl(seg.ack), .doff = 5, .window = htons(8192),
+                                 .ack_seq = htonl(seg.ack), .doff = 5, .window = htons(window),
                                  .ack = !!(seg.flags & TH_ACK), .syn = !!(seg.flags & TH_SYN),
                                  .fin = !!(seg.flags & TH_FIN)};
         segment.check = checksum(&segment, sizeof(segment), pseudo);
@@ -138,6 +152,11 @@ static unsigned build_frame(uint8_t *frame, struct ether_header eth, enum packet
     }
     memcpy(body, &udp, sizeof(udp));
     return length - sizeof(udp);
+}
+
+static inline unsigned build_frame(uint8_t *frame, struct ether_header eth, enum packet_profile profile,
+                                   unsigned id, struct segment seg) {
+    return build_window_frame(frame, eth, profile, id, seg, 8192);
 }
 
 // The first eight payload bytes identify a complete data packet within

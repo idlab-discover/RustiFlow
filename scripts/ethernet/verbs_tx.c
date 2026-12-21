@@ -38,6 +38,11 @@ static struct ibv_mr *mr;
 static unsigned size, stride, flows, templates, nworkers, seconds;
 static enum packet_profile profile;
 static unsigned session_packets = SESSION_PACKETS;
+static enum window_profile windows;
+static const char *const window_names[] = {
+    [FIXED_WINDOW] = "fixed", [ENDPOINT_WINDOWS] = "endpoint",
+    [SLIDING_WINDOWS] = "sliding", [ZERO_WINDOWS] = "zero"
+};
 static int tagged;
 static struct ether_header eth;
 static uint64_t *payloads;
@@ -209,10 +214,12 @@ static void *send_loop(void *arg) {
                 unsigned id = first + pick / 2, reverse = pick & 1;
                 unsigned bytes = mix[((uint64_t)random_value(&x) * 100) >> 32];
                 struct segment seg;
+                uint16_t window = 8192;
                 if (profile == MIXED_SESSIONS && (id & 1)) {
                     uint64_t ordinal = w->counts[id] + w->counts[id + flows];
                     seg = sized_session_segment(id, ordinal, bytes, reverse, payloads[id],
                                                 payloads[id + flows], session_packets);
+                    window = advertised_window(windows, seg.reverse, ordinal & (session_packets - 1));
                 } else {
                     seg = (struct segment){bytes, reverse, 1 + payloads[id + reverse * flows],
                                            1 + payloads[id + (1 - reverse) * flows], TH_ACK};
@@ -222,7 +229,7 @@ static void *send_loop(void *arg) {
                 unsigned slot = worker * DEPTH + (w->sent + i) % DEPTH;
                 uint8_t *frame = (uint8_t *)mr->addr + (size_t)stride * slot;
                 unsigned index = id + seg.reverse * flows;
-                unsigned length = build_frame(frame, eth, profile, id, seg);
+                unsigned length = build_window_frame(frame, eth, profile, id, seg, window);
                 if (tagged)
                     tag_payload(frame, id, seg, w->counts[id] + w->counts[id + flows], length);
                 payloads[index] += length;
@@ -264,8 +271,10 @@ static void mac(const char *text, uint8_t *dest) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 9 || argc > 12 + MAX_WORKERS) {
-        fprintf(stderr, "verbs_tx DEVICE SRC_MAC DST_MAC FRAME_BYTES FLOWS PPS SECONDS [tcp-pairs|mixed-pairs|mixed-streams|mixed-sessions] [--tagged] [--session-packets N] CPU...\n");
+    if (argc < 9 || argc > 14 + MAX_WORKERS) {
+        fprintf(stderr, "verbs_tx DEVICE SRC_MAC DST_MAC FRAME_BYTES FLOWS PPS SECONDS "
+                        "[tcp-pairs|mixed-pairs|mixed-streams|mixed-sessions] [--tagged] "
+                        "[--session-packets N] [--windows PROFILE] CPU...\n");
         return 2;
     }
     mac(argv[2], eth.ether_shost);
@@ -290,6 +299,18 @@ int main(int argc, char **argv) {
             fprintf(stderr, "session packet count must be a power of two\n");
             return 2;
         }
+        first_cpu += 2;
+    }
+    if (profile == MIXED_SESSIONS && first_cpu + 1 < (unsigned)argc &&
+        !strcmp(argv[first_cpu], "--windows")) {
+        unsigned i = 0;
+        const unsigned n = sizeof(window_names) / sizeof(window_names[0]);
+        while (i < n && strcmp(argv[first_cpu + 1], window_names[i])) i++;
+        if (i == n) {
+            fprintf(stderr, "invalid TCP window profile\n");
+            return 2;
+        }
+        windows = i;
         first_cpu += 2;
     }
     if (dynamic)
@@ -376,9 +397,9 @@ int main(int argc, char **argv) {
         ibv_destroy_cq(w->cq);
     }
     printf("{\"sent\":%" PRIu64 ",\"seconds\":%.9f,\"errors\":0,\"post_batch\":%d,"
-           "\"frames_per_wqe\":%d,\"tagged\":%s,\"session_packets\":%u,\"counts\":[",
+           "\"frames_per_wqe\":%d,\"tagged\":%s,\"session_packets\":%u,\"windows\":\"%s\",\"counts\":[",
            sent, (finish - start) * 1e-9, BATCH, FRAMES_PER_WQE, tagged ? "true" : "false",
-           profile == MIXED_SESSIONS ? session_packets : 0);
+           profile == MIXED_SESSIONS ? session_packets : 0, window_names[windows]);
     for (unsigned j = 0; j < templates; j++)
         printf("%s%" PRIu64, j ? "," : "", workers[0].counts[j]);
     if (payloads) {

@@ -186,15 +186,17 @@ int main(void) {
 #include <stdio.h>
 #include <stdlib.h>
 int main(int argc, char **argv) {
-    if (argc != 2) return 2;
+    if (argc != 3) return 2;
     unsigned packets = (unsigned)atoi(argv[1]);
+    enum window_profile windows = atoi(argv[2]);
     uint8_t frame[360] = {0};
     struct ether_header eth = {0};
     for (unsigned id = 1; id <= 3; id += 2) {
         uint64_t bytes[] = {UINT32_MAX - 100, UINT32_MAX - 90};
         for (unsigned i = 0; i < packets * 2 + 3; i++) {
             struct segment seg = sized_session_segment(id, i, 360, i & 1, bytes[0], bytes[1], packets);
-            bytes[seg.reverse] += build_frame(frame, eth, MIXED_SESSIONS, id, seg);
+            uint16_t window = advertised_window(windows, seg.reverse, i % packets);
+            bytes[seg.reverse] += build_window_frame(frame, eth, MIXED_SESSIONS, id, seg, window);
             fwrite(frame, 1, seg.size < ETH_ZLEN ? ETH_ZLEN : seg.size, stdout);
         }
     }
@@ -203,11 +205,12 @@ int main(int argc, char **argv) {
         exe = self.directory / "sessions"
         subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-I", Path(__file__).parent,
                         "-x", "c", "-", "-o", exe], input=source, text=True, check=True)
-        for packets in (32, 128, SESSION_PACKETS, 4096):
-            with self.subTest(packets=packets):
-                self.check_sessions(BytesIO(subprocess.check_output([exe, str(packets)])), packets)
+        for packets, windows in ((32, 1), (128, 2), (128, 3), (SESSION_PACKETS, 0), (4096, 0)):
+            with self.subTest(packets=packets, windows=windows):
+                wire = subprocess.check_output([exe, str(packets), str(windows)])
+                self.check_sessions(BytesIO(wire), packets, windows)
 
-    def check_sessions(self, frames, packets):
+    def check_sessions(self, frames, packets, windows):
         for version in (4, 6):
             seq = [2**32 - 100, 2**32 - 90]
             for i in range(2 * packets + 3):
@@ -231,6 +234,14 @@ int main(int argc, char **argv) {
                 self.assertEqual(int.from_bytes(body[:2], "big") != 9, bool(direction))
                 self.assertEqual(struct.unpack_from("!IIxB", body, 4),
                                  (seq[direction], seq[1 - direction] if step else 0, flags))
+                window = 8192
+                if windows in (1, 2) and direction:
+                    window = 20480
+                if windows == 2:
+                    window += (step // 3 % 16) * 256
+                if windows == 3 and step % 13 == 9:
+                    window = 0
+                self.assertEqual(int.from_bytes(body[14:16], "big"), window)
                 seq[direction] = (seq[direction] + len(body) - 20 + bool(flags & 3)) % 2**32
         self.assertEqual(frames.read(), b"")
 
@@ -244,6 +255,10 @@ int main(int argc, char **argv) {
                             (sessions, 16), (sessions, 4097), (sessions, 96)]:
             with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 parse_args(args + ["--verbs-session-packets", str(count)])
+        self.assertEqual(parse_args(sessions + ["--verbs-windows", "zero"]).verbs_windows, "zero")
+        for args in (base, base + ["--verbs-profile", "mixed-streams"]):
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                parse_args(args + ["--verbs-windows", "endpoint"])
 
     @patch("calibrate.verbs_device", return_value=Path("test_device"))
     @patch("calibrate.time.sleep")
@@ -251,14 +266,15 @@ int main(int argc, char **argv) {
     def test_turnover_reaches_sender_and_readback(self, run, _sleep, _device):
         case = dict(tx="tx", tx_mac="source", rx_mac="target", rate=200, size="mix-364",
                     verbs_profile="mixed-sessions", verbs_flows=2, verbs_tagged=True,
-                    verbs_session_packets=64, seconds=10, cpus=[3, 5])
+                    verbs_session_packets=64, verbs_windows="sliding", seconds=10, cpus=[3, 5])
         run.side_effect = ["tx_packets_phy: 1",
                            '{"sent":64,"counts":[0,32,0,32],"payload_bytes":[0,28,0,29],'
-                           '"session_packets":64}', "tx_packets_phy: 65"]
+                           '"session_packets":64,"windows":"sliding"}', "tx_packets_phy: 65"]
         with patch.object(Path, "read_bytes", return_value=b"sender"):
             result = send_verbs(case)
         self.assertEqual(run.call_args_list[1].args[0][8:],
-                         ["mixed-sessions", "--tagged", "--session-packets", "64", "3", "5"])
+                         ["mixed-sessions", "--tagged", "--session-packets", "64",
+                          "--windows", "sliding", "3", "5"])
         self.assertEqual((result["tcp_sessions"], result["tcp_handshakes"],
                           result["control_ipv4"], result["payload_bytes"]), (1, 1, 7, 57))
 
@@ -288,6 +304,9 @@ int main(int argc, char **argv) {
         self.assertTrue(assess(shorter, dict(tx, session_packets=64), rx)["qualified"])
         self.assertEqual(assess(case, dict(tx, session_packets=64), rx)["issues"],
                          ["unexpected TCP session length"])
+        sliding = dict(case, verbs_windows="sliding")
+        self.assertEqual(assess(sliding, tx, rx)["issues"], ["unexpected TCP window profile"])
+        self.assertTrue(assess(sliding, dict(tx, windows="sliding"), rx)["qualified"])
         rx["rx_64_bytes_phy"] = 0
         self.assertEqual(assess(case, tx, rx)["issues"], ["frame histogram"])
 
