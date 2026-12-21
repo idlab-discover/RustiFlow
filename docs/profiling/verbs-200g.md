@@ -100,6 +100,66 @@ capture-off windows passed the rate, frame distribution and port
 checks of the controller. Read the capture-off and live counters
 separately in the [paired records](verbs-200g.csv).
 
+An independent replay regenerated the sender's draws and checked all
+**39,447,813 test rows** in those four five-minute files. Its checks
+include direction, packet and byte totals, size moments, TCP flags,
+window totals, retransmissions and handshakes. Of **37,649,141** completed
+TCP rows, only nine ended beyond the file length measured before stop.
+Almost all remaining bytes came from finalizing active flows.
+
+## What changes with the workload
+
+The same CPU release passed the following short controls with zero live
+PAUSE, port misses and discards. The 100k mixed trial ran for 15 s at
+65.266 Mpps. At 300k, 364-byte steady UDP ran for 15 s at 65.102 Mpps,
+mixed MTU frames for 20 s at 16.322 Mpps, and the two CAIDA-derived mixes
+for 13 s each at 26.161 and 35.915 Mpps. UDP and the CAIDA controls were
+untagged. The CAIDA inputs reproduce size distributions only. The 300k
+tagged reference also passed at 145 and 180 Gb/s for 10 s each.
+
+Shortening the TCP session increases both close frequency and packet
+rate at 200 Gb/s. These are individual screens on 300k tuples. CSV used
+12,288 slots per queue. The native Parquet trial used inline projection.
+
+| Trial | TCP packets | Format | Live s | Live Mpps | Finalized | RX misses | Coverage |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| tv256c0 | 256 | CSV | 9 | 65.748 | 591,746,336 | 0 | 100% |
+| tv128c0 | 128 | CSV | 8 | 66.458 | 531,683,360 | 0 | 100% |
+| tv64c0 | 64 | CSV | 7 | 67.905 | 350,677,634 | 124,674,558 | 73.77% |
+| tp64p0 | 64 | Parquet | 7 | 67.904 | 389,777,636 | 85,568,508 | 82.00% |
+
+At 64 packets, the CSV sender completed 3,639,839 TCP sessions in
+seven seconds. This demands about 520k terminal records per second
+before the final active dump. On the newer build with 4,096 slots per
+queue, two runtime workers reached 76.69% and 70.76% in the controls
+bracketing the comparison. Four workers reached 80.47%. Receive-buffer
+misses accounted for the packet deficit in each case. A different
+file format alone did not recover line rate.
+
+## Time to a visible CSV record
+
+Four 15 s trials used `--csv-visibility-ms 5`. For each closed TCP
+session, the final ACK and the file-size probes use the same hardware
+clock. The interval brackets the first observation of the row's newline.
+It excludes active rows exported at shutdown and says nothing about
+durability. All four passed the packet checks with zero live PAUSE and
+misses. The older build measured 300k then 600k and the newer build
+reversed the order.
+
+| Trial | Revision | Closed rows | After stop | p99 ms | Maximum ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| vp300d15n1024i0 | ea72acf4 | 449,957 | 1 | 46.973–52.306 | 3266.625–3271.785 |
+| vp600d15n1024i0 | ea72acf4 | 300,000 | 3 | 77.420–82.685 | 5497.726–5502.797 |
+| vif600d15n1024i0 | 9626b874 | 300,000 | 0 | 102.205–107.424 | 139.842–145.073 |
+| vif300d15n1024i0 | 9626b874 | 449,957 | 0 | 5.451–10.633 | 15.925–21.107 |
+
+Revision `9626b874` flushes residual buffered text when the writer runs
+out of queued chunks. A unit test reproduces the formerly stranded
+short write while the channel stays open. The multi-second tail
+disappeared in these two probes. The 600k p99 increased. The small
+number of runs and intervening commits limit attribution. The long
+series above predates this writer change.
+
 ## Why this worked
 
 Stock uses `compact-biflow`. The matched series first used 4,096 CSV
