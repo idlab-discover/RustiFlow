@@ -160,6 +160,40 @@ disappeared in these two probes. The 600k p99 increased. The small
 number of runs and intervening commits limit attribution. The long
 series above predates this writer change.
 
+## Comparing every field with the recorded frames
+
+A separate one-second diagnostic at 300k preserved every received frame
+in all 28 queues. Capture-off measured 199.819 Gb/s and 65.160 Mpps,
+live 199.464 Gb/s and 65.266 Mpps. Both live ports counted 65,282,017
+frames. The receiver processed and finalized all 65,282,016 test packets
+with zero live missed buffers, discards or PAUSE. These included 150,000
+TCP handshakes and no completed teardowns. The recording used a patched
+dense receiver based on `a2287c05`. Holding the DMA buffers and saving
+24,416,978,680 bytes of PCAPs took 41.01 GiB peak RSS and 53.641 s to stop.
+Use the normal receive path for sustained measurements.
+
+Scalar offline replay of the [recorded queues](verbs-retained.csv)
+matched the live output byte for byte after sorting the 300,000 data
+rows. Their common SHA-256 was
+`1a62a6031d8772ddfda009871d140af1a0319186f91494b4d3fed12a404059b4`.
+An independent frame decoder and calculator verified all 60,900,000
+fields, including 19,200,000 bit-exact checks of ordered floating-point
+arithmetic. The rounding column in the queue table measures distance
+from the mathematical result rounded once. Repeating the specified
+updates in order reproduces the actual output.
+
+The hardware clock regressed 247,825 times between adjacent packets on
+the same queue, by up to 14 µs. Every inversion was across tuples.
+Within each tuple all 64,982,016 successive gaps were positive, with
+a minimum of 5 µs. The queue table reports time in microseconds and
+a conservative lower bound on outstanding arrivals for each queue.
+The observations come from different times and cannot be summed.
+Two separate nine-second recordings of queue zero at 300k and 600k
+extended the field check to 5,538 and 762 complete TCP sessions.
+Those instrumented trials produced PAUSE. The five-minute runs rely
+on sender regeneration and independent record checks, with no raw
+packet retention.
+
 ## Why this worked
 
 Stock uses `compact-biflow`. The matched series first used 4,096 CSV
@@ -199,6 +233,24 @@ restoring their prefix. A burst of misses can therefore force many TCP
 flows onto a more expensive path. The earlier 16-sample implementation
 passed 60 s at 300k but lost packets on `f300` and `d300c`. Always check
 the first creation burst and later close waves separately.
+
+Hardware counters were sampled inside the 28 polling threads in separate
+diagnostic builds of the stock and dense code. In the interior of a
+10 s run at 200 Gb/s, stock retired 1,186 instructions in 4,794 logical
+thread cycles per processed packet, compared with 1,383 in 2,228 for
+dense. IPC rose from 0.247 to 0.621, while missed branches fell from
+4.47 to 4.35 per packet. These counts include polling. The stock run
+also processed streams with holes after losing 339,098,551 packets.
+At the measured 5.191 GHz, 14 physical polling cores have about 1,113
+cycles per offered packet. The two threads per core share that budget.
+
+A separate local RAM experiment on a Ryzen 9 5950X removed packet
+decoding, the NIC and TCP turnover. With 10,700 keys per worker on one
+cache domain, adding seven SMT siblings to seven physical workers
+changed stock throughput from 60.00 to 48.29 Mpps and dense from 57.63
+to 79.88 Mpps. At 3,500 keys per worker both layouts gained from SMT.
+The combined evidence points to shared resources and the hot working
+set. It does not isolate a single load, cache level or bandwidth ceiling.
 
 ## Reproduce and choose a layout
 
