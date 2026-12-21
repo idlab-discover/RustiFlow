@@ -66,6 +66,9 @@ typedef struct {
 #ifdef __cplusplus
 extern "C" {
 #endif
+// Call before creating an engine. Incompatible layouts or semantics must
+// use a new versioned symbol, even if the two structure sizes stay equal.
+int rf_gpu_abi_v1(uint32_t fold_bytes, uint32_t summary_bytes);
 // All calls on the creating thread, zero on success. Each submit is copied
 // before returning. Gather waits for prior submits and returns in ID order.
 // n <= max_batch for submit and gather. Slot zero is valid.

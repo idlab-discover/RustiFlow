@@ -7,6 +7,10 @@ _Static_assert(sizeof(RfFold) == 76 && sizeof(RfJob) == 80 && sizeof(RfSummary) 
                "host/device layout");
 extern const unsigned char _binary_folds_cubin_start[];
 
+int rf_gpu_abi_v1(uint32_t fold_bytes, uint32_t summary_bytes) {
+    return fold_bytes == sizeof(RfFold) && summary_bytes == sizeof(RfSummary) ? 0 : RF_LAYOUT;
+}
+
 typedef struct {
     CUdeviceptr jobs;
     RfJob *host;

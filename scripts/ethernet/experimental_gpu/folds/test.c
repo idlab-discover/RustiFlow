@@ -222,6 +222,9 @@ static void failures(void) {
 }
 
 int main(void) {
+    assert(rf_gpu_abi_v1(sizeof(RfFold), sizeof(RfSummary)) == 0);
+    assert(rf_gpu_abi_v1(sizeof(RfFold) - 1, sizeof(RfSummary)) == RF_LAYOUT);
+    assert(rf_gpu_abi_v1(sizeof(RfFold), sizeof(RfSummary) + 1) == RF_LAYOUT);
     exercise();
     reused_slot();
     failures();

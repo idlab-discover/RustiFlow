@@ -17,6 +17,12 @@ embeds the device module in `librf_gpu.so`. Deploy that library with the
 experimental Rust adapter on a machine with a matching GPU and compatible
 driver. The ordinary Rust build has no CUDA dependency.
 
+Use the library built from the same checkout as the adapter. The
+`rf_gpu_abi_v1` check compares the host request and response sizes before
+device initialization. A change to a field or its meaning requires a new
+versioned entry point. Load only a trusted build. Native code can run as
+soon as the library is opened.
+
 ```sh
 # From the RustiFlow root
 CUDA_HOME=/usr/local/cuda scripts/ethernet/experimental_gpu/folds/build.sh
