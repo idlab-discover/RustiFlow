@@ -151,6 +151,19 @@ The workstation saves a manifest, TX reports, RX deltas and summary JSON in each
   checks coverage across all queues and rejects a bound below an observed
   sample. This measures completion of flow updates, excluding any later
   wait for flow expiry and CSV output.
+- For direct verbs CSV, `--csv-visibility-ms 5` starts a receiver-side
+  thread to sample file size through shutdown. Choose 1–1000 ms. Compare
+  against a run without this extra work. Each `csv-visibility.json` sample
+  contains the hardware clock in microseconds before and after the size
+  query, then the size in bytes. Use the actual clock readings for bounds.
+  Scheduling can make the interval longer than requested.
+  Add `offset_us` to either reading for the time base of CSV timestamps.
+  If a row's newline first fits in sample `j`, the preceding sample's
+  first clock reading and sample `j`'s second reading bracket visibility.
+  Subtract the final packet time for a TCP termination delay. Keep
+  shutdown rows separate because they can remain active until detachment.
+  File size measures visibility through the page cache. It gives no disk
+  durability guarantee.
 - To exercise live CSV writing, try `--seconds 30 --active-timeout 4`.
   RustiFlow expires an active flow once its age in whole seconds is greater
   than the threshold. Each packet belongs to one finalized record. The

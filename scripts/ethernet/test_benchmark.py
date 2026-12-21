@@ -9,8 +9,9 @@ from threading import Event
 import unittest
 from unittest.mock import MagicMock, call, patch
 
-from benchmark import (age_summary, campaign, latency_summary, ordering_summary, parse_args, place_receiver, prepare,
-                       refresh_prime, send_load, striding_summary, synchronized_senders, trial)
+from benchmark import (age_summary, campaign, csv_visibility, latency_summary, ordering_summary, parse_args,
+                       place_receiver, prepare, refresh_prime, sample_csv, send_load, striding_summary,
+                       synchronized_senders, trial, watch_csv)
 
 
 class BenchmarkTest(unittest.TestCase):
@@ -20,6 +21,56 @@ class BenchmarkTest(unittest.TestCase):
         self.args = parse_args(["--sender", "sender", "--receiver", "receiver",
                                 "--tx", "eth1", "--rx", "eth2", "--workdir", "lab",
                                 "--out", str(Path(tmp.name) / "results"), "--rate", "800"])
+
+    def test_csv_visibility_requires_live_verbs_and_csv(self):
+        argv = ["--sender", "s", "--receiver", "r", "--tx", "t", "--rx", "r",
+                "--workdir", "dir", "--out", "out", "--rate", "200", "--csv-visibility-ms"]
+        verbs = ["--verbs-queues", "2"]
+        self.assertEqual(parse_args(argv + ["5"] + verbs).csv_visibility_ms, 5)
+        for options in (["5"], ["5", "--calibrate-only"] + verbs, ["5", "--export", "parquet"] + verbs,
+                        ["0"] + verbs, ["1001"] + verbs):
+            with patch("sys.stderr"), self.assertRaises(SystemExit):
+                parse_args(argv + options)
+
+    @patch("benchmark.time.clock_gettime_ns")
+    def test_clock_brackets_cover_only_monotonic_file_growth(self, read):
+        path = self.args.out.with_suffix(".csv")
+        path.write_bytes(b"abc")
+        read.side_effect = [1000, 2999, 3000, 4999, 5000, 4000, 3000, 5000, 6000, 7000]
+        samples = []
+        sample_csv(samples, path, -29)
+        sample_csv(samples, path, -29)
+        with self.assertRaisesRegex(RuntimeError, "decreased"):
+            sample_csv(samples, path, -29)
+        with self.assertRaisesRegex(RuntimeError, "decreased"):
+            sample_csv(samples, path, -29)
+        path.write_bytes(b"ab")
+        with self.assertRaisesRegex(RuntimeError, "decreased"):
+            sample_csv(samples, path, -29)
+        self.assertEqual(samples, [[1, 2, 3], [3, 4, 3]])
+        self.assertEqual(read.call_args_list, [call(-29)] * 10)
+
+    def test_csv_visibility_uses_the_receivers_calibration_and_final_size(self):
+        rows = [[10, 11, 0], [20, 21, 100]]
+        log = "Hardware clock offset_us=-19 read_window_us=3\n"
+        self.assertEqual(csv_visibility(rows, log, 100),
+                         dict(offset_us=-19, read_window_us=3, samples=rows))
+        for data, text, size in [(rows, "", 100), (rows, log * 2, 100), (rows, log, 90), ([], log, 100)]:
+            with self.assertRaises(RuntimeError):
+                csv_visibility(data, text, size)
+
+    @patch("benchmark.time.clock_gettime_ns", return_value=42000)
+    def test_csv_probe_stays_open_during_flush(self, read):
+        path = self.args.out.with_suffix(".csv")
+        path.touch()
+        with patch("benchmark.NET") as net, patch.object(Path, "open") as device:
+            net.__truediv__.return_value.__truediv__.return_value.iterdir.return_value = [Path("ptp0")]
+            device.return_value.__enter__.return_value.fileno.return_value = 3
+            with watch_csv("rx", path, 1000) as samples:
+                with open(path, "wb") as stream:
+                    stream.write(b"row\n")
+        self.assertEqual((samples[0], samples[-1]), ([42, 42, 0], [42, 42, 4]))
+        read.assert_called_with(-29)
 
     @patch("benchmark.query")
     def test_selects_sender_workers_on_a_capable_pair(self, query):

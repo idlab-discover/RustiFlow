@@ -446,6 +446,8 @@ applicable and finalized versus sent packets. Label bursts and batched sends.
 Use `--verbs-session-packets` with `mixed-sessions` to vary TCP turnover
 on Tier 2. The default remains 1024 packets per connection. Use
 `--verbs-windows` to vary the advertised TCP window independently.
+With direct receive, add `--csv-visibility-ms 5` to measure when
+completed rows become visible to a local reader.
 
 The [Tier 2 guide](docs/ethernet-gauntlet.md) covers paced pktgen,
 [long one-way trials with `--refresh-prime-at`](docs/ethernet-gauntlet.md#defaults-and-workload),

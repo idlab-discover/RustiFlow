@@ -204,6 +204,49 @@ def observe_window(case, export=None):
     return data
 
 
+def sample_csv(samples, path, clock_id):
+    """Bracket a visible file size using the same clock as the RX timestamps."""
+    before = time.clock_gettime_ns(clock_id) // 1_000
+    size = path.stat().st_size
+    after = time.clock_gettime_ns(clock_id) // 1_000
+    if after < before or (samples and (samples[-1][1] > before or samples[-1][2] > size)):
+        raise RuntimeError("hardware clock or CSV size decreased")
+    samples.append([before, after, size])
+
+
+@contextmanager
+def watch_csv(interface, path, interval_ms):
+    clocks = list((NET / interface / "device/ptp").iterdir())
+    if len(clocks) != 1:
+        raise RuntimeError("expected one hardware clock for CSV visibility")
+    samples = []
+    done = Event()
+    with (Path("/dev") / clocks[0].name).open("rb") as device:
+        clock = (~device.fileno() << 3) | 3  # Linux FD_TO_CLOCKID
+
+        def watch():
+            while not done.wait(interval_ms / 1000):
+                sample_csv(samples, path, clock)
+
+        sample_csv(samples, path, clock)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(watch)
+            try:
+                yield samples
+            finally:
+                done.set()
+                pending.result()
+        sample_csv(samples, path, clock)
+
+
+def csv_visibility(samples, log, size):
+    offsets = re.findall(r"Hardware clock offset_us=(-?\d+) read_window_us=(\d+)", log)
+    if len(offsets) != 1 or len(samples) < 2 or samples[-1][2] != size:
+        raise RuntimeError("missing CSV visibility calibration or final size")
+    offset, window = map(int, offsets[0])
+    return dict(offset_us=offset, read_window_us=window, samples=samples)
+
+
 def receive(case):
     work = Path(__file__).resolve().parent
     os.environ["RUSTIFLOW_EBPF_DIR"] = str(work)
@@ -235,11 +278,14 @@ def receive(case):
                               out=Path(tempfile.mkdtemp(dir=work, prefix="trial-")))
     print(f"Receiver artifacts: {args.out}", file=sys.stderr)
     placement = {}
-    with ExitStack() as cleanup:
+    # Keep the optional file observer alive while the receiver flushes.
+    with ExitStack() as probes, ExitStack() as cleanup:
         child = start_capture(args, cleanup)
         if case.get("rx_cpus") or case.get("separate_aux") or case.get("poll_nice") is not None:
             placement = place_receiver(child.pid, args.verbs_queues, case.get("rx_cpus"),
                                        case.get("separate_aux"), case.get("poll_nice"))
+        if interval := case.get("csv_visibility_ms"):
+            visible = probes.enter_context(watch_csv(args.rx, export_path(args), interval))
         window = observe_window(case, export_path(args))
         live_bytes = export_path(args).stat().st_size
     summary = capture_summary(args)
@@ -249,8 +295,10 @@ def receive(case):
     if bool(case.get("verbs_queues")) != ("received_frames" in summary):
         raise RuntimeError("unexpected capture backend")
     if (case.get("latency") or case.get("reorder_ns") or case.get("verbs_striding")
-            or case.get("parquet_queue_capacity")):
+            or case.get("parquet_queue_capacity") or interval):
         log = (args.out / "capture.log").read_text(errors="replace")
+    if interval:
+        summary["csv_visibility"] = csv_visibility(visible, log, summary["export_bytes"])
     if capacity := case.get("parquet_queue_capacity"):
         observed = re.findall(r"Parquet projection queue capacity=(\d+) per shard", log)
         if observed != [str(capacity)]:
@@ -528,6 +576,8 @@ def summarize(case, out, tx, rx, metrics, refresh=None):
         summary["issues"].append("reverse prime refresh failed or finished late")
         summary["qualified"] = False
     if metrics is not None:
+        if case.get("csv_visibility_ms"):
+            write_json(out / "csv-visibility.json", metrics.pop("csv_visibility"))
         if case.get("projection") == "parquet":
             from parquet_readback import checked_projection
             with checked_projection(case, out, metrics, ssh) as fields:
@@ -722,6 +772,8 @@ def parse_args(argv):
                         help="also bound the feature age of every update group on verbs ingress")
     parser.add_argument("--wire-samples", action="store_true",
                         help="record physical RX counters about once per second in both windows")
+    parser.add_argument("--csv-visibility-ms", type=int, metavar="MS",
+                        help="sample CSV file size against the RX hardware clock through shutdown")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--calibrate-only", action="store_true")
     mode.add_argument("--require-complete", action="store_true",
@@ -810,6 +862,10 @@ def parse_args(argv):
             parser.error("--refresh-prime-at requires --prime and a one-way live trial")
         if not 0 < args.refresh_prime_at < args.seconds:
             parser.error("--refresh-prime-at must fall inside the live window")
+    if args.csv_visibility_ms is not None:
+        if (not args.verbs_queues or args.projection != "csv" or args.calibrate_only
+                or not 1 <= args.csv_visibility_ms <= 1000):
+            parser.error("--csv-visibility-ms requires live direct verbs CSV and 1 to 1000 ms")
     if args.repeat < 1:
         parser.error("--repeat must be positive")
     return args
