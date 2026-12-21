@@ -15,6 +15,7 @@
 
 enum packet_profile { UDP, TCP_PAIRS, MIXED_PAIRS, MIXED_STREAMS, MIXED_SESSIONS };
 enum window_profile { FIXED_WINDOW, ENDPOINT_WINDOWS, SLIDING_WINDOWS, ZERO_WINDOWS };
+enum option_profile { NO_OPTIONS, MSS_OPTIONS, TIMESTAMP_OPTIONS };
 enum { PORTS = 55535, SESSION_PACKETS = 1024, MAX_FLOWS = 600000, TAG_ORDINAL_BITS = 42 };
 _Static_assert(MAX_FLOWS <= (1u << 20), "tuple ID exceeds the payload tag");
 
@@ -86,23 +87,68 @@ static uint16_t checksum(const void *data, size_t length, uint32_t sum) {
     return htons(~sum);
 }
 
-// The caller provides zero-initialized storage. Fixed templates are built
-// once. Dynamic slots can have held a longer header on the previous lap.
-static unsigned build_window_frame(uint8_t *frame, struct ether_header eth, enum packet_profile profile,
-                                   unsigned id, struct segment seg, uint16_t window) {
+// MSS advertises the IP MTU less the fixed headers. The optional TS
+// clock ticks once per sent packet in each direction and echoes the
+// peer's latest tick. An opening SYN never echoes a previous connection.
+static inline unsigned write_options(uint8_t *p, enum option_profile options, unsigned mtu,
+                                     int v6, uint8_t flags, uint32_t sent, uint32_t received) {
+    uint8_t *start = p;
+    if (flags & TH_SYN) {
+        uint16_t mss = htons(mtu - (v6 ? 60 : 40));
+        p[0] = 2;
+        p[1] = 4;
+        memcpy(p + 2, &mss, sizeof(mss));
+        p += 4;
+    }
+    if (options == TIMESTAMP_OPTIONS) {
+        // SACK permitted on SYN, otherwise two NOPs for alignment.
+        p[0] = flags & TH_SYN ? 4 : 1;
+        p[1] = flags & TH_SYN ? 2 : 1;
+        p[2] = 8;
+        p[3] = 10;
+        uint32_t times[] = {htonl(sent + 1), flags & TH_ACK ? htonl(received) : 0};
+        memcpy(p + 4, times, sizeof(times));
+        p += 12;
+        if (flags & TH_SYN) {
+            const uint8_t scale[] = {1, 3, 3, 7};
+            memcpy(p, scale, sizeof(scale));
+            p += sizeof(scale);
+        }
+    }
+    return p - start;
+}
+
+static inline unsigned max_stream_header(enum option_profile options) {
+    return 74 + (options == TIMESTAMP_OPTIONS ? 20 : options == MSS_OPTIONS ? 4 : 0);
+}
+
+// Use zero-initialized storage at least max_stream_header(options) bytes
+// for dynamic slots. A previous lap may have left a longer TCP header.
+// Extend only pure control frames. Data options displace payload bytes.
+static inline unsigned build_option_frame(uint8_t *frame, struct ether_header eth,
+                                          enum packet_profile profile, unsigned id,
+                                          struct segment *seg, uint16_t window,
+                                          enum option_profile options, unsigned mtu,
+                                          uint32_t sent, uint32_t received) {
     int streams = profile == MIXED_STREAMS || profile == MIXED_SESSIONS;
-    unsigned reverse = seg.reverse;
+    unsigned reverse = seg->reverse;
     int tcp = profile == TCP_PAIRS || (profile != UDP && (id & 1));
     int v6 = streams && (id & 2);
     unsigned proto = tcp ? IPPROTO_TCP : IPPROTO_UDP;
     uint16_t port = 10000 + id % PORTS;
     uint16_t src = htons(reverse ? port : 9), dst = htons(reverse ? 9 : port);
     if (streams)
-        memset(frame, 0, sizeof(eth) + sizeof(struct ip6_hdr) + sizeof(struct tcphdr));
+        memset(frame, 0, max_stream_header(options));
+    unsigned extra = 0;
+    if (profile == MIXED_SESSIONS && tcp && options != NO_OPTIONS) {
+        unsigned base = v6 ? 74 : 54;
+        extra = write_options(frame + base, options, mtu, v6, seg->flags, sent, received);
+        if (seg->size == base) seg->size += extra;
+    }
     eth.ether_type = htons(v6 ? ETHERTYPE_IPV6 : ETHERTYPE_IP);
     memcpy(frame, &eth, sizeof(eth));
     uint8_t *body = frame + sizeof(eth);
-    unsigned length = seg.size - sizeof(eth);
+    unsigned length = seg->size - sizeof(eth);
     uint32_t pseudo;
     if (v6) {
         // One address pair per tuple for address-only IPv6 RSS.
@@ -137,13 +183,15 @@ static unsigned build_window_frame(uint8_t *frame, struct ether_header eth, enum
     }
     pseudo += proto + length;
     if (tcp) {
-        struct tcphdr segment = {.source = src, .dest = dst, .seq = htonl(seg.seq),
-                                 .ack_seq = htonl(seg.ack), .doff = 5, .window = htons(window),
-                                 .ack = !!(seg.flags & TH_ACK), .syn = !!(seg.flags & TH_SYN),
-                                 .fin = !!(seg.flags & TH_FIN)};
+        struct tcphdr segment = {.source = src, .dest = dst, .seq = htonl(seg->seq),
+                                 .ack_seq = htonl(seg->ack), .doff = 5 + extra / 4,
+                                 .window = htons(window),
+                                 .ack = !!(seg->flags & TH_ACK), .syn = !!(seg->flags & TH_SYN),
+                                 .fin = !!(seg->flags & TH_FIN)};
+        if (extra) pseudo += word_sum(body + sizeof(segment), extra);
         segment.check = checksum(&segment, sizeof(segment), pseudo);
         memcpy(body, &segment, sizeof(segment));
-        return length - sizeof(segment);
+        return length - sizeof(segment) - extra;
     }
     struct udphdr udp = {.source = src, .dest = dst, .len = htons(length)};
     if (streams) {
@@ -152,6 +200,12 @@ static unsigned build_window_frame(uint8_t *frame, struct ether_header eth, enum
     }
     memcpy(body, &udp, sizeof(udp));
     return length - sizeof(udp);
+}
+
+static inline unsigned build_window_frame(uint8_t *frame, struct ether_header eth,
+                                          enum packet_profile profile, unsigned id,
+                                          struct segment seg, uint16_t window) {
+    return build_option_frame(frame, eth, profile, id, &seg, window, NO_OPTIONS, 0, 0, 0);
 }
 
 static inline unsigned build_frame(uint8_t *frame, struct ether_header eth, enum packet_profile profile,
@@ -183,9 +237,9 @@ static inline void tag_payload(uint8_t *frame, unsigned id, struct segment seg, 
 
     // build_frame has already checksummed the headers and pseudo-header
     // for a zero body. Include every data byte, padding an odd tail only
-    // in the checksum. These fixed headers end 4 (TCP) or 2 (UDP) bytes
-    // after their checksum field.
-    uint8_t *field = body - ((id & 1) ? 4 : 2);
+    // in the checksum. Locate the field from the start of TCP or UDP
+    // so a variable TCP data offset cannot move it into the options.
+    uint8_t *field = frame + ETH_HLEN + ((id & 2) ? 40 : 20) + ((id & 1) ? 16 : 6);
     uint16_t old;
     memcpy(&old, field, sizeof(old));
     uint32_t sum = 0xffff - ntohs(old);

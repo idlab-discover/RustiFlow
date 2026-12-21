@@ -125,7 +125,7 @@ in qualified trials. It does not enforce a zero-PAUSE criterion.
 | `tuples`, `extension` | 30k–300k UDP and mixed sessions, then 400k–600k mixed sessions |
 | `frames` | Fixed 364, CAIDA A and B, MTU and continuous streams. The CAIDA mixes include data frames too small for tags. |
 | `turnover`, `sessions` | One- and three-second active timeout controls or 1024 down to 64 packets per TCP session |
-| `windows`, `visibility` | Window-only variations or 5 ms file size probes |
+| `windows`, `options`, `visibility` | Advertised windows, TCP header variations or 5 ms file size probes |
 | `retention` | Longer 100k mixed and 300k UDP controls |
 | `sustain` | 60 seconds and two 300-second runs at each of 300k and 600k |
 | `packet-rate` | Higher packet rates with fixed frames down to 172 bytes. Keep these separate from `mix-364`. |
@@ -491,8 +491,29 @@ Packet indices start at zero on each opening SYN and include both
 directions. These profiles exercise feature updates independently of any
 congestion control or peer response to an advertised zero window.
 
-The frame profile applies to data packets. TCP control frames occupy
-64 bytes for IPv4 and 78 for IPv6 including FCS. The generator paces
+Use `--verbs-tcp-options` to vary the TCP header layout independently.
+Rebuild the sender and use the matching controller on both machines.
+For example, add `--verbs-tcp-options timestamp --verbs-windows fixed`
+to a tagged `mixed-sessions` pair with `--size mix-364`. Check the
+selected profile against `tcp_options` in `tx.json`.
+
+| TCP option profile | TCP bytes on SYN or SYN-ACK / later | IPv4 control bytes on SYN / later | IPv6 control bytes on SYN / later |
+| --- | ---: | ---: | ---: |
+| `none` (default) | 20 / 20 | 64 / 64 | 78 / 78 |
+| `mss` | 24 / 20 | 64 / 64 | 82 / 78 |
+| `timestamp` | 40 / 32 | 78 / 70 | 98 / 90 |
+
+Control sizes include Ethernet padding and FCS. The timestamp profile
+includes MSS, SACK permitted and window scaling on SYNs. Each endpoint
+advances a logical clock per transmission and echoes the previous peer
+tick. These values exercise the parser independently of the timestamps
+used to measure arrival. Data frames keep the sampled length, so TCP
+timestamps displace 12 payload bytes. This requires frames of at least
+91 bytes, or 98 when tagged. Both CAIDA profiles contain smaller frames.
+The controller checks directional header totals, extrema and payload
+accounting on the full CSV and projected Parquet rows.
+
+The frame profile applies to data packets. The generator paces
 actual wire bytes in batches of 32. The controller derives the expected
 control proportion from each tuple's TX count, including incomplete
 connections. It checks the resulting rate, mean size and histogram.

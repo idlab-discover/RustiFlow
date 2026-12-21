@@ -34,9 +34,10 @@ class ParquetReadbackTest(unittest.TestCase):
             with self.subTest(extra=extra), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 parse_args([*base, *extra])
 
-    def make_source(self, width=203):
+    def make_source(self, width=203, **overrides):
         values = dict(source_ip="'198.18.0.1'", destination_ip="'198.19.0.1'", protocol=17,
                       source_port=9, destination_port=10000, packet_count=17)
+        values.update(overrides)
         columns = list(FIELDS) + [f"field{i}" for i in range(width - len(FIELDS))]
         fields = ", ".join(f"{values.get(c, 0)} AS {c}" for c in columns)
         with duckdb.connect() as db:
@@ -57,6 +58,16 @@ class ParquetReadbackTest(unittest.TestCase):
         self.assertEqual(self.metrics["parquet_schema_sha256"], fingerprint)
         self.assertEqual((self.out / "flows.parquet").read_bytes(), self.source.read_bytes())
         self.assertFalse(fields.exists())
+
+    def test_partial_session_header_lengths_survive_projection(self):
+        self.make_source(protocol=6, destination_port=10001, packet_count=2, fwd_packet_count=1,
+                         bwd_packet_count=1, total_syn_flag_count=2, total_ack_flag_count=1,
+                         flow_expire_cause="'Exporter Shutdown'", header_len_total=48, packet_len_total=88,
+                         fwd_header_len_total=24, bwd_header_len_total=24, header_len_min=24, header_len_max=24)
+        with checked_projection(self.case, self.out, self.metrics, self.ssh) as fields:
+            for profile in ("mss", "timestamp", "none"):
+                result = csv_summary(fields, 2, "mixed-sessions", tcp_options=profile)
+                self.assertEqual(result["invalid_rows"], int(profile != "mss"))
 
     def test_transfer_mismatch_never_publishes_a_file(self):
         self.make_source()

@@ -325,19 +325,22 @@ def receive(case):
     else:
         summary.update(csv_summary(export_path(args), case.get("verbs_flows"),
                                    case.get("verbs_profile", "udp"), args.active_timeout,
-                                   case.get("verbs_session_packets") or SESSION_PACKETS))
+                                   case.get("verbs_session_packets") or SESSION_PACKETS,
+                                   case.get("verbs_tcp_options")))
     summary.update(remote_dir=str(args.out),
                    binary_sha256=hashlib.sha256(Path(args.binary).read_bytes()).hexdigest())
     print(json.dumps(summary))
 
 
-def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets=SESSION_PACKETS):
+def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets=SESSION_PACKETS,
+                tcp_options=None):
     total = test = 0
     test_rows = active_rows = active_packets = 0
     paired = profile != "udp"
     counts = [0] * ((flows or 0) * (2 if paired else 1))
     streams = profile in STREAM_PROFILES
     sessions = profile == "mixed-sessions"
+    check_options = sessions and tcp_options in ("mss", "timestamp")
     terminated = handshakes = 0
     payloads = [0] * len(counts) if streams else []
     peers = {"198.19.0.1", "2001:db8:19::1"} if streams else {"198.19.0.1"}
@@ -351,6 +354,9 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
         dport = header.index("destination_port")
         if active_timeout is not None or sessions:
             cause = header.index("flow_expire_cause")
+        if check_options:
+            fwd_header, bwd_header, minimum, maximum = [header.index(k) for k in (
+                "fwd_header_len_total", "bwd_header_len_total", "header_len_min", "header_len_max")]
         if sessions:
             handshake, style, syn, fin = [header.index(k) for k in (
                 "tcp_handshake_completed", "tcp_close_style", "total_syn_flag_count",
@@ -429,10 +435,20 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
                         payloads[index] += fb
                         payloads[flows + index] += bb
                         transport = packets * (20 if tcp else 8)
+                        if check_options and tcp:
+                            # SYN leads each direction, even for incomplete handshakes.
+                            normal, syn_size = (20, 24) if tcp_options == "mss" else (32, 40)
+                            excess = syn_size - normal
+                            transport = packets * normal + min(2, packets) * excess
+                            bad_lengths = (
+                                float(row[fwd_header]) != forward * normal + excess
+                                or float(row[bwd_header]) != backward * normal + (packets >= 2) * excess
+                                or float(row[minimum]) != (syn_size if packets <= 2 else normal)
+                                or float(row[maximum]) != syn_size)
                         expected = fb + bb + transport + packets * (40 if v6 else 20)
-                        bad_lengths = ((not controls and (fb < forward or bb < backward))
-                                       or fb + bb < packets - controls or float(row[data]) != fb + bb
-                                       or float(row[headers]) != transport or float(row[lengths]) != expected)
+                        bad_lengths |= ((not controls and (fb < forward or bb < backward))
+                                        or fb + bb < packets - controls or float(row[data]) != fb + bb
+                                        or float(row[headers]) != transport or float(row[lengths]) != expected)
                     if (bad_session or bad_lengths or row[proto] != ("6" if tcp else "17")
                             or forward + backward != packets or int(row[ack]) != expected_ack
                             or int(row[retx]) != (repeats if tcp else 0)):
@@ -583,7 +599,8 @@ def summarize(case, out, tx, rx, metrics, refresh=None):
             with checked_projection(case, out, metrics, ssh) as fields:
                 metrics.update(csv_summary(fields, case.get("verbs_flows"),
                                            case.get("verbs_profile", "udp"), case.get("active_timeout"),
-                                           case.get("verbs_session_packets") or SESSION_PACKETS))
+                                           case.get("verbs_session_packets") or SESSION_PACKETS,
+                                           case.get("verbs_tcp_options")))
         summary.update(metrics, sent=tx["sent"], coverage=metrics["exported"] / tx["sent"])
         if "received_frames" in metrics:
             # Raw receive queues bypass the kernel netdev counters.
@@ -746,6 +763,8 @@ def parse_args(argv):
                         help="TCP packets per connection including controls in mixed-sessions (default 1024)")
     parser.add_argument("--verbs-windows", choices=("fixed", "endpoint", "sliding", "zero"),
                         help="advertised TCP window pattern for mixed-sessions (default fixed)")
+    parser.add_argument("--verbs-tcp-options", choices=("none", "mss", "timestamp"),
+                        help="TCP options for mixed-sessions (default none)")
     parser.add_argument("--verbs-queues", type=int, choices=range(1, 33), metavar="N",
                         help="divert unicast IP traffic to hardware queues on an isolated receiver")
     parser.add_argument("--verbs-striding", metavar="COUNTxBYTES",
@@ -811,6 +830,12 @@ def parse_args(argv):
         parser.error("--verbs-session-packets requires --verbs-profile mixed-sessions")
     if args.verbs_windows is not None and args.verbs_profile != "mixed-sessions":
         parser.error("--verbs-windows requires --verbs-profile mixed-sessions")
+    if args.verbs_tcp_options is not None and args.verbs_profile != "mixed-sessions":
+        parser.error("--verbs-tcp-options requires --verbs-profile mixed-sessions")
+    if args.verbs_tcp_options == "timestamp":
+        minimum = 98 if args.verbs_tagged else 91
+        if min(n for n, _ in sizes) < minimum:
+            parser.error(f"TCP timestamps require data frames >= {minimum} bytes")
     if args.verbs_flows is not None:
         if (not 1 <= args.verbs_flows <= MAX_VERBS_FLOWS or (args.cpus and len(args.cpus) > 32)
                 or args.burst != 1):

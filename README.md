@@ -451,7 +451,8 @@ applicable and finalized versus sent packets. Label bursts and batched sends.
 
 Use `--verbs-session-packets` with `mixed-sessions` to vary TCP turnover
 on Tier 2. The default remains 1024 packets per connection. Use
-`--verbs-windows` to vary the advertised TCP window independently.
+`--verbs-windows` to vary the advertised TCP window independently or
+`--verbs-tcp-options timestamp` to change the TCP header lengths.
 With direct receive, add `--csv-visibility-ms 5` to measure when
 completed rows become visible to a local reader.
 

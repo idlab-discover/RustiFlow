@@ -19,19 +19,40 @@ SESSION_PACKETS = 1024
 PRIORITY_DISCARD = re.compile(r"rx_prio\d+_(?:buf|cong)_discard")
 
 
-def session_totals(counts, session_packets=SESSION_PACKETS):
+def session_totals(counts, session_packets=SESSION_PACKETS, tcp_options=None):
     """Derive control-frame counts from TX counts, including unfinished sessions."""
     flows = len(counts) // 2
     controls = [0, 0]
+    syns = [0, 0]
     sessions = handshakes = 0
     for i in range(1, flows, 2):
         complete, tail = divmod(counts[i] + counts[flows + i], session_packets)
         sessions += complete
         handshakes += complete + (tail >= 3)
-        controls[bool(i & 2)] += 7 * complete + min(3, tail) + max(0, tail - (session_packets - 4))
-    return dict(tcp_sessions=sessions, tcp_handshakes=handshakes,
-                control_ipv4=controls[0], control_ipv6=controls[1])
+        v6 = bool(i & 2)
+        controls[v6] += 7 * complete + min(3, tail) + max(0, tail - (session_packets - 4))
+        syns[v6] += 2 * complete + min(2, tail)
+    totals = dict(tcp_sessions=sessions, tcp_handshakes=handshakes,
+                  control_ipv4=controls[0], control_ipv6=controls[1])
+    if tcp_options in ("mss", "timestamp"):
+        totals.update(syn_ipv4=syns[0], syn_ipv6=syns[1])
+    return totals
 
+
+def control_frames(tx, tcp_options):
+    """Ethernet bytes including FCS and packet share of each control size."""
+    if not tx["sent"]:
+        return []
+    sizes = {"mss": (4, 0), "timestamp": (20, 12)}
+    syn_extra, other_extra = sizes.get(tcp_options, (0, 0))
+    frames = []
+    for family, base in (("ipv4", 58), ("ipv6", 78)):
+        controls = tx.get("control_" + family, 0)
+        syns = tx.get("syn_" + family, 0)
+        for count, extra in ((syns, syn_extra), (controls - syns, other_extra)):
+            if count:
+                frames.append((max(64, base + extra), count / tx["sent"]))
+    return frames
 
 
 def counters(raw):
@@ -84,18 +105,15 @@ def wire_intervals(samples):
     return intervals
 
 
-def check_histogram(size, rx, control4=0, control6=0):
+def check_histogram(size, rx, controls=()):
     """Match mlx5 physical size buckets, coalescing bins shared by two IMIX sizes."""
     bins = {64: "64", 127: "65_to_127", 255: "128_to_255", 511: "256_to_511",
             1023: "512_to_1023", 1518: "1024_to_1518", 2047: "1519_to_2047",
             4095: "2048_to_4095", 8191: "4096_to_8191", 10239: "8192_to_10239"}
     expected = {}
-    data_share = 1 - control4 - control6
+    data_share = 1 - sum(share for _, share in controls)
     shares = [(frame, share * data_share) for frame, share in frame_mix(size)]
-    if control4:
-        shares.append((64, 100 * control4))
-    if control6:
-        shares.append((78, 100 * control6))
+    shares.extend((frame, 100 * share) for frame, share in controls)
     for frame, share in shares:
         bucket = next(label for upper, label in bins.items() if frame <= upper)
         key = f"rx_{bucket}_bytes_phy"
@@ -135,10 +153,11 @@ def assess(case, tx, rx):
     gbps = (rx["rx_bytes_phy"] + 20 * received) * 8e-9 / elapsed
     mpps = received / elapsed / 1e6
     issues = []
-    control4 = tx.get("control_ipv4", 0) / sent if sent else 0
-    control6 = tx.get("control_ipv6", 0) / sent if sent else 0
-    mean = (wire_bytes(case["size"]) * (1 - control4 - control6) + 84 * control4 + 98 * control6)
-    if not check_histogram(case["size"], rx, control4, control6):
+    options = case.get("verbs_tcp_options") or "none"
+    controls = control_frames(tx, options)
+    mean = wire_bytes(case["size"]) * (1 - sum(share for _, share in controls))
+    mean += sum((frame + 20) * share for frame, share in controls)
+    if not check_histogram(case["size"], rx, controls):
         issues.append("frame histogram")
     source = "verbs" if case.get("verbs_flows") else "pktgen"
     if source == "verbs":
@@ -155,6 +174,10 @@ def assess(case, tx, rx):
                 issues.append("unexpected TCP session length")
             if tx.get("windows", "fixed") != (case.get("verbs_windows") or "fixed"):
                 issues.append("unexpected TCP window profile")
+            if tx.get("tcp_options", "none") != options:
+                issues.append("unexpected TCP options profile")
+            elif options != "none" and not {"syn_ipv4", "syn_ipv6"} <= tx.keys():
+                issues.append("missing SYN counts")
     elif case.get("pktgen_unshared") or case.get("pktgen_no_timestamp"):
         if not pktgen_flags_match(case, tx.get("reports", {})):
             issues.append("unexpected pktgen flags")
@@ -217,6 +240,8 @@ def send_verbs(case):
         cmd.extend(["--session-packets", str(case["verbs_session_packets"])])
     if case.get("verbs_windows"):
         cmd.extend(["--windows", case["verbs_windows"]])
+    if case.get("verbs_tcp_options"):
+        cmd.extend(["--tcp-options", case["verbs_tcp_options"]])
     cmd.extend(map(str, case["cpus"]))
     stats = ["ethtool", "-S", case["tx"]]
     before = counters(subprocess.check_output(stats, text=True))
@@ -250,7 +275,8 @@ def send_verbs(case):
     if profile in STREAM_PROFILES:
         payloads = result.pop("payload_bytes")
         if profile == "mixed-sessions":
-            result.update(session_totals(counts, case.get("verbs_session_packets") or SESSION_PACKETS))
+            result.update(session_totals(counts, case.get("verbs_session_packets") or SESSION_PACKETS,
+                                         case.get("verbs_tcp_options")))
         minimum = result["sent"] - result.get("control_ipv4", 0) - result.get("control_ipv6", 0)
         if (len(payloads) != len(counts) or sum(payloads) < minimum or
                 (profile == "mixed-streams" and any(b < n for b, n in zip(payloads, counts)))):

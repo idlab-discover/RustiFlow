@@ -27,6 +27,7 @@ class Trial:
     session_packets: int | None = None
     windows: str | None = None
     visibility_ms: int | None = None
+    tcp_options: str | None = None
 
     def flags(self):
         big = self.tuples > 300_000
@@ -51,6 +52,8 @@ class Trial:
             args.extend(['--verbs-session-packets', str(self.session_packets)])
         if self.windows is not None:
             args.extend(['--verbs-windows', self.windows])
+        if self.tcp_options is not None:
+            args.extend(['--verbs-tcp-options', self.tcp_options])
         if self.visibility_ms is not None:
             args.extend(['--csv-visibility-ms', str(self.visibility_ms)])
         if self.seconds == 300:
@@ -65,6 +68,7 @@ def plans():
         'sessions': [Trial(f'session{n}', seconds=t, session_packets=n)
                      for n, t in [(1024, 15), (512, 15), (256, 12), (128, 10), (64, 10)]],
         'windows': [Trial(f'window{w}', windows=w) for w in ('fixed', 'endpoint', 'sliding', 'zero')],
+        'options': [Trial(f'options{o}', tcp_options=o) for o in ('none', 'mss', 'timestamp')],
         'visibility': [Trial(f'visible{n}', tuples=n * 1000, visibility_ms=5) for n in (300, 600)],
         'packet-rate': [Trial(f'frame{size}', seconds=10, size=str(size), strides=2_097_152)
                         for size in (364, 320, 300, 280, 256, 220, 200, 172)],

@@ -15,7 +15,8 @@ FIELDS = (
     "flow_expire_cause tcp_handshake_completed tcp_close_style total_syn_flag_count "
     "total_fin_flag_count active_total idle_total iat_total fwd_packet_count bwd_packet_count "
     "total_ack_flag_count flow_retransmission_count fwd_payload_len_total bwd_payload_len_total "
-    "payload_len_total header_len_total packet_len_total"
+    "payload_len_total header_len_total packet_len_total fwd_header_len_total "
+    "bwd_header_len_total header_len_min header_len_max"
 ).split()
 
 

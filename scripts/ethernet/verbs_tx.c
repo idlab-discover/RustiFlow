@@ -43,6 +43,10 @@ static const char *const window_names[] = {
     [FIXED_WINDOW] = "fixed", [ENDPOINT_WINDOWS] = "endpoint",
     [SLIDING_WINDOWS] = "sliding", [ZERO_WINDOWS] = "zero"
 };
+static enum option_profile options;
+static const char *const option_names[] = {
+    [NO_OPTIONS] = "none", [MSS_OPTIONS] = "mss", [TIMESTAMP_OPTIONS] = "timestamp"
+};
 static int tagged;
 static struct ether_header eth;
 static uint64_t *payloads;
@@ -82,7 +86,8 @@ static void parse_mix(char *text) {
         }
         *weight++ = 0;
         // Ethernet + IPv6 + TCP + FCS and either one byte or a full tag.
-        unsigned len = number(item, tagged ? 86 : 79, 9018) - 4;
+        unsigned minimum = (tagged ? 86 : 79) + (options == TIMESTAMP_OPTIONS ? 12 : 0);
+        unsigned len = number(item, minimum, 9018) - 4;
         unsigned n = number(weight, 1, 100 - used);
         if (len > size) size = len;
         while (n--) mix[used++] = len;
@@ -91,6 +96,7 @@ static void parse_mix(char *text) {
         fprintf(stderr, "frame percentages must sum to 100\n");
         exit(1);
     }
+    if (size < max_stream_header(options)) size = max_stream_header(options);
     // When control packets replace data, pace the actual Ethernet bytes.
     uint64_t total = 0;
     for (unsigned i = 0; i < used; i++)
@@ -186,6 +192,7 @@ static void *send_loop(void *arg) {
     unsigned worker = w - workers;
     unsigned first = flows * worker / nworkers;
     unsigned owned = flows * (worker + 1) / nworkers - first;
+    unsigned mtu = size > ETH_FRAME_LEN ? size - ETH_HLEN : ETH_DATA_LEN;
     unsigned spacing = owned < 128 ? owned / 2 : 64;
     uint64_t wire = 0;
     for (;;) {
@@ -229,7 +236,14 @@ static void *send_loop(void *arg) {
                 unsigned slot = worker * DEPTH + (w->sent + i) % DEPTH;
                 uint8_t *frame = (uint8_t *)mr->addr + (size_t)stride * slot;
                 unsigned index = id + seg.reverse * flows;
-                unsigned length = build_window_frame(frame, eth, profile, id, seg, window);
+                unsigned length;
+                if (options == NO_OPTIONS) {
+                    length = build_window_frame(frame, eth, profile, id, seg, window);
+                } else {
+                    unsigned peer = id + (1 - seg.reverse) * flows;
+                    length = build_option_frame(frame, eth, profile, id, &seg, window, options,
+                                                mtu, w->counts[index], w->counts[peer]);
+                }
                 if (tagged)
                     tag_payload(frame, id, seg, w->counts[id] + w->counts[id + flows], length);
                 payloads[index] += length;
@@ -271,10 +285,10 @@ static void mac(const char *text, uint8_t *dest) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 9 || argc > 14 + MAX_WORKERS) {
+    if (argc < 9 || argc > 16 + MAX_WORKERS) {
         fprintf(stderr, "verbs_tx DEVICE SRC_MAC DST_MAC FRAME_BYTES FLOWS PPS SECONDS "
                         "[tcp-pairs|mixed-pairs|mixed-streams|mixed-sessions] [--tagged] "
-                        "[--session-packets N] [--windows PROFILE] CPU...\n");
+                        "[--session-packets N] [--windows PROFILE] [--tcp-options PROFILE] CPU...\n");
         return 2;
     }
     mac(argv[2], eth.ether_shost);
@@ -313,6 +327,21 @@ int main(int argc, char **argv) {
         windows = i;
         first_cpu += 2;
     }
+    if (first_cpu < (unsigned)argc && !strcmp(argv[first_cpu], "--tcp-options")) {
+        if (profile != MIXED_SESSIONS || first_cpu + 1 >= (unsigned)argc) {
+            fprintf(stderr, "--tcp-options requires mixed-sessions and a profile\n");
+            return 2;
+        }
+        unsigned i = 0;
+        const unsigned n = sizeof(option_names) / sizeof(option_names[0]);
+        while (i < n && strcmp(argv[first_cpu + 1], option_names[i])) i++;
+        if (i == n) {
+            fprintf(stderr, "invalid TCP options profile\n");
+            return 2;
+        }
+        options = i;
+        first_cpu += 2;
+    }
     if (dynamic)
         parse_mix(argv[4]);
     else
@@ -321,6 +350,8 @@ int main(int argc, char **argv) {
     nworkers = argc - first_cpu;
     if (!nworkers || nworkers > MAX_WORKERS || (dynamic && nworkers > flows))
         return 2;
+    for (unsigned i = 0; i < nworkers; i++)
+        workers[i].cpu = number(argv[first_cpu + i], 0, CPU_SETSIZE - 1);
     // At least 84 wire bytes per frame, plus at most one final batch per
     // worker. Also guard direct invocations above the controller's 800 Gb/s.
     uint64_t packet_bound = bytes_per_second * seconds / (ETH_ZLEN + 24) + nworkers * BATCH;
@@ -362,7 +393,6 @@ int main(int argc, char **argv) {
     }
     for (unsigned i = 0; i < nworkers; i++) {
         struct worker *w = &workers[i];
-        w->cpu = number(argv[first_cpu + i], 0, CPU_SETSIZE - 1);
         w->rng = 0x9e3779b9u * (i + 1);
         setup(w, pd);
         err = pthread_create(&w->thread, NULL, send_loop, w);
@@ -397,9 +427,10 @@ int main(int argc, char **argv) {
         ibv_destroy_cq(w->cq);
     }
     printf("{\"sent\":%" PRIu64 ",\"seconds\":%.9f,\"errors\":0,\"post_batch\":%d,"
-           "\"frames_per_wqe\":%d,\"tagged\":%s,\"session_packets\":%u,\"windows\":\"%s\",\"counts\":[",
+           "\"frames_per_wqe\":%d,\"tagged\":%s,\"session_packets\":%u,\"windows\":\"%s\","
+           "\"tcp_options\":\"%s\",\"counts\":[",
            sent, (finish - start) * 1e-9, BATCH, FRAMES_PER_WQE, tagged ? "true" : "false",
-           profile == MIXED_SESSIONS ? session_packets : 0, window_names[windows]);
+           profile == MIXED_SESSIONS ? session_packets : 0, window_names[windows], option_names[options]);
     for (unsigned j = 0; j < templates; j++)
         printf("%s%" PRIu64, j ? "," : "", workers[0].counts[j]);
     if (payloads) {

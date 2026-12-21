@@ -21,6 +21,7 @@ class LadderTest(unittest.TestCase):
                     self.assertEqual(args.verbs_queues, len(args.rx_cpus))
                     self.assertEqual(args.verbs_session_packets, case.session_packets)
                     self.assertEqual(args.verbs_windows, case.windows)
+                    self.assertEqual(args.verbs_tcp_options, case.tcp_options)
                     self.assertEqual(args.csv_visibility_ms, case.visibility_ms)
                     self.assertTrue(args.age_bound and args.wire_samples and args.verbs_empw
                                     and args.require_complete and args.staged_lookup)
@@ -38,4 +39,5 @@ class LadderTest(unittest.TestCase):
             self.assertEqual((trial.rate, trial.profile, trial.size), (200, "mixed-sessions", "mix-364"))
             self.assertIsNone(trial.session_packets)
             self.assertIsNone(trial.windows)
+            self.assertIsNone(trial.tcp_options)
             self.assertIsNone(trial.visibility_ms)
