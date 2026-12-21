@@ -419,6 +419,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn late_packet_can_advance_the_active_deadline() {
+        async fn check<T: Flow>(arrival: i64) {
+            let (tx, mut rx) = mpsc::channel::<T>(2);
+            let mut table = FlowTable::new(1, 60, None, tx, 60);
+            let earlier = arrival - 20_000;
+            let deadline = earlier + 2_000_000;
+            for timestamp_us in [arrival, earlier] {
+                let packet = PacketFeatures {
+                    protocol: common::ip_protocol::UDP,
+                    length: 64,
+                    header_length: 8,
+                    data_length: 36,
+                    ..build_packet(timestamp_us)
+                };
+                table.process_packet_without_expiration_scan(&packet).await;
+            }
+
+            table.export_expired_flows(deadline - 1).await;
+            assert!(rx.try_recv().is_err());
+            table.export_expired_flows(deadline).await;
+            let flow = rx
+                .try_recv()
+                .expect("flow due at the earlier active deadline");
+            assert_eq!(
+                (
+                    flow.get_first_timestamp_us(),
+                    flow.is_expired(deadline, u64::MAX, u64::MAX),
+                ),
+                (earlier, (true, FlowExpireCause::ActiveTimeout))
+            );
+
+            // Crossing the old bucket must not revisit a removed key.
+            table.export_expired_flows(i64::MAX).await;
+            assert!(rx.try_recv().is_err());
+        }
+
+        // First move from second 12 to 11. Then start with both deadlines
+        // beyond i64::MAX and make just the active deadline reachable.
+        for arrival in [10_010_000, i64::MAX - 1_990_000] {
+            check::<BasicFlow>(arrival).await;
+            check::<RustiFlow>(arrival).await;
+            #[cfg(feature = "compact-flow")]
+            check::<crate::flows::rusti_flow::compact::CompactFlow>(arrival).await;
+        }
+    }
+
+    #[tokio::test]
     async fn sweep_rechecks_refreshed_flows_at_exact_deadlines() {
         let (tx, mut rx) = mpsc::channel::<BasicFlow>(8);
         let mut table = FlowTable::new(5, 2, None, tx, 60);

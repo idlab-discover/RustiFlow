@@ -327,7 +327,27 @@ where
                 }
 
                 let is_forward = entry.forward_orientation == lookup.orientation;
-                match Self::apply_packet_to_flow(entry, packet, is_forward, self.early_export_us) {
+                #[cfg(feature = "experiment-deadline-index")]
+                let earlier_start = packet.timestamp_us < entry.flow.get_first_timestamp_us();
+                let update =
+                    Self::apply_packet_to_flow(entry, packet, is_forward, self.early_export_us);
+
+                // A late packet can move the active deadline into an earlier
+                // bucket or bring a previously unreachable deadline into range.
+                #[cfg(feature = "experiment-deadline-index")]
+                if earlier_start && !matches!(update, FlowUpdate::Terminated) {
+                    let next_bucket = entry
+                        .flow
+                        .expiration_deadline_us(self.active_timeout, self.idle_timeout)
+                        .map(DeadlineBucket::containing);
+                    if next_bucket != entry.deadline_bucket {
+                        self.deadlines.remove(&biflow_key, entry.deadline_bucket);
+                        self.deadlines.insert(biflow_key, next_bucket);
+                        entry.deadline_bucket = next_bucket;
+                    }
+                }
+
+                match update {
                     FlowUpdate::Active => {
                         let Some(next) = following.next() else {
                             break;
@@ -608,8 +628,8 @@ where
                     return Some((key, cause));
                 }
 
-                // Packet updates can only push the deadline later. Refresh it
-                // here so occupied packet updates never touch the index.
+                // Ordinary updates can push the idle deadline later. Refresh
+                // it lazily here. Earlier starts are handled at packet time.
                 let next_bucket = entry
                     .flow
                     .expiration_deadline_us(self.active_timeout, self.idle_timeout)
