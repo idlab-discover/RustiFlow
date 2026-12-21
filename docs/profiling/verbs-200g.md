@@ -11,8 +11,8 @@ They exercise 200 Gb/s of physical traffic.
 
 These are [Tier 2 trials](../ethernet-gauntlet.md). Each row includes a
 separate capture-off calibration. Rates are physical RX Gb/s and Mpps.
-The three longer runs sent one reverse link-local echo request about
-150 s into live traffic. The calibration lasted 20 s for those runs and
+In the first table, the three longer runs sent one reverse link-local echo
+request about 150 s into live traffic. Calibration lasted 20 s for those runs and
 10 s for the 60 s runs. The [machine-readable records](verbs-200g.csv)
 include the settings, port and process counters, session checks and
 the receiver and generator SHA-256 digests.
@@ -63,6 +63,42 @@ Two earlier unrefreshed trials, `d300` and `d300b`, fell about 138 and
 142 million frames short on both physical ports near 298 s. Their wire
 qualification failed. The timing is consistent with forwarding state
 aging. These measurements do not identify the device or cause.
+
+## Repeating the five-minute result
+
+A second native release at `ea72acf4` includes the revised fractional
+CSV formatter. One CPU executable completed these six trials in the
+order shown. Each trial started a new process and calibrated for 10 s.
+The 300 s captures used the controller's recorded midpoint refresh.
+The trial name gives the tuple count in thousands and the duration in
+seconds, followed by the repetition letter.
+
+| Trial | Off Gb/s / Mpps | Live Gb/s / Mpps | Physical TX = RX | Processed | Finalized test = sent | Max bound ms | Shutdown s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ryfull300_60a | 199.944 / 65.282 | 199.990 / 65.265 | 3,915,934,051 | 3,915,934,048 | 3,915,934,048 | 43.277 | 0.752 |
+| ryfull600_60a | 199.846 / 65.276 | 199.985 / 65.269 | 3,916,146,787 | 3,916,146,784 | 3,916,146,784 | 98.906 | 1.456 |
+| ryfull300_300a | 199.942 / 65.281 | 199.998 / 65.271 | 19,581,441,047 | 19,581,441,031 | 19,581,441,024 | 52.417 | 0.752 |
+| ryfull600_300a | 199.911 / 65.298 | 199.997 / 65.270 | 19,581,109,013 | 19,581,108,999 | 19,581,108,992 | 96.739 | 1.453 |
+| ryfull300_300b | 199.944 / 65.282 | 199.998 / 65.271 | 19,581,445,078 | 19,581,445,063 | 19,581,445,056 | 41.621 | 0.701 |
+| ryfull600_300b | 199.913 / 65.299 | 199.997 / 65.270 | 19,581,093,238 | 19,581,093,223 | 19,581,093,216 | 104.066 | 1.452 |
+
+The four five-minute trials finalized **78,325,088,288 tagged packets**.
+All six passed directional tuple, payload and session checks. Each
+had zero live RX misses, physical or priority discards, PAUSE and
+packet updates during shutdown. The minimum full interior interval
+exceeded 199.4 Gb/s in all six. At the pre-stop measurement the
+300k repetitions had already written 15.414 GB of 15.899 GB. The
+600k repetitions had written 15.300 GB of 16.265 GB. The remainder is
+consistent with the final active population, about 300k or 600k rows.
+The shorter shutdown times compared with the earlier build include
+run-to-run variation and are observed process timings.
+
+In the 300k five-minute calibrations TX and RX agreed but counted 80
+and 1,060 fewer frames than submitted. In the 600k calibrations for
+those durations the receiver sent 266 and 254 PAUSE frames. All six
+capture-off windows passed the rate, frame distribution and port
+checks of the controller. Read the capture-off and live counters
+separately in the [paired records](verbs-200g.csv).
 
 ## Why this worked
 
@@ -130,7 +166,7 @@ python3 scripts/ethernet/ladder.py sustain --out results/sustain \
 
 Use the [dedicated link procedure](../ethernet-gauntlet.md#reproducing-the-200-gbs-ladder)
 with the matching sender and controller. The commands printed by the
-ladder use a 10 s calibration for all long runs. To match the table use
+ladder use a 10 s calibration for all long runs. To match the first table use
 `--calibration-seconds 20` on the five-minute lines. The historical runs
 used a separate timed ping helper. The current controller records that
 request with `--refresh-prime-at 150`. Inspect PAUSE on both hosts even
