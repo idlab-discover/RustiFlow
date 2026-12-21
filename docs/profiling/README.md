@@ -1,16 +1,15 @@
 # Tier 1 development and profiling
 
-Scripts and workloads for measuring RustiFlow's CPU, allocation, and live
-capture costs. [Experiments](experiments.md) summarizes the ten 2026-11
-optimization experiments and their opt-in switches. Dated results are in the
-[engineering notes](../engineering-notes.md). The [full-feature throughput
-report](throughput.md) includes measured rates, overload cases and replay
-and storage data for the December 2026 runs.
+Use [matched trials](../engineering-notes.md) for recent comparisons,
+[throughput results](throughput.md) for historical baselines and
+[experiments](experiments.md) for optional builds and switches.
 
 ## Hardware inventory and capture accounting
 
 Run `python3 docs/profiling/nic_inventory.py INTERFACE` in the capture
 namespace to record the NIC, negotiated link, RX queues and RSS fields.
+Use Python 3.9+, iproute2 and ethtool with JSON support. The probe preserves
+query errors and falls back to sysfs where available.
 The [capture accounting report](overnight-capture-accounting.md#reproduction-and-diagnostic-use)
 includes the commands to compare NIC, TC, userspace and Parquet counters
 over one interval. Use an independent sequence-checked frame source when
@@ -95,39 +94,16 @@ ticks in `/proc/PID/stat` around the sender command. It includes all capture
 threads and excludes the final drain, the sender and kernel work charged to
 other tasks. Use longer trials to reduce tick rounding and startup effects.
 
-Paced runs also sample the capture process's resident memory about once
-per second during traffic. The first, peak and last values come from
-`VmRSS` and `RssAnon` in `/proc/PID/status`. Both are approximate and can
-miss short spikes. Anonymous memory includes the flow tables and queues.
-Total resident memory includes mapped pages and can count the event rings
-twice because the consumer maps the ring data twice for wraparound.
-Neither figure includes all kernel allocations.
+Paced runs sample `VmRSS` and `RssAnon` about once per second. Samples
+can miss peaks. RSS can count double-mapped ring data twice and excludes
+some kernel allocations.
 
-To try smaller rings, prefix the runner with
-`RUSTIFLOW_EXPERIMENT_RING_BYTES=8388608,8388608,268435456`. With eight
-rings per family this requests 8 MiB per map, 128 MiB of ring data on
-ingress or 256 MiB with both hooks. Check drops and latency under bursts
-before reducing the buffer budget.
-
-The runner forwards `RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE` from the host.
-For example, prefix the command with `RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE=2048`
-to try larger batches. At 88 bytes per packet and the default 512 queue
-slots, a full shard queue can then hold 88 MiB of packet data. Allow
-additional memory for source queues, spare buffers and active flows.
-
-For the x86-64 staged lookup trial, add `--features staged-flow-lookup`
-when building RustiFlow and prefix the runner with
-`RUSTIFLOW_EXPERIMENT_STAGED_FLOW_LOOKUP=1`. The runner passes the switch
-to the capture process. Leave it unset for the control run.
-
-To try grouping workers by event ring, prefix the runner or a live capture
-with `RUSTIFLOW_EXPERIMENT_SHARD_BY_RING=1`. Both hooks must use classifiers
-with the same symmetric queue selection. With eight workers each ring has
-one destination. With twelve workers each ring splits its flows between
-two workers, with [weights that balance the workers across rings](experiments.md#grouping-workers-by-event-ring).
-This can reduce the cost of sending small batches, at the
-expense of fewer workers sharing the load of a busy ring. The default
-distributes flows across all workers. Offline files and replay are unchanged.
+| Experiment | Runner environment |
+| --- | --- |
+| [Smaller rings](../configuration.md#sizing-event-rings) | `RUSTIFLOW_EXPERIMENT_RING_BYTES=8388608,8388608,268435456` requests 128 MiB for ingress or 256 MiB for both hooks. Check burst loss. |
+| Larger batches | `RUSTIFLOW_REALTIME_SHARD_BATCH_SIZE=2048` allows 88 MiB per full shard queue at 512 slots and 88 bytes per packet. |
+| Staged lookup | Build with `--features staged-flow-lookup` on Linux x86-64. Set `RUSTIFLOW_EXPERIMENT_STAGED_FLOW_LOOKUP=1` only for the treatment. |
+| [Worker grouping](experiments.md#grouping-workers-by-event-ring) | `RUSTIFLOW_EXPERIMENT_SHARD_BY_RING=1` requires symmetric ring selection on both hooks. Hot rings have fewer workers available. |
 
 ### Paced veth traffic
 
@@ -391,11 +367,14 @@ reproduce the historical CSV runs. Set `RUSTIFLOW_PROFILE_BIN` to an absolute
 path to compare an archived executable. Pass these variables through `sudo env`
 when running the live harness.
 
-The deterministic pcap defaults to 2 million Ethernet packets, spread evenly over 10,000 bidirectional UDP flows. IPv4 and IPv6 are equally represented, as are 24- and 448-byte UDP payloads. Endpoints and ports are stable per flow, packet direction alternates after every 10,000 packets, and pcap timestamps are 1 µs apart. The entire file is read offline. Live tests send the first 300,000 frames into a temporary veth with both endpoints in network namespaces. This measures the local software path. The live script temporarily changes `kernel.bpf_stats_enabled` for its instrumented passes and restores the previous setting on exit.
+The fixture contains two million dual-stack UDP frames over 10,000 flows.
+Live runs send the first 300,000 across a temporary veth. Instrumented runs
+temporarily enable `kernel.bpf_stats_enabled` and restore it on exit.
 
-The userspace script runs one warmup and five measured repetitions per case. It records CPU call stacks separately with `perf record` using DWARF and the symbol-preserving Cargo profile. Samples use `sudo` on this host because unprivileged recording failed at `perf_event_paranoid=2`; userspace hardware counting worked without it. It is normal for the whole-command times and counters for replay to include event generation while the built-in replay summary excludes it. Use the same denominator and measurement interval when comparing changes.
-
-Keep profiles, build objects, generated pcaps, and heap traces under `target/`. Record conclusions in the engineering notes, and commit only the compact CSVs those notes cite. For each prospective optimization, establish the expected metric and run the baseline and candidate under the same host conditions. Check exact output on a deterministic fixture and report throughput, CPU cost, capture loss, and run-to-run spread where applicable.
+Userspace runs one warmup and five repetitions. Collect `perf` stacks
+separately. Whole-process replay measurements include generation, which
+the built-in timer excludes. Keep raw artifacts under `target/`. Check
+decoded output and report throughput, CPU, loss and spread.
 
 ## Realtime shutdown with queued events
 

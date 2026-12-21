@@ -1,159 +1,52 @@
-# RustiFlow Agent Guide
+# RustiFlow agent guide
 
-This repository is a Rust workspace for a network flow extractor. The main crates are:
+## Working rules
 
-- `rustiflow`: user-space CLI, pcap reader, realtime capture, flow extraction, CSV/TUI output
-- `common`: shared packet/event structs used by user space and eBPF programs
-- `xtask`: helper commands for building and running the project
-- `ebpf-ipv4` / `ebpf-ipv6`: Linux eBPF programs used for realtime capture
+- Apply this guide first when editing Rust. Keep changes local, follow the existing
+  structure and review the diff before committing one logical change at a time.
+- Follow rustfmt and Clippy. Prefer exhaustive matches, named options over boolean
+  flags, inline format arguments and whole-value assertions.
+- Keep lifecycle and TCP teardown in `BasicFlow`, reusable measurements in
+  `rustiflow/src/flows/features/` and schema decisions in each exporter.
+- Keep pcap and realtime semantics aligned. Check timestamp sources, packet
+  lengths and expiration with deterministic fixtures. Keep raw identifiers out
+  of contamination-free exports.
+- Preserve output compatibility. Update the README and examples for CLI, config
+  or schema changes. See [configuration decisions](docs/configuration.md).
 
-## Platform Notes
+## Build and test
 
-- Realtime eBPF support is Linux-specific.
-- Linux is the source of truth for build, runtime, and performance validation.
-- Do not assume that successful non-Linux builds imply realtime correctness.
-- When touching `aya`/eBPF/realtime code, prefer validating on Linux.
-- On the local Arch `rustiflow-t0` veth harness, legacy netlink tc attach is
-  currently more reliable than `aya`'s automatic TCX attach path for realtime
-  validation.
+Use Linux for realtime and performance validation. With `bpf-linker` available,
+`cargo build --release` embeds standard TC objects on native Linux builds.
 
-## Benchmark tiers
+- After Rust edits, run `cargo fmt` and the relevant `cargo test -p rustiflow`
+  tests. Run `cargo check -p rustiflow` after dependency changes and check
+  affected crates when editing shared code.
+- For flow table or expiration changes, also run
+  `cargo test -p rustiflow --features experiment-deadline-index,staged-flow-lookup`.
+- For RustiFlow state changes, test the default `compact-biflow` layout and both
+  [CI variants](.github/workflows/rust.yml). Run `cargo test -p rustiflow` with
+  `--no-default-features` for scalar and add `--features compact-flow` for forward.
+  The forward layout targets high-cardinality one-way UDP.
 
-- Tier 1 is for development and hypothesis testing. Replay and veth share local CPU capacity. Home NIC-to-NIC checks are limited to 1 Gb/s.
-- Tier 2 is the reference for realtime performance. When dedicated Linux servers are available, use `scripts/ethernet/benchmark.py` and [the benchmark guide](docs/ethernet-gauntlet.md). Send Linux pktgen traffic from one machine across the physical cable to RustiFlow on the other. Start with one packet per pacing interval and up to 32 CPUs with independent TX queues.
-- Qualify the wire load with capture off and again during capture. Report measured Gb/s, Mpps, RX misses, ring drops and finalized packet counts. Label bursts and Tier 1 results explicitly. Check negotiated speed on both ports, even on 800 Gb/s-capable equipment.
+## Performance experiments
 
-### Tier 1 local test network
+- **Tier 1** covers local pcap, replay, veth and 1 Gb/s home NIC checks. Label
+  these results. Alternate matched builds and record CPU affinity, IP version,
+  tuple count, traffic mix and output format. On `rgbcore`, capture on
+  `rustiflow-t0` with peer `rustiflow-p0` in namespace `rustiflow-peer`.
+- **Tier 2** is the realtime reference. Use two dedicated Linux hosts and
+  [the benchmark procedure](docs/ethernet-gauntlet.md) with
+  `scripts/ethernet/benchmark.py`. Check negotiated speed on both ports.
+  Distinguish paced pktgen from bursts and batched eMPW, and default TC
+  capture from optional direct verbs.
+- Measure Gb/s and Mpps with capture off and live. Report RX misses, ring
+  drops where applicable and finalized versus sent test packets after flush.
+  Direct verbs bypasses the eBPF ring. Keep workload-specific tuning and
+  results in [engineering notes](docs/engineering-notes.md).
 
-- The persistent local software-path setup is on `rgbcore`.
-- A persistent veth pair is available for RustiFlow testing:
-  - host namespace capture side: `rustiflow-t0`
-  - peer namespace side: `rustiflow-p0`
-  - peer namespace: `rustiflow-peer`
-  - IPv4 addressing: `10.203.0.1/30` on `rustiflow-t0`, `10.203.0.2/30` on `rustiflow-p0`
-  - IPv6 addressing: `fd42:203::1/64` on `rustiflow-t0`, `fd42:203::2/64` on `rustiflow-p0`
-- This setup is intended to stress the RustiFlow software path without depending on the physical LAN.
-- Treat it as a high-throughput local test harness, not as a substitute for true physical wire-rate validation.
+## Remote machines
 
-## Remote Machine Guardrails
-
-- Remote Linux machines reachable over SSH may be used only for this RustiFlow project.
-- On those machines, run only RustiFlow-related commands, builds, checks, and tests.
-- Do not use those machines for unrelated exploration, installs, experiments, or general development tasks.
-- If remote work needs a dedicated workspace or directory, ask the user to create/provide it first.
-- If any software or dependency needs to be installed on those machines, ask the user to do it.
-- If there is any uncertainty about whether a command is appropriate to run on those machines, ask the user before running it.
-
-## Non-Negotiables
-
-- When writing or editing Rust in this repository, always apply the Rust guidance in this file first. Treat it as an active coding standard, not optional reading.
-- Prefer changes that are small, local, and easy to review. Avoid broad opportunistic refactors unless the task specifically calls for them.
-- Preserve the existing human-made structure of the codebase where possible. Fit new work into current boundaries before creating new ones.
-
-## Commit Hygiene
-
-- Keep commits clean, bounded, and purpose-specific.
-- Prefer one logical change per commit. Do not mix unrelated fixes, refactors, docs updates, and test rewrites unless they are tightly coupled.
-- When work spans multiple concerns, split it into a short chain of commits with readable messages.
-- Before committing, check that the diff matches the stated purpose of the commit and does not include unrelated workspace noise.
-- If a change is exploratory or lower confidence, prefer using a separate branch until it is trusted.
-
-## Working Principles
-
-- Prefer small, targeted changes over broad rewrites.
-- Keep flow logic modular. Shared measurement logic belongs in `rustiflow/src/flows/features/`; exporter-specific schema logic belongs in the relevant flow type.
-- Preserve output compatibility unless a schema change is intentional and documented.
-- When changing CLI behavior, config structure, or CSV headers, update the README and any related examples.
-- When using `format!`, inline variables into `{}` when possible.
-- Prefer exhaustive `match` statements when practical; avoid wildcard arms that hide protocol or feature cases.
-- Avoid bool-heavy APIs that create unclear call sites. Prefer enums or named methods when that improves clarity.
-- Prefer comparing whole values in tests instead of asserting many individual fields when feasible.
-- Do not add one-off helper functions that are only used once unless they make a complex block substantially clearer.
-
-## Rust Style
-
-- Follow `rustfmt` and Clippy guidance.
-- Collapse nested `if` statements when it improves readability.
-- Inline `format!` arguments when possible.
-- Use method references instead of trivial closures when that is clearer.
-- Keep modules from growing unnecessarily large. Prefer extracting a focused submodule instead of adding more unrelated logic to an already large file.
-
-## RustiFlow-Specific Guidance
-
-- Treat the offline pcap path and the realtime eBPF path as two distinct ingestion modes that should stay semantically aligned.
-- Be careful with timing-related features. Realtime and offline timestamp sources differ, so changes to timing, IAT, active/idle, or expiration logic should be validated deliberately.
-- Be careful with packet length semantics. Realtime and offline paths may observe slightly different length fields.
-- `BasicFlow` owns flow lifecycle and termination behavior. Do not duplicate expiration or TCP teardown logic in higher-level flow types unless there is a strong reason.
-- If you add a new feature family, first decide whether it belongs in:
-  - a reusable `FlowFeature` implementation, or
-  - one exporter only
-- If you change contamination-free exports, keep in mind that these outputs intentionally avoid raw identifiers such as exact ports/IPs.
-
-## Commands
-
-Use the smallest command that gives confidence:
-
-- Format:
-  - `cargo fmt`
-- Check the main crate:
-  - `cargo check -p rustiflow`
-- Run Rust tests for the main crate:
-  - `cargo test -p rustiflow`
-- Check opt-in experiment code when touching the flow table or expiration (CI runs both):
-  - `cargo test -p rustiflow --features experiment-deadline-index,staged-flow-lookup`
-- Build eBPF programs:
-  - `cargo xtask ebpf-ipv4`
-  - `cargo xtask ebpf-ipv6`
-- Run in dev mode:
-  - `cargo xtask run -- [OPTIONS] <COMMAND>`
-
-If a change touches shared code used by multiple crates, prefer checking the workspace as needed.
-
-## Validation Expectations
-
-- After Rust code changes, run `cargo fmt`.
-- Run the narrowest relevant check/test command for the code you changed.
-- If you change dependencies, run at least `cargo check` again after the dependency update.
-- If you change CSV headers, config behavior, or user-facing commands, verify the corresponding documentation and examples.
-
-## Notes On Existing Tests
-
-- Treat the current test suite carefully: some tests may be stale or incomplete relative to the active code.
-- When adding or repairing tests, prefer tests that reflect the current flow architecture and public behavior rather than resurrecting outdated internal field expectations.
-- Before adding more feature work, prefer adversarial deterministic tests around TCP lifecycle, parser edge cases, and tiny offline fixtures that prove exported semantics.
-
-## Engineering Checklist
-
-Keep this section short and current. Completed work and decision history belong
-in `docs/engineering-notes.md`.
-
-### Current Focus
-
-None currently. See `docs/engineering-notes.md` for completed experiments and
-decision history.
-
-Primary files:
-
-- `rustiflow/src/output.rs`
-- `rustiflow/src/flows/basic_flow.rs`
-- `rustiflow/src/flows/rusti_flow.rs`
-- `rustiflow/src/flows/features/`
-- `rustiflow/src/flow_table.rs`
-- `rustiflow/src/realtime.rs`
-- `docs/engineering-notes.md`
-
-### Later Work
-
-- [ ] Optional lightweight application-aware metadata: DNS, TLS, HTTP, QUIC.
-- [ ] Better contamination-free abstractions than only coarse IANA port buckets.
-- [ ] Fill remaining `nf_flow` gaps such as `vlan_id` and `tunnel_id` once
-  packet metadata exists in both ingestion modes.
-
-### Working rule
-
-Before adding a new feature, ask:
-
-- Is the underlying packet metadata trustworthy in both offline and realtime modes?
-- Does this improve diagnostics more than refining an existing weak feature?
-- Can it live in a reusable `FlowFeature`?
-- Can it be tested with a tiny deterministic fixture?
+Use SSH only for RustiFlow work. Ask the user to provide any required remote
+workspace and install any missing dependencies. If unsure whether a remote
+command is appropriate, ask before running it.

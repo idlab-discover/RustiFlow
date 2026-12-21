@@ -83,63 +83,24 @@ windows or header lengths can erase the benefit early in a connection.
 
 ## Results
 
-1. **AVX2 flow keys.** Basic replay gains depended on long bursts. Full-feature
-   replay gains stayed within run-to-run spread, and live capture cost rose.
-   Integrated main enables it only for Basic replay. Staged lookup takes
-   precedence when both are on.
-2. **TCP sequence fast path.** The highest merged range stays inline, so
-   in-order segments skip tree operations, including across rollover. Median
-   full-feature replay improved 15.2–15.6% for both address families. The
-   1,024-range bound and lowest-first eviction are unchanged.
-3. **Parquet Float64 statistics.** An AVX2 reduction patched into Parquet 60.2.0
-   saved 47% of cycles per value in isolation and 4.5% of instructions per
-   event in export-heavy replay. Replay throughput moved about 1%, within
-   spread. Only the Snappy round-trip regression test was kept. The patch is
-   in Git history at `78ff4b46`.
-4. **Batch buffer recycling.** Each shard keeps up to 32 empty batch vectors
-   (at most 320 KiB with the 128-packet batches used in the experiment).
-   Paced live capture used 3.4–3.6% fewer cycles per frame. Full-feature replay
-   stayed within 1.4% at that batch size. At 512 packets per batch, recycling
-   raised median RustiFlow replay throughput at 30,000 flows from 42.47 to
-   46.56 Mpps on the Ryzen and 39.79 to 42.74 Mpps on nuccore. The December
-   runs used four alternating pairs of 20 million events, 12 shards and
-   Parquet files. Full-feature replay now uses the same pool as live capture.
-5. **Staged lookup.** This build switches to hashbrown's `HashTable`. With
-   the environment switch enabled on Linux x86-64, workers probe the control
-   bytes three packets ahead and prefetch up to 11 cache lines of the first
-   candidate entry. Workers check the complete key in packet order, repeating
-   lookup after a false match, eviction or resize. On six Ryzen cores at
-   100,000 flows the rolling window reached 13.07 Mpps versus 11.45 for
-   the previous groups of eight.
-   Limiting prefetch to the frequently updated fields helped on larger tables.
-   With 12 shards and 100,000 flows the capped and whole-entry versions
-   reached 24.94 and 21.33 Mpps on the Ryzen, 19.91 and 18.04 on nuccore
-   (four alternating 20-million-event trials per version, Parquet to
-   `/dev/null`). The default table still won at 4,096 flows on nuccore,
-   60.27 versus 52.73 Mpps. This remains opt-in.
-   The same switch enables prefetch in pcap batches. Offline workers
-   still wait for the reader's shared expiration sweeps. With one shard
-   and the two-million-frame mixed fixture, staged pcap updates raised
-   throughput from 8.08 to 9.26 Mpps on the Ryzen and 8.63 to 10.82 on
-   nuccore. At the default five shards the reader limited throughput.
-6. **Deadline index.** With one-second expiration checks, ordered mostly-live
-   replay rose from 2.10 to 3.02 Mpps and churn from 1.40 to 1.82 Mpps. At the
-   default 60-second interval it cost 6.8% more cycles per packet and ran 4.6%
-   slower.
-7. **Single tc classifier.** One EtherType dispatch cut instrumented classifier
-   time 2.3%, from 763.6 to 746.4 ns per frame. Unpaced veth medians, 0.760
-   and 0.804 Mpps, had overlapping ranges.
-8. **Ring drain budget.** Slices of at most 256 records with a 250 µs flush
-   deadline. Paced capture cost rose, mixed traffic rarely built large batches,
-   and marker delays overlapped. Drain-to-empty stays the default.
-9. **Source reactors.** Rings and their dispatchers on up to `N` single-thread
-   runtimes, with the CPU budget held fixed. Every layout lowered unpaced
-   delivery and added kernel work per packet.
-10. **XDP ingress.** The program always returns `XDP_PASS`. Both modes matched tc
-    at fixed rates and spent less time inside BPF. In unpaced veth bursts, both
-    delivered fewer packets per second and used more kernel cycles per frame.
-    These results cover one software receive queue. NIC RSS, offloads, and
-    physical-rate validation remain open.
+The November trials explain the switches above. For detailed comparisons
+and reproduction settings, run `git show ade540ec:docs/profiling/experiments.md`.
+
+- **Keys and TCP.** AVX2 helped Basic replay with long bursts but increased
+  live cost. Staging takes precedence. Keeping the highest TCP range inline
+  improved full-feature replay by 15.2–15.6% with the same 1,024-range bound.
+- **Export and recycling.** AVX2 Float64 statistics moved replay throughput
+  about 1%, within spread. Recycling saved 3.4–3.6% of paced live cycles.
+  In December, 512-packet batches with recycling raised 30k-flow RustiFlow
+  replay from 42.47 to 46.56 Mpps on Ryzen and 39.79 to 42.74 on nuccore.
+- **Lookup and expiry.** Prefetching three packets ahead helped larger tables
+  and single-shard pcap. Direct lookup won at 4,096 flows on nuccore
+  (60.27 vs 52.73 Mpps). The deadline index raised mostly-live replay
+  from 2.10 to 3.02 Mpps at one-second checks but lost 4.6% at 60 seconds.
+- **Capture.** Single TC reduced classifier time by 2.3% with overlapping
+  veth throughput ranges. Both passive XDP modes delivered fewer packets
+  in unpaced veth bursts. Dedicated reactors reduced delivery and budgeted
+  drains raised paced CPU cost. Keep draining to empty on the shared runtime.
 
 ## Grouping workers by event ring
 

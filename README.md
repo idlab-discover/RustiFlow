@@ -181,14 +181,9 @@ events and packets processed by the flow workers disagree.
 When updating a manual installation, update the executable before replacing
 the eBPF objects.
 
-For a read-only Linux interface inventory, run
-`python3 docs/profiling/nic_inventory.py INTERFACE` in the capture network
-namespace (Python 3.9+, iproute2 and ethtool with JSON support). The standalone
-probe prints JSON with each query's source. Nulls and omitted driver attributes
-mean unknown. `reported_speed_bps` converts the ethtool or sysfs speed from
-Mb/s to bit/s. A veth speed is a software device readback. Ethernet lane count
-and PCIe link width appear separately. The probe preserves GET errors alongside
-available data and can read sysfs when either optional utility is missing.
+Run `python3 docs/profiling/nic_inventory.py INTERFACE` in the capture
+namespace for a read-only [NIC inventory](docs/profiling/README.md#hardware-inventory-and-capture-accounting).
+Missing fields mean unknown. Veth speed is a software readback.
 
 ### Promiscuous capture
 
@@ -357,7 +352,7 @@ build, pass `--build-arg RUSTIFLOW_TARGET_CPU=<cpu>`.
 
 ```bash
 cargo build --release                            # includes standard TC on native Linux with prerequisites
-cargo xtask run -- [OPTIONS] <COMMAND>            # build everything and run
+cargo xtask run -- --help                        # build and show CLI options
 cargo test -p rustiflow
 ```
 
@@ -377,18 +372,9 @@ logs.
 
 ### Large offline captures
 
-On Linux x86-64 and AArch64, the optional `io-uring-prefetch` feature requests
-up to sixteen 512 KiB ranges in advance for regular pcap and pcapng files of at least
-256 MiB. The parser still reads the file in order and continues with ordinary
-reads if the hints fail.
-
-```bash
-cargo build --locked --release -p rustiflow --features io-uring-prefetch
-```
-
-Benchmark on your storage before enabling it. These hints helped cold reads
-on both test machines. Larger requests slowed one of them. The default build
-uses the operating system's normal read-ahead.
+Linux x86-64 and AArch64 builds can add `--features io-uring-prefetch`
+for regular captures of at least 256 MiB. Benchmark [cold and warm reads](docs/profiling/throughput.md#offline-files)
+on your storage. Failed hints fall back to ordinary reads.
 
 ### Replay benchmark
 
@@ -402,19 +388,11 @@ cargo build --release
 # Replay: packets=50000000 threads=12 wall_s=3.251 mpps=15.378 cpu_s=43.531 cpu_ns_per_packet=870.6 cpus_busy=13.39
 ```
 
-- `mpps` covers the first replayed event through writer close, including the
-  final export of all open flows, so use far more packets than flows.
-- Replay reports throughput only after all tasks succeed and the number of
-  packets processed by the flow workers matches the number generated.
-- `cpu_ns_per_packet` is whole-process CPU time over that interval. Event
-  generation is excluded.
-- Events are spread uniformly over `--flows` flows. Even flows are TCP and odd
-  flows UDP. No flow terminates. Each flow maps to one of `--sources` evenly
-  balanced sources.
-- Other options: `--drain-burst`, `--payload-bytes`, `--virtual-pps` (sets the
-  virtual time seen by timeouts and early export), and `--ipv6`.
-- All global options and `RUSTIFLOW_REALTIME_*`, `RUSTIFLOW_EXPERIMENT_*`, and
-  `RUSTIFLOW_PROFILE_*` variables apply as in `realtime`.
+Rates cover the first event through writer close, including final export.
+Generation is excluded. RustiFlow checks processed counts before reporting.
+Use many more packets than flows. The generator alternates TCP and UDP keys
+across balanced sources. See `replay-bench --help` for traffic settings and
+the [replay results](docs/profiling/throughput.md#userspace-replay) for comparisons.
 
 ### Profiling
 
@@ -437,49 +415,12 @@ end-to-end capture and reprocesses it with the local checkout.
 | 1 · Local | CPU-limited replay and veth, or home NICs up to 1 Gb/s | [Development and profiling](docs/profiling/README.md), [local campaigns](docs/benchmark-history.md) |
 | 2 · Reference | Separate Linux sender and receiver on an isolated physical link | [Realtime throughput and packet accounting](docs/ethernet-gauntlet.md) |
 
-Use Tier 2 whenever the hardware is available. The default runner pairs a
-capture-off Linux pktgen calibration with a full-feature RustiFlow capture.
-With single-packet pacing, try `--pktgen-unshared --pktgen-no-timestamp`
-to reduce sender work. Both options are off by default. The controller checks
-the requested flags on every worker during calibration and capture.
-Report the measured wire rate, packet rate and loss at each stage. The
-negotiated link determines the available range up to 800 Gb/s. Add
-`--latency` to the Tier 2 runner to measure sampled feature-update age
-and count updates during shutdown. Tier 2 accepts named size profiles and
-exact Ethernet lengths from 64 to 9018 bytes including FCS. For example,
-`--size 230 --rate 200` targets 100 Mpps. Compare `--size 364` and
-`--size mix-364` for constant and varying lengths at the same mean. Use
-`--verbs-queues 16` only with the dedicated direct receiver described above.
-On that receiver, `--age-bound` enables sampling and conservative bounds
-for every packet processed during the trial. Use `--verbs-striding 1048576x64`
-to select and verify a multi-packet receive layout on a supported device.
-Try `--seconds 30 --active-timeout 4` to exercise live CSV turnover and
-measure how many packets are exported in expired flows. Add `--wire-samples`
-to save physical RX counters and approximately one-second rates during
-both calibration and capture. The two windows have the same duration by
-default. For a long capture on a host with a 32-bit miss counter, try
-`--calibration-seconds 20 --seconds 300` and report both durations.
-Use `--require-complete` to fail a benchmark if any capture loses packets
-or fails its flow checks, even when the counters explain the loss.
-Use [`--export parquet`](docs/ethernet-gauntlet.md#parquet-readback)
-to verify the full Parquet file on the controller. Add
-`--parquet-queue-capacity N` to queue up to N flows per shard.
-The [receiver placement options](docs/ethernet-gauntlet.md#optional-direct-receiver)
-include `--rx-cpus`, `--separate-aux`, `--runtime-workers`, `--poll-nice` and
-`--staged-lookup`.
+For reference results, check both negotiated link speeds and measure Gb/s
+and Mpps with capture off and live. Report RX misses, ring drops where
+applicable and finalized versus sent packets. Label bursts and batched sends.
 
-The [optional verbs sender](docs/ethernet-gauntlet.md#optional-randomized-fixed-frame-sender)
-uses `--verbs-flows N` to randomize fixed-size traffic and check finalized
-packet totals for each tuple. On an mlx5 device with enhanced multi-packet
-send support, [`--verbs-empw`](docs/ethernet-gauntlet.md#multi-packet-transmit)
-groups 16 independent frames per descriptor. Use `--verbs-profile tcp-pairs` or
-`mixed-pairs` to check two-way IP conversations on one ingress port.
-For variable sizes and advancing TCP sequences, use `--verbs-profile
-mixed-streams --size caida-b`. It checks per-direction packet and payload
-totals for both IPv4 and IPv6. Use [`mixed-sessions`](docs/ethernet-gauntlet.md#tcp-connection-turnover)
-to include TCP handshakes, FIN exchanges and repeated tuple reuse.
-For either stream profile, [`--verbs-tagged`](docs/ethernet-gauntlet.md#changing-data-in-every-packet)
-embeds an identifier and fills each data packet with changing, checksummed bytes.
-Add `--duplex` with explicit sender CPUs to
-measure simultaneous traffic on both hosts. Report each direction and the
-shared-interval aggregate separately.
+The [Tier 2 guide](docs/ethernet-gauntlet.md) covers paced pktgen,
+[direct receive](docs/ethernet-gauntlet.md#optional-direct-receiver),
+[tagged sessions](docs/ethernet-gauntlet.md#tcp-connection-turnover) and
+[Parquet verification](docs/ethernet-gauntlet.md#parquet-readback).
+See the [matched trials](docs/engineering-notes.md) for results by workload.

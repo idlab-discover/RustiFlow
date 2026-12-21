@@ -46,32 +46,15 @@ and [matched experiments](profiling/experiments.md#results).
 | `profiling` | Development only. Linux pprof sampler and flamegraphs justify an optional dependency. The profiling Cargo profile retains symbols. |
 | eBPF `xdp-experiment` | Development only. One object provides single TC and passive XDP. The duplicate `dual-stack` target was removed. XDP lost on unpaced veth and physical RSS behavior is device-specific. |
 
-| Workload | Cargo options for `cargo build --release -p rustiflow` |
-| --- | --- |
-| Mixed traffic, including bidirectional TCP and UDP | Default |
-| Predominantly one-way UDP at high flow counts | `--no-default-features --features compact-flow` |
-| Scalar reference for comparisons | `--no-default-features` |
+Cargo features are additive. Enabling `compact-flow` alone leaves the
+default two-way layout in effect. See [compact state transitions](profiling/experiments.md#compact-flow-state)
+for expansion rules and the [BlueField comparison](engineering-notes.md#2026-12-18-default-rustiflow-state-layout)
+for measured tradeoffs.
 
-Cargo features are additive. Passing `--features compact-flow` alone keeps
-the default two-way layout enabled. See the [BlueField comparison](engineering-notes.md#2026-12-18-default-rustiflow-state-layout)
-for the measured tradeoffs.
-
-On this x86-64 toolchain, debug type information reports 200 bytes per
-forward value, 432 per two-way value and 1320 per general value. At 300k
-live entries these values alone occupy about 57, 124 and 378 MiB, before
-keys, table slack and allocations. A combined inline enum would retain
-space for its largest variant on every hit. Boxing the two-way variant
-would add an allocation and indirection for ordinary replies. Neither has
-demonstrated parity. Inferring intent from the first UDP datagram is unsafe
-because a reply can arrive at any time.
-
-Keep the existing per-flow transitions. A forward stream restores general
-state on a reply. Two-way streams retain both directions inline and expand
-when timing, lengths or TCP history no longer fit. Restore the prefix before
-processing the triggering packet once. Both use `BasicFlow` for lifecycle.
-The shared compact implementation covers construction, schema, snapshots,
-expiry and comparisons. The specialized updates remain separate.
-No workload profile or hardware-specific threshold is needed for normal use.
+On the tested x86-64 build, forward, two-way and general values occupied
+200, 432 and 1320 bytes respectively. At 300k entries that costs about
+57, 124 and 378 MiB before keys, table slack and allocations. An inline enum
+would reserve the largest variant for every flow.
 
 ### Runtime inventory
 
@@ -113,20 +96,6 @@ and shared sweep barriers. Text encoding batches 64 flows into roughly
 64 KiB chunks. Parquet starts at 512 rows and grows to 4096. These are
 implementation choices. Exposing them as flags would couple users to the
 writer and reader internals.
-
-The deletion of the scheduling experiments and duplicate classifier, shared
-layout code and release integration together reduce Rust source by 216 lines
-under `rustiflow/src`, `rustiflow/build.rs` and `ebpf-ipv6/src` compared with
-`81e3bb46`. Including the integration tests gives a net reduction of 179 Rust
-lines. CI builds the two standard objects via the release command, builds
-one experimental object and checks default and combined optional lint paths.
-
-The seven userspace feature names still yield three layouts times 32 other
-feature subsets, or 96 distinct feature sets before platform restrictions.
-The separate eBPF workspace drops from four feature subsets to two.
-Runtime names used by RustiFlow drop from 23 to 20, including a reduction
-from nine to six experiment names. Queue sizes and numeric environment
-settings make a single total combination count misleading.
 
 ## Sizing event rings
 
