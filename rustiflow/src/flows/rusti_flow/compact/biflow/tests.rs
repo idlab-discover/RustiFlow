@@ -257,7 +257,7 @@ fn count_limit_replays_the_first_excess_packet_exactly_once() {
         panic!()
     };
     // A constant one-way length run with zero interarrival intervals.
-    live.iat.counts = [u32::MAX, 0];
+    live.samples.seed_count_limit(live.basic.first_timestamp_us);
     let mut reference = live.record();
     p.length = 1180;
     p.data_length = 1152;
@@ -267,4 +267,67 @@ fn count_limit_replays_the_first_excess_packet_exactly_once() {
     assert!(matches!(compact, CompactFlow::Expanded(_)));
     assert_eq!(reference.packet_len_stats.flow_count(), 1i64 << 32);
     assert_equivalent(&reference, &compact);
+}
+
+#[test]
+fn closing_or_expanding_at_each_batch_position_preserves_every_field() {
+    use crate::packet_features::{ACK_FLAG, RST_FLAG};
+
+    // Exercise both sides of the 11-bit length limit and multiple full
+    // batches before changing the layout, ending TCP, or closing a snapshot.
+    for protocol in [ip_protocol::UDP, ip_protocol::TCP] {
+        let mut reference = flow::<RustiFlow>(protocol);
+        let mut compact = flow::<CompactFlow>(protocol);
+        let mut timestamp_us = 1_000_000;
+        let mut sequence = [u32::MAX - 60, 120];
+        for i in 0..96 {
+            let fwd = i % 13 < 7;
+            let d = usize::from(!fwd);
+            let length = match i {
+                13 | 60 => 2048,
+                14 | 62 => u16::MAX,
+                15 | 63 => 2047,
+                _ => [40, 100, 800, 42, 2047][i % 5],
+            };
+            let mut packet = PacketFeatures {
+                protocol,
+                timestamp_us,
+                flags: ACK_FLAG,
+                sequence_number: sequence[d],
+                sequence_number_ack: sequence[1 - d],
+                header_length: 20,
+                length,
+                data_length: length - 40,
+                window_size: 8192,
+                ..Default::default()
+            };
+            sequence[d] = sequence[d].wrapping_add(packet.data_length.into());
+            timestamp_us += [0, 1, 23, 1_000_000, 43_112][i % 5];
+
+            assert!(!reference.update_flow(&packet, fwd));
+            assert!(!compact.update_flow(&packet, fwd));
+            assert!(matches!(compact, CompactFlow::Active(_)));
+            assert_equivalent(&reference, &compact);
+            let mut a = reference.clone();
+            let mut b = compact.clone();
+            a.close_flow(timestamp_us, FlowExpireCause::ExporterShutdown);
+            b.close_flow(timestamp_us, FlowExpireCause::ExporterShutdown);
+            assert_equivalent(&a, &b);
+
+            // The late or terminal packet must run exactly once after
+            // restoring all the older measurements in this direction.
+            packet.timestamp_us = timestamp_us;
+            packet.sequence_number = sequence[d];
+            if protocol == ip_protocol::TCP {
+                packet.flags |= RST_FLAG;
+            } else {
+                packet.header_length += 4;
+            }
+            let mut a = reference.clone();
+            let mut b = compact.clone();
+            assert_eq!(a.update_flow(&packet, fwd), b.update_flow(&packet, fwd));
+            assert!(matches!(b, CompactFlow::Expanded(_)));
+            assert_equivalent(&a, &b);
+        }
+    }
 }

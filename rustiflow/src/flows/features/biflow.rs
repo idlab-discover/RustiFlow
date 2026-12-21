@@ -4,6 +4,7 @@
 use crate::packet_features::PacketFeatures;
 
 use super::{
+    bulk_stats::{BulkState, BulkStats},
     header_stats::HeaderLengthStats,
     iat_stats::IATStats,
     packet_stats::PacketLengthStats,
@@ -145,10 +146,32 @@ impl Sizes {
     }
 }
 
-#[derive(Clone, Default)]
-pub(in crate::flows) struct Lengths {
+#[derive(Clone, Copy, Default)]
+struct Layout {
     header: u8,
     offset: u16,
+}
+
+impl Layout {
+    fn accepts(&self, packet: &PacketFeatures, first: bool) -> bool {
+        if first {
+            return packet.length >= packet.data_length;
+        }
+        packet.header_length == self.header
+            && packet.length.checked_sub(packet.data_length) == Some(self.offset)
+    }
+
+    fn from_packet(packet: &PacketFeatures) -> Self {
+        Self {
+            header: packet.header_length,
+            offset: packet.length - packet.data_length,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(in crate::flows) struct Lengths {
+    layout: Layout,
     // Zero length makes the caller leave the compact representation.
     first: u16,
     varying: bool,
@@ -157,14 +180,6 @@ pub(in crate::flows) struct Lengths {
 }
 
 impl Lengths {
-    pub(in crate::flows) fn accepts(&self, packet: &PacketFeatures) -> bool {
-        if self.first == 0 {
-            return packet.length >= packet.data_length;
-        }
-        packet.header_length == self.header
-            && packet.length.checked_sub(packet.data_length) == Some(self.offset)
-    }
-
     pub(in crate::flows) fn observe(
         &mut self,
         packet: &PacketFeatures,
@@ -176,13 +191,12 @@ impl Lengths {
                 return;
             }
             if self.first == 0 {
-                self.header = packet.header_length;
-                self.offset = packet.length - packet.data_length;
+                self.layout = Layout::from_packet(packet);
                 self.first = packet.length;
                 return;
             }
-            self.dir = counts.map(|n| Sizes::repeated(n, self.first, self.offset));
-            self.payload = Moments::constant((self.first - self.offset).into());
+            self.dir = counts.map(|n| Sizes::repeated(n, self.first, self.layout.offset));
+            self.payload = Moments::constant((self.first - self.layout.offset).into());
             self.varying = true;
         }
         self.dir[d].observe(packet, counts[d] + 1);
@@ -208,23 +222,84 @@ impl Lengths {
         let sizes = if self.varying {
             &self.dir
         } else {
-            constant = counts.map(|n| Sizes::repeated(n, self.first, self.offset));
+            constant = counts.map(|n| Sizes::repeated(n, self.first, self.layout.offset));
             &constant
         };
-        (packets.fwd_packet_len, payload.fwd_payload_len) = sizes[0].summaries(fwd, self.offset);
-        (packets.bwd_packet_len, payload.bwd_payload_len) = sizes[1].summaries(bwd, self.offset);
+        (packets.fwd_packet_len, payload.fwd_payload_len) =
+            sizes[0].summaries(fwd, self.layout.offset);
+        (packets.bwd_packet_len, payload.bwd_payload_len) =
+            sizes[1].summaries(bwd, self.layout.offset);
         payload.fwd_non_zero_payload_packets = sizes[0].nonempty.into();
         payload.bwd_non_zero_payload_packets = sizes[1].nonempty.into();
         payload.payload_len = if self.varying {
             self.payload.summary(
                 n,
                 payload.fwd_payload_len.get_total() + payload.bwd_payload_len.get_total(),
-                packets.flow_min() as u16 - self.offset,
-                packets.flow_max() as u16 - self.offset,
+                packets.flow_min() as u16 - self.layout.offset,
+                packets.flow_max() as u16 - self.layout.offset,
             )
         } else {
-            FeatureStats::repeated(self.first - self.offset, n.into())
+            FeatureStats::repeated(self.first - self.layout.offset, n.into())
         };
-        *headers = HeaderLengthStats::constant(self.header, fwd.into(), bwd.into());
+        *headers = HeaderLengthStats::constant(self.layout.header, fwd.into(), bwd.into());
     }
 }
+
+/// Statistics that can be folded together later in original arrival order.
+/// Lifecycle, expiration and TCP checks remain on the live packet path.
+#[derive(Clone, Default)]
+#[repr(C)]
+pub(in crate::flows) struct Summaries {
+    pub(in crate::flows) completed_bulks: Option<Box<BulkStats>>,
+    pub(in crate::flows) iat: RelativeTimes,
+    pub(in crate::flows) current: Option<BulkState>,
+    pub(in crate::flows) lengths: Lengths,
+}
+
+impl Summaries {
+    pub(in crate::flows) fn observe(
+        &mut self,
+        packet: &PacketFeatures,
+        fwd: bool,
+        age: u32,
+        gap: u32,
+    ) {
+        let d = usize::from(!fwd);
+        let counts = self.iat.counts;
+        self.iat.observe(age, gap, d);
+        self.lengths.observe(packet, d, counts);
+        if let Some(bulk) = BulkState::observe(&mut self.current, packet, fwd) {
+            self.completed_bulks
+                .get_or_insert_with(|| Box::new(BulkStats::new()))
+                .finalize_bulk(bulk);
+        }
+    }
+}
+
+#[cfg(not(feature = "deferred-biflow"))]
+pub(in crate::flows) type Measurements = Summaries;
+
+#[cfg(not(feature = "deferred-biflow"))]
+impl Summaries {
+    pub(in crate::flows) fn count(&self) -> u32 {
+        self.iat.counts[0] + self.iat.counts[1]
+    }
+
+    pub(in crate::flows) fn accepts(&self, packet: &PacketFeatures) -> bool {
+        self.lengths.layout.accepts(packet, self.lengths.first == 0)
+    }
+
+    pub(in crate::flows) fn snapshot(&self, _start: i64) -> &Self {
+        self
+    }
+
+    #[cfg(test)]
+    pub(in crate::flows) fn seed_count_limit(&mut self, _start: i64) {
+        self.iat.counts = [u32::MAX, 0];
+    }
+}
+
+#[cfg(feature = "deferred-biflow")]
+mod deferred;
+#[cfg(feature = "deferred-biflow")]
+pub(in crate::flows) use deferred::Measurements;

@@ -52,6 +52,8 @@ cc = { version = "1", optional = true }
 default = ["compact-biflow"]
 compact-flow = []
 compact-biflow = ["compact-flow"]
+# Batch ordered measurements in each compact flow while tracking TCP live.
+deferred-biflow = ["compact-biflow"]
 verbs-ingress = ["dep:cc"]
 io-uring-prefetch = ["dep:io-uring"]
 staged-flow-lookup = ["dep:hashbrown"]
