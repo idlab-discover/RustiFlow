@@ -449,6 +449,9 @@ on Tier 2. The default remains 1024 packets per connection. Use
 With direct receive, add `--csv-visibility-ms 5` to measure when
 completed rows become visible to a local reader.
 
+Use [`scripts/ethernet/ladder.py`](docs/ethernet-gauntlet.md#reproducing-the-200-gbs-ladder)
+to print the 200 Gb/s reference and validation commands.
+
 The [Tier 2 guide](docs/ethernet-gauntlet.md) covers paced pktgen,
 [long one-way trials with `--refresh-prime-at`](docs/ethernet-gauntlet.md#defaults-and-workload),
 [direct receive](docs/ethernet-gauntlet.md#optional-direct-receiver),

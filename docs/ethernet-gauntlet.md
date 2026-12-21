@@ -95,6 +95,47 @@ The benchmark adjusts its expected mean and histogram using their counts.
 
 [CAIDA-derived mixes](backbone-packet-size-research.md) approximate frame sizes only. Tier 2 generates IPv4 UDP from 198.18.0.1 port 9 to 198.19.0.1 with randomized destination ports in the 10000–65535 range. Each frame occupies 20 additional byte-times for preamble and gap. Keep the same traffic settings, direction, offloads and capture configuration across builds.
 
+## Reproducing the 200 Gb/s ladder
+
+From the repository root, print the reference commands for your workspaces.
+Set `PRIME` to the sender's link-local IPv6 address on the test interface.
+
+```bash
+python3 scripts/ethernet/ladder.py reference --out results/reference \
+  --sender "$SENDER" --receiver "$RECEIVER" --tx "$TX" --rx "$RX" \
+  --workdir "$WORKDIR" --binary "$BINARY" --prime "$PRIME"
+```
+
+The script prints shell commands without opening a connection. It assumes
+two Linux hosts with 16 physical cores, SMT siblings numbered 16–31 and
+the receiver's two cache domains split at cores 8 and 24. Check CPU
+placement before running the commands. Use matching scripts, a rebuilt
+eMPW sender and a direct receiver with staged lookup. See the [direct
+receiver](#optional-direct-receiver) and [sender](#multi-packet-transmit)
+instructions below.
+
+Run one pair at a time. Check both windows, discard counters, PAUSE and
+session validation before moving on. `--require-complete` detects loss
+in qualified trials. It does not enforce a zero-PAUSE criterion.
+
+| Stage | What changes |
+| --- | --- |
+| `reference` | 300k mixed sessions with CSV queues of 4096, 12288, 12288 and 4096 |
+| `rates`, `widerates` | 120–200 Gb/s at 300k or 600k |
+| `tuples`, `extension` | 30k–300k UDP and mixed sessions, then 400k–600k mixed sessions |
+| `frames` | Fixed 364, CAIDA A and B, MTU and continuous streams. The CAIDA mixes include data frames too small for tags. |
+| `turnover`, `sessions` | One- and three-second active timeout controls or 1024 down to 64 packets per TCP session |
+| `windows`, `visibility` | Window-only variations or 5 ms file size probes |
+| `retention` | Longer 100k mixed and 300k UDP controls |
+| `sustain` | 60 seconds and two 300-second runs at each of 300k and 600k |
+| `packet-rate` | Higher packet rates with fixed frames down to 172 bytes. Keep these separate from `mix-364`. |
+
+For `sustain`, stop increasing the duration for a size that failed the
+previous check. At more than 300k tuples the plan reserves 24,576 entries
+per queue, doubles receive depth to 2,097,152 strides and uses 16,384 CSV
+slots per encoder. The packet-rate screen also uses this deeper receive
+queue. All long one-way runs include a timed reverse prime.
+
 ## Interpreting a trial
 
 The workstation saves a manifest, TX reports, RX deltas and summary JSON in each baseline and capture directory. The receiver keeps the export and logs under the recorded `remote_dir`. Copy these off temporary hosts before expiration.
