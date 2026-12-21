@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"constant":["MICROS_PER_SECOND"],"enum":["FlowState","Observation","TcpCloseStyle"],"fn":["acknowledges"],"struct":["BasicFlow","TcpSerials"]};
+window.SIDEBAR_ITEMS = {"constant":["MICROS_PER_SECOND"],"enum":["FlowState","Observation","TcpCloseStyle"],"fn":["acknowledges"],"struct":["BasicFlow","Expiry","FlowIdentity","TcpSerials"]};

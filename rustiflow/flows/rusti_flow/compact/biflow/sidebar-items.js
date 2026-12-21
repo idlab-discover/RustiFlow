@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["CompactFlow"],"struct":["Live"]};
+window.SIDEBAR_ITEMS = {"enum":["CompactFlow"],"fn":["offsets","record_from"],"struct":["Live"]};

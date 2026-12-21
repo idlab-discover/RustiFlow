@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["Intervals","Lengths","RelativeTimes","Sizes"]};
+window.SIDEBAR_ITEMS = {"struct":["Intervals","Layout","Lengths","RelativeTimes","Sizes","Summaries"],"type":["Measurements"]};

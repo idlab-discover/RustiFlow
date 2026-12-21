@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["Controls","TcpPrefix"]};
+window.SIDEBAR_ITEMS = {"struct":["Controls","TcpPrefix","TcpSnapshot"]};
