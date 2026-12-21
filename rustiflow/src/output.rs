@@ -279,6 +279,12 @@ fn spawn_writer<T: Flow>(
             }
             let start = Instant::now();
             writer.write_all(rows.as_bytes())?;
+            // Encoders hand off even their smallest chunks when idle. A
+            // partial write can otherwise sit here until the next session
+            // closes or the capture stops. Keep batching under load.
+            if !writer.buffer().is_empty() && receiver.is_empty() {
+                writer.flush()?;
+            }
             export_profile::record_write(start.elapsed());
         }
         writer.flush()?;
@@ -292,4 +298,44 @@ fn spawn_writer<T: Flow>(
         },
         task,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flows::basic_flow::BasicFlow;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn quiet_csv_writer_publishes_partial_chunks_before_shutdown() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let config = OutputConfig {
+            output: ExportMethodType::Csv,
+            export_path: Some(file.path().to_str().unwrap().to_owned()),
+            ..OutputConfig::default()
+        };
+        let (exporter, task) = spawn_writer::<BasicFlow>(config).unwrap();
+        let FlowExporter::Csv { chunks, .. } = exporter else {
+            panic!("expected CSV writer");
+        };
+
+        // Keep the channel open across both idle periods. Neither chunk
+        // fills the writer buffer and there is no subsequent traffic.
+        let mut expected = String::new();
+        for row in ["first,row\n", "second,row\n"] {
+            chunks.send(row.to_owned()).await.unwrap();
+            expected.push_str(row);
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while file.as_file().metadata().unwrap().len() < expected.len() as u64 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("queued CSV rows stayed buffered while idle");
+            assert_eq!(std::fs::read_to_string(file.path()).unwrap(), expected);
+        }
+        drop(chunks);
+        task.await.unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), expected);
+    }
 }
