@@ -402,6 +402,18 @@ impl SourceBatcher {
     }
 }
 
+async fn wait_for_stop() -> anyhow::Result<()> {
+    let interrupt = signal::ctrl_c();
+    #[cfg(feature = "gpu-fold")]
+    let interrupt = tokio::select! {
+        result = interrupt => result,
+        () = crate::gpu::failure() => anyhow::bail!("GPU worker unavailable"),
+    };
+    #[cfg(not(feature = "gpu-fold"))]
+    let interrupt = interrupt.await;
+    interrupt.context("waiting for Ctrl-C")
+}
+
 /// Starts the realtime processing of packets on the given interface.
 /// The function will return the number of packets dropped by the eBPF program.
 #[allow(clippy::too_many_arguments)]
@@ -548,7 +560,7 @@ where
     }
 
     let capture_result = tokio::select! {
-        signal = signal::ctrl_c() => signal.context("waiting for Ctrl-C"),
+        stop = wait_for_stop() => stop,
         result = handle_set.join_next(), if !handle_set.is_empty() => {
             Err(unexpected_source_exit(result))
         }

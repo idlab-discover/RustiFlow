@@ -23,6 +23,8 @@ mod tests;
 mod tui;
 
 use crate::flows::cic_flow::CicFlow;
+#[cfg(feature = "gpu-fold")]
+use crate::flows::features::biflow::gpu;
 #[cfg(feature = "compact-flow")]
 use crate::flows::rusti_flow::compact::CompactFlow as RustiFlow;
 #[cfg(not(feature = "compact-flow"))]
@@ -135,7 +137,19 @@ async fn run_replay_bench(
     replay_args: ReplayBenchArgs,
 ) -> anyhow::Result<()> {
     exit_on_invalid_export_config(&config);
+    #[cfg(feature = "gpu-fold")]
+    let mut gpu = gpu::Session::from_env(config.features)?;
+    let result = dispatch_replay(config, output, replay_args).await;
+    #[cfg(feature = "gpu-fold")]
+    gpu.finish()?;
+    result
+}
 
+async fn dispatch_replay(
+    config: ExportConfig,
+    output: OutputConfig,
+    replay_args: ReplayBenchArgs,
+) -> anyhow::Result<()> {
     macro_rules! execute_replay {
         ($flow_ty:ty) => {{
             let (exporter, output_task) = spawn_output_writer::<$flow_ty>(output, None)?;
@@ -164,7 +178,15 @@ async fn run_replay_bench(
 
 async fn run_with_config(config: Config) -> anyhow::Result<()> {
     exit_on_invalid_export_config(&config.config);
+    #[cfg(feature = "gpu-fold")]
+    let mut gpu = gpu::Session::from_env(config.config.features)?;
+    let result = dispatch_capture(config).await;
+    #[cfg(feature = "gpu-fold")]
+    gpu.finish()?;
+    result
+}
 
+async fn dispatch_capture(config: Config) -> anyhow::Result<()> {
     // Start the selected command
     match config.command {
         Commands::Realtime {

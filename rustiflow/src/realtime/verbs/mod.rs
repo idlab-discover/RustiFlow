@@ -8,7 +8,7 @@ mod device;
 use anyhow::{ensure, Context};
 use log::info;
 use std::sync::Arc;
-use tokio::{signal, sync::watch, task::JoinSet};
+use tokio::{sync::watch, task::JoinSet};
 
 use super::{
     BatchCanonicalizer, CaptureLatency, Flow, FlowSink, FlowTable, FlowTableSettings,
@@ -130,7 +130,7 @@ pub(super) async fn run<T: Flow>(
     receiver.attach()?;
     info!("Waiting for Ctrl-C...");
     let result = tokio::select! {
-        signal = signal::ctrl_c() => signal.context("waiting for Ctrl-C"),
+        stop = super::wait_for_stop() => stop,
         error = worker_exit(&mut tasks) => Err(error),
     };
     let before = latency.as_ref().map_or(0, |stats| stats.completed());

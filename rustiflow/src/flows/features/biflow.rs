@@ -15,6 +15,7 @@ use super::{
 // Extrema are offsets in microseconds. The floating-point sum and Welford
 // updates still operate on each interval in milliseconds, in arrival order.
 #[derive(Clone, Copy, Default)]
+#[cfg_attr(feature = "gpu-fold", repr(C))]
 struct Intervals {
     moments: Moments,
     total: f64,
@@ -94,6 +95,7 @@ impl RelativeTimes {
 // byte totals follow exactly (u32 counts × u16 bytes fit in f64). Keep
 // separate moments because floating-point rounding is position dependent.
 #[derive(Clone, Default)]
+#[cfg_attr(feature = "gpu-fold", repr(C))]
 struct Sizes {
     packet: Moments,
     payload: Moments,
@@ -301,6 +303,8 @@ impl Summaries {
 
 #[cfg(all(feature = "deferred-biflow", not(feature = "dense-biflow")))]
 mod deferred;
+#[cfg(feature = "gpu-fold")]
+pub(crate) mod gpu;
 #[cfg(feature = "deferred-biflow")]
 mod samples;
 #[cfg(all(feature = "deferred-biflow", not(feature = "dense-biflow")))]

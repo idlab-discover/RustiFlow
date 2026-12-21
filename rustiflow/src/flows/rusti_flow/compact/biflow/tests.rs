@@ -389,3 +389,113 @@ fn ack_cache_handles_regression_late_syn_and_clearance_before_fin() {
         }
     }
 }
+
+#[cfg(feature = "gpu-fold")]
+#[test]
+#[ignore = "requires an NVIDIA CUDA device and an isolated test process"]
+fn cuda_ordered_folds_match_scalar_on_reuse_fallback_and_snapshots() {
+    use crate::flows::features::biflow::gpu;
+    use crate::packet_features::{ACK_FLAG, RST_FLAG, SYN_FLAG};
+    let mut session = gpu::Session::start("64").unwrap();
+    let mut saved = Vec::new();
+    let mut device_records = 0;
+    for wave in 0..8 {
+        let mut flows = Vec::new();
+        for index in 0..80 {
+            let protocol = if index % 2 == 0 {
+                ip_protocol::TCP
+            } else {
+                ip_protocol::UDP
+            };
+            let mut reference = flow::<RustiFlow>(protocol);
+            let mut compact = flow::<CompactFlow>(protocol);
+            let mut sequences = [u32::MAX - 239, 0];
+            let mut timestamp_us = 1_000_000;
+            let count = 64 + (index + wave) % 16;
+            for i in 0..count {
+                let fwd = match i {
+                    0 => true,
+                    1 => false,
+                    _ => (i + wave) % 17 < 9,
+                };
+                let d = usize::from(!fwd);
+                let mut length = [40, 82, 140, 455, 1500, 2047, 900, 40][(i + index) % 8];
+                if index % 7 == 0 {
+                    length = 256;
+                }
+                if i == 48 && index % 13 == 0 {
+                    length = u16::MAX;
+                }
+                let mut flags = ACK_FLAG;
+                if protocol == ip_protocol::TCP {
+                    flags = match i {
+                        0 => SYN_FLAG,
+                        1 => SYN_FLAG | ACK_FLAG,
+                        _ if i + 1 == count => RST_FLAG,
+                        _ => ACK_FLAG,
+                    };
+                }
+                let mut packet = PacketFeatures {
+                    protocol,
+                    timestamp_us,
+                    length,
+                    data_length: length - 40,
+                    flags,
+                    header_length: 20,
+                    sequence_number: sequences[d],
+                    sequence_number_ack: sequences[1 - d],
+                    window_size: 8192,
+                    ..Default::default()
+                };
+                if i == 53 {
+                    match index % 11 {
+                        0 => packet.window_size = 0,
+                        1 => packet.header_length = 24,
+                        2 => packet.sequence_number = packet.sequence_number.wrapping_add(29),
+                        3 => packet.timestamp_us += 1_000_001,
+                        _ => {}
+                    }
+                }
+                let done = reference.update_flow(&packet, fwd);
+                assert_eq!(compact.update_flow(&packet, fwd), done);
+                if i == 22 {
+                    let mut a = reference.clone();
+                    let mut b = compact.clone();
+                    a.close_flow(timestamp_us, FlowExpireCause::None);
+                    b.close_flow(timestamp_us, FlowExpireCause::None);
+                    saved.push((a, b));
+                }
+                if i == 37 && index == 6 {
+                    assert_equivalent(&reference, &compact);
+                }
+                sequences[d] = sequences[d].wrapping_add(
+                    u32::from(packet.data_length) + u32::from(packet.has_flag(SYN_FLAG)),
+                );
+                timestamp_us += [0, 1, 7, 50, 1234, 100_000, 1_000_000][(i + wave) % 7];
+            }
+            flows.push((reference, compact, timestamp_us, protocol));
+        }
+        for (mut a, mut b, ts, proto) in flows {
+            if proto == ip_protocol::UDP {
+                let cause = match wave % 3 {
+                    0 => FlowExpireCause::IdleTimeout,
+                    1 => FlowExpireCause::ActiveTimeout,
+                    _ => FlowExpireCause::ExporterShutdown,
+                };
+                a.close_flow(ts, cause);
+                b.close_flow(ts, cause);
+            }
+            if matches!(&b,CompactFlow::Active(live) if live.is_closed()) {
+                device_records += 1;
+            }
+            saved.push((a, b));
+        }
+    }
+    assert!(device_records > 100);
+    // Keep old generations alive until slots have been reused repeatedly.
+    for (a, b) in saved.into_iter().rev() {
+        assert_equivalent(&a, &b);
+        assert_equivalent(&a, &b.clone());
+    }
+    session.finish().unwrap();
+}

@@ -30,6 +30,7 @@ pub trait FlowFeature: Send + Sync + Clone {
 /// Welford state shared by summaries with private or shared sample counts.
 /// Preserve the update order even when totals and extrema can be derived.
 #[derive(Clone, Copy, Default)]
+#[cfg_attr(feature = "gpu-fold", repr(C))]
 pub(super) struct Moments {
     mean: f64,
     m2: f64,

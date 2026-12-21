@@ -330,6 +330,11 @@ fn write_groups(
     let runtime = tokio::runtime::Handle::current();
     while let Some(job) = jobs.blocking_recv() {
         let encoded = runtime.block_on(job).context("Parquet encoder failed")??;
+        #[cfg(feature = "gpu-fold")]
+        if crate::gpu::failed() {
+            encoder.interrupt();
+            continue;
+        }
         let start = Instant::now();
         let mut group = file.next_row_group()?;
         for column in encoded.columns {

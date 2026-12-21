@@ -147,6 +147,77 @@ in order and then itself. A larger packet also triggers an immediate
 fold. The distinction between recording an observation and calculating
 the final statistics is the same as for the 16-sample layout above.
 
+### GPU fold worker
+
+Use this opt-in experiment with the RustiFlow exporter for pcap, replay,
+TC or verbs capture on Linux x86-64. Build and verify the
+[separate CUDA library](../../scripts/ethernet/experimental_gpu/folds/README.md)
+for the receiver GPU. Only the matching NVIDIA driver and the resulting
+`librf_gpu.so` are needed on the receiver in addition to the usual RustiFlow
+dependencies. The worker uses CUDA device zero as visible to this process.
+The library executes native code with the receiver's privileges. Use
+a trusted absolute path to the build matching this source revision.
+The loader checks the versioned `rf_gpu_abi_v1` symbol and both structure
+sizes before creating the GPU context. Rebuild older libraries first.
+
+From the project root, after building the library, run a local pcap check.
+
+```sh
+cargo build --locked --release -p rustiflow --features gpu-fold
+RUST_LOG=info RUSTIFLOW_GPU_SLOTS=1048576 \
+  RUSTIFLOW_GPU_LIBRARY="$PWD/target/folds/librf_gpu.so" \
+  target/release/rustiflow -f rustiflow --threads 4 -o csv --header \
+    --export-path flows.csv pcap input.pcap
+```
+
+Add `dense-biflow` for batches of nine observations instead of sixteen.
+For the direct receiver add `verbs-ingress,staged-flow-lookup` and use the
+[isolated Tier 2 procedure](../ethernet-gauntlet.md). Pass both GPU
+settings to the actual receiver process. Absent or zero slots keep folds
+on CPU. An unsupported library, missing device or invalid capacity
+fails before the writer opens. Cargo tests need no CUDA installation.
+Run the optional device differential in an isolated test process.
+
+```sh
+export RUSTIFLOW_GPU_LIBRARY="$PWD/target/folds/librf_gpu.so"
+for features in gpu-fold gpu-fold,dense-biflow; do
+  cargo test --locked -p rustiflow --features "$features" --bin rustiflow \
+    cuda_ordered_folds -- --ignored --test-threads=1
+done
+```
+
+One owner services 32 bounded FIFO lanes with 4,096 requests each.
+Slot assignment starts on the first eligible complete batch. A released
+slot returns to the back of its original lane's free list. Before writing
+to a slot with an outstanding snapshot, the owner gathers its previous
+state. It checks for a flush every sweep, targeting 250 µs between flushes
+and at most 4,096 updates or reads per driver call. The single compute
+stream preserves update order. Per-flow tails, large lengths, transitions
+to general state and flows unable to obtain a slot use exact CPU arithmetic.
+Keys, TCP decisions, expiration and schema projection stay on the CPU.
+
+The slot limit is 1,048,576, or 552 MiB of device state plus buffers.
+For the tested x86-64 build the non-dense inline value grows from 184
+to 200 bytes when `gpu-fold` is compiled in, even with zero slots.
+The dense build keeps the 80-byte value and 448-byte cold allocation.
+At 65.25 Mpps, processing every packet in full batches would require
+4.08 million 16-sample folds/s or 7.25 million nine-sample folds/s.
+The corresponding linked job uploads are 326 and 580 MB/s before reads
+and transfer overhead. The 250 µs target is a scheduling interval.
+Capture age includes handoff backpressure but excludes outstanding
+device work and delayed tails. Measure final export and shutdown too.
+
+Check for `GpuFold ready`, periodic `GpuFoldProgress`, a final
+`GpuFold samples=...` after successful synchronization and destruction,
+and a successful process exit. For a workload expected to offload, require
+positive samples. `cpu_fallbacks` counts first-fold slot exhaustion.
+`blocked` counts full-channel sends and `clashes` counts reads that
+had to finish before a subsequent update. Use the actual batch width
+to convert samples to folds. Compare finalized packets and exported
+fields independently. A device fault wakes pending readers, stops
+capture, prevents further publication and fails the command. Discard
+output from a failed run, which may contain a previously written prefix.
+
 ## Results
 
 The November trials explain the switches above. For detailed comparisons

@@ -271,6 +271,12 @@ fn spawn_writer<T: Flow>(
     let (chunks, mut receiver) = mpsc::channel::<String>(ENCODED_CHUNK_QUEUE_CAPACITY);
     let task = tokio::task::spawn_blocking(move || {
         while let Some(rows) = receiver.blocking_recv() {
+            // A GPU failure may have cancelled a projection inside this
+            // chunk. Drain the queue without publishing any further rows.
+            #[cfg(feature = "gpu-fold")]
+            if crate::gpu::failed() {
+                continue;
+            }
             let start = Instant::now();
             writer.write_all(rows.as_bytes())?;
             export_profile::record_write(start.elapsed());

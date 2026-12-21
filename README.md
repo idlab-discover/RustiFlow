@@ -228,6 +228,12 @@ full lookup key and frequently updated state in a 128-byte entry on x86-64.
 See [dense bidirectional state](docs/profiling/experiments.md#dense-bidirectional-state)
 for memory costs, latency and how to enable staged lookup.
 
+On Linux x86-64, the experimental [GPU fold worker](docs/profiling/experiments.md#gpu-fold-worker)
+can process ordered measurement batches from either layout. Build with
+`--features gpu-fold` and supply a positive `RUSTIFLOW_GPU_SLOTS` and an
+absolute `RUSTIFLOW_GPU_LIBRARY` path to enable it. Cargo needs no CUDA
+installation. Leave the feature out for a CPU-only build.
+
 The [runtime inventory](docs/configuration.md#runtime-inventory) covers
 queue limits, [event-ring sizing](docs/configuration.md#sizing-event-rings),
 profiling and [experimental backends](docs/profiling/experiments.md).

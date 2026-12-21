@@ -10,7 +10,10 @@ use std::borrow::Cow;
 const BATCH: usize = 16;
 #[derive(Clone, Default)]
 pub(in crate::flows) struct Measurements {
+    #[cfg(not(feature = "gpu-fold"))]
     folded: Option<Box<Summaries>>,
+    #[cfg(feature = "gpu-fold")]
+    pub(in crate::flows) folded: super::gpu::Storage<Box<Summaries>>,
     batch: Batch,
     count: u32,
 }
@@ -57,12 +60,23 @@ impl Measurements {
         self.batch.samples[usize::from(self.batch.len)] = sample;
         self.batch.len += 1;
         if usize::from(self.batch.len) == BATCH {
+            #[cfg(feature = "gpu-fold")]
+            if self
+                .folded
+                .submit(self.batch.layout, &self.batch.samples, None)
+            {
+                self.batch.len = 0;
+                return;
+            }
             self.flush(packet.timestamp_us - i64::from(age));
         }
     }
 
     fn flush(&mut self, start: i64) -> &mut Summaries {
+        #[cfg(not(feature = "gpu-fold"))]
         let out = self.folded.get_or_insert_default();
+        #[cfg(feature = "gpu-fold")]
+        let out = self.folded.cpu(start);
         samples::fold(self.batch.pending(), self.batch.layout, start, out);
         self.batch.len = 0;
         out
@@ -71,6 +85,11 @@ impl Measurements {
     /// The caller can inspect an active flow multiple times. Fold the tail
     /// into a private copy without modifying or recounting live samples.
     pub(in crate::flows) fn snapshot(&self, start: i64) -> Cow<'_, Summaries> {
+        #[cfg(feature = "gpu-fold")]
+        return self
+            .folded
+            .snapshot(self.batch.pending(), self.batch.layout, start);
+        #[cfg(not(feature = "gpu-fold"))]
         samples::snapshot(
             self.batch.pending(),
             self.batch.layout,

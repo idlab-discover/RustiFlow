@@ -17,6 +17,23 @@ pub(in crate::flows) struct BulkState {
 }
 
 impl BulkState {
+    #[cfg(feature = "gpu-fold")]
+    pub(super) fn from_gpu(
+        forward: bool,
+        start_time: i64,
+        last_time: i64,
+        count: u32,
+        size: u64,
+    ) -> Self {
+        Self {
+            forward,
+            start_time,
+            last_time,
+            packet_count: i64::from(count),
+            size,
+        }
+    }
+
     /// Return the previous bulk only if changing direction or timing out
     /// closed a run long enough to contribute to the distributions.
     pub(in crate::flows) fn observe(

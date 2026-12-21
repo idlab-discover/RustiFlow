@@ -10,6 +10,9 @@ use crate::{flows::basic_flow::Expiry, packet_features::ACK_FLAG};
 #[derive(Clone)]
 #[repr(C, align(64))]
 struct Cold {
+    #[cfg(feature = "gpu-fold")]
+    summaries: crate::gpu::Storage<Summaries>,
+    #[cfg(not(feature = "gpu-fold"))]
     summaries: Summaries,
     tcp: TcpPrefix,
     basic: BasicFlow,
@@ -37,7 +40,7 @@ impl Live {
             first: basic.first_timestamp_us,
             tcp: basic.protocol == ip_protocol::TCP,
             cold: Box::new(Cold {
-                summaries: Summaries::default(),
+                summaries: Default::default(),
                 tcp: TcpPrefix::default(),
                 basic,
             }),
@@ -107,13 +110,41 @@ impl Live {
         Some(done)
     }
 
+    // Keep the terminal flag hot without touching the cold block on
+    // ordinary updates. Cached TCP observations use only bits 0 through 3.
+    #[cfg(feature = "gpu-fold")]
+    const CLOSED: u8 = 1 << 7;
+
+    #[cfg(feature = "gpu-fold")]
+    pub(super) fn finish_async(&mut self, ts: i64, cause: Option<FlowExpireCause>) -> bool {
+        if !self.cold.summaries.finish(ts) {
+            return false;
+        }
+        self.mask |= Self::CLOSED;
+        if let Some(cause) = cause {
+            self.cold.basic.close_flow(ts, cause);
+        }
+        true
+    }
+
+    #[cfg(feature = "gpu-fold")]
+    pub(super) fn is_closed(&self) -> bool {
+        self.mask & Self::CLOSED != 0
+    }
+
     pub(super) fn record(&self) -> RustiFlow {
         let mut basic = self.cold.basic.clone();
         basic.last_timestamp_us = self.last();
         basic.restore_acks(self.highest, self.mask >> 2);
         let tcp = self.cold.tcp.snapshot().with_ends(self.end);
         let samples = self.samples.snapshot(self.first, &self.cold.summaries);
-        record_from(basic, tcp, &samples)
+        record_from(
+            basic,
+            tcp,
+            &samples,
+            #[cfg(feature = "gpu-fold")]
+            self.cold.summaries.closed_at(),
+        )
     }
 
     #[cfg(test)]
@@ -129,7 +160,14 @@ impl CompactFlow {
             Self::Active(live) => Expiry {
                 first_timestamp_us: live.first,
                 last_timestamp_us: live.last(),
+                #[cfg(not(feature = "gpu-fold"))]
                 flow_expire_cause: FlowExpireCause::None,
+                #[cfg(feature = "gpu-fold")]
+                flow_expire_cause: if live.is_closed() {
+                    live.cold.basic.flow_expire_cause
+                } else {
+                    FlowExpireCause::None
+                },
             },
             Self::Expanded(full) => full.basic_flow.expiry(),
         }

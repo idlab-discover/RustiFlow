@@ -190,6 +190,8 @@ async fn replay_source<E: IntoBytes + Immutable + Send + Sync + 'static>(
     realtime_offset_us: i64,
 ) -> anyhow::Result<()> {
     for burst in events.chunks(drain_burst.get()) {
+        #[cfg(feature = "gpu-fold")]
+        anyhow::ensure!(!crate::gpu::failed(), "GPU worker unavailable");
         for event in burst {
             match batcher.push_event(|| decoder.decode(event.as_bytes(), realtime_offset_us)) {
                 BatchProgress::Invalid => anyhow::bail!("invalid replay event"),

@@ -63,11 +63,33 @@ impl Live {
         self.samples.seed_count_limit(self.basic.first_timestamp_us);
     }
 
+    #[cfg(feature = "gpu-fold")]
+    fn finish_async(&mut self, ts: i64, cause: Option<FlowExpireCause>) -> bool {
+        if !self.samples.folded.finish(ts) {
+            return false;
+        }
+        if let Some(cause) = cause {
+            self.basic.close_flow(ts, cause);
+        }
+        true
+    }
+
+    #[cfg(feature = "gpu-fold")]
+    fn is_closed(&self) -> bool {
+        self.samples.folded.closed_at().is_some()
+    }
+
     fn record(&self) -> RustiFlow {
         let samples = self.samples.snapshot(self.basic.first_timestamp_us);
         #[cfg(feature = "deferred-biflow")]
         let samples = samples.as_ref();
-        record_from(self.basic.clone(), self.tcp.snapshot(), samples)
+        record_from(
+            self.basic.clone(),
+            self.tcp.snapshot(),
+            samples,
+            #[cfg(feature = "gpu-fold")]
+            self.samples.folded.closed_at(),
+        )
     }
 }
 
@@ -95,8 +117,19 @@ fn offsets(
 }
 
 // Keep reconstruction identical for both compact layouts.
-fn record_from(basic: BasicFlow, tcp: TcpSnapshot<'_>, samples: &Summaries) -> RustiFlow {
+fn record_from(
+    basic: BasicFlow,
+    tcp: TcpSnapshot<'_>,
+    samples: &Summaries,
+    #[cfg(feature = "gpu-fold")] closed_at: Option<i64>,
+) -> RustiFlow {
     let mut out = RustiFlow::from_basic(basic);
+    // Flow projection is infallible. A cancelled read invalidates the
+    // command and its writers discard any in-progress projection.
+    #[cfg(feature = "gpu-fold")]
+    if crate::gpu::failed() {
+        return out;
+    }
     let counts = samples.iat.counts;
     if counts == [0, 0] {
         return out;
@@ -126,6 +159,10 @@ fn record_from(basic: BasicFlow, tcp: TcpSnapshot<'_>, samples: &Summaries) -> R
             &mut out.window_size_stats,
             &mut out.retransmission_stats,
         );
+    }
+    #[cfg(feature = "gpu-fold")]
+    if let Some(ts) = closed_at {
+        out.close_features(ts, out.basic_flow.flow_expire_cause);
     }
     out
 }
@@ -167,8 +204,16 @@ impl CompactFlow {
 
     pub(super) fn observe(&mut self, packet: &PacketFeatures, fwd: bool) -> bool {
         if let Self::Active(live) = self {
+            #[cfg(feature = "gpu-fold")]
+            if live.is_closed() {
+                return self.expand().update_flow(packet, fwd);
+            }
             if let Some(done) = live.observe(packet, fwd) {
                 if done {
+                    #[cfg(feature = "gpu-fold")]
+                    if live.finish_async(packet.timestamp_us, None) {
+                        return true;
+                    }
                     let full = self.expand();
                     full.close_features(packet.timestamp_us, full.basic_flow.flow_expire_cause);
                 }
@@ -179,6 +224,12 @@ impl CompactFlow {
     }
 
     pub(super) fn close(&mut self, timestamp_us: i64, cause: FlowExpireCause) {
+        #[cfg(feature = "gpu-fold")]
+        if let Self::Active(live) = self {
+            if live.finish_async(timestamp_us, Some(cause)) {
+                return;
+            }
+        }
         self.expand().close_flow(timestamp_us, cause);
     }
 

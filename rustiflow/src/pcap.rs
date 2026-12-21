@@ -84,6 +84,8 @@ async fn dispatch_packets(
     let mut next_check_time_us = None;
     let mut last_timestamp_us = None;
     let result = 'read: loop {
+        #[cfg(feature = "gpu-fold")]
+        anyhow::ensure!(!crate::gpu::failed(), "GPU worker unavailable");
         let window = match capture.next_window() {
             Ok(Some(window)) => window,
             Ok(None) => break Ok(decoded),

@@ -78,6 +78,10 @@ where
     B::Error: 'static,
 {
     loop {
+        #[cfg(feature = "gpu-fold")]
+        if crate::gpu::failed() {
+            return Ok(());
+        }
         terminal.draw(|f| ui_main_screen(f, app))?;
 
         tokio::select! {
