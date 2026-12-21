@@ -5,6 +5,8 @@ use super::{
     ip_protocol, offsets, record_from, BasicFlow, CompactFlow, Flow, FlowExpireCause, Measurements,
     PacketFeatures, RustiFlow, Summaries, TcpPrefix,
 };
+#[cfg(feature = "variable-biflow")]
+use crate::flows::features::tcp_prefix::DEFER_WINDOWS;
 use crate::{flows::basic_flow::Expiry, packet_features::ACK_FLAG};
 
 #[derive(Clone)]
@@ -64,6 +66,8 @@ impl Live {
             ip_protocol::UDP
         };
         let (age, gap) = offsets(packet, protocol, self.first, self.last(), &self.samples)?;
+        #[cfg(feature = "variable-biflow")]
+        let was_fixed = self.window != 0;
         let done = if self.tcp {
             let d = usize::from(!fwd);
             let dir = 1 << d;
@@ -73,11 +77,17 @@ impl Live {
             if self.mask & dir != 0
                 && packet.flags == ACK_FLAG
                 && packet.data_length != 0
-                && packet.window_size == self.window
+                && (packet.window_size == self.window
+                    || (cfg!(feature = "variable-biflow") && self.window == 0))
+                && packet.window_size != 0
                 && self.end[d] == packet.sequence_number
                 && (!cfg!(feature = "sparse-biflow") || !wraps)
                 && BasicFlow::advance_cached(packet.sequence_number_ack, self.highest[d])
             {
+                #[cfg(feature = "variable-biflow")]
+                if !DEFER_WINDOWS && self.window == 0 {
+                    self.cold.tcp.update_windows(packet.window_size, fwd);
+                }
                 self.end[d] = next;
                 self.highest[d] = packet.sequence_number_ack;
                 self.mask |= dir << 2;
@@ -89,8 +99,26 @@ impl Live {
             false
         };
         self.age = age;
-        self.samples
-            .observe(packet, fwd, age, gap, &mut self.cold.summaries);
+        #[cfg(feature = "variable-biflow")]
+        let windows = if DEFER_WINDOWS && self.tcp && self.window == 0 {
+            if was_fixed {
+                // The initial constant includes the pending directions.
+                // Flush only timing and lengths before reusing those bytes.
+                self.samples.flush(self.first, &mut self.cold.summaries);
+            }
+            Some(&mut self.cold.tcp)
+        } else {
+            None
+        };
+        self.samples.observe(
+            packet,
+            fwd,
+            age,
+            gap,
+            &mut self.cold.summaries,
+            #[cfg(feature = "variable-biflow")]
+            windows,
+        );
         Some(done)
     }
 
@@ -100,13 +128,18 @@ impl Live {
         let cold = &mut *self.cold;
         cold.basic.last_timestamp_us = last;
         cold.basic.restore_acks(self.highest, self.mask >> 2);
-        cold.tcp.restore_ends(self.end);
-        if !cold.tcp.observe(packet, fwd, last) {
+        if !cold.tcp.observe(
+            packet,
+            fwd,
+            last,
+            &mut self.end,
+            #[cfg(feature = "variable-biflow")]
+            || self.samples.direction_counts(&cold.summaries),
+        ) {
             return None;
         }
         let done = cold.basic.update_flow(packet, fwd);
-        let (end, window, eligible) = cold.tcp.data_cache();
-        self.end = end;
+        let (window, eligible) = cold.tcp.data_cache();
         self.window = window;
         self.mask = eligible & cold.basic.cache_acks(&mut self.highest);
         Some(done)
@@ -138,15 +171,23 @@ impl Live {
         let mut basic = self.cold.basic.clone();
         basic.last_timestamp_us = self.last();
         basic.restore_acks(self.highest, self.mask >> 2);
-        let tcp = self.cold.tcp.snapshot().with_ends(self.end);
+        let tcp = self.cold.tcp.snapshot(self.end);
         let samples = self.samples.snapshot(self.first, &self.cold.summaries);
-        record_from(
+        let record = record_from(
             basic,
             tcp,
             &samples,
             #[cfg(feature = "gpu-fold")]
             self.cold.summaries.closed_at(),
-        )
+        );
+        #[cfg(feature = "variable-biflow")]
+        if DEFER_WINDOWS && self.tcp && self.window == 0 {
+            let mut record = record;
+            self.samples
+                .replay_windows(|value, forward| record.window_size_stats.observe(value, forward));
+            return record;
+        }
+        record
     }
 
     #[cfg(test)]

@@ -255,7 +255,10 @@ pub(in crate::flows) struct Summaries {
     pub(in crate::flows) completed_bulks: Option<Box<BulkStats>>,
     pub(in crate::flows) iat: RelativeTimes,
     pub(in crate::flows) current: Option<BulkState>,
+    #[cfg(not(feature = "variable-biflow"))]
     pub(in crate::flows) lengths: Lengths,
+    #[cfg(feature = "variable-biflow")]
+    pub(in crate::flows) lengths: variable::Adaptive,
 }
 
 impl Summaries {
@@ -307,6 +310,8 @@ mod deferred;
 pub(crate) mod gpu;
 #[cfg(feature = "deferred-biflow")]
 mod samples;
+#[cfg(feature = "variable-biflow")]
+mod variable;
 #[cfg(all(feature = "deferred-biflow", not(feature = "dense-biflow")))]
 pub(in crate::flows) use deferred::Measurements;
 #[cfg(feature = "dense-biflow")]

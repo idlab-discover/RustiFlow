@@ -59,6 +59,8 @@ deferred-biflow = ["compact-biflow"]
 dense-biflow = ["deferred-biflow"]
 # Track sparse TCP sequence coverage independently of measurement folds.
 sparse-biflow = ["dense-biflow"]
+# Track changing TCP windows and header layouts independently of timing.
+variable-biflow = ["sparse-biflow"]
 # Runtime opt-in for the separately built CUDA measurement worker.
 gpu-fold = ["deferred-biflow"]
 verbs-ingress = ["dep:cc"]

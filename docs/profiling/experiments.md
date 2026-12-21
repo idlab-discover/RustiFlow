@@ -166,6 +166,33 @@ memory only on affected flows. Changes in advertised window or header shape
 can still expand state. Batching latency and the original packet ordering
 requirements are unchanged.
 
+### Variable TCP windows and headers
+
+Build the experimental CPU path with
+`cargo build --locked --release -p rustiflow --features variable-biflow,staged-flow-lookup,verbs-ingress`.
+It includes the sparse history and uses the same lookup setting as
+the dense build. No new runtime or output settings are needed.
+
+The first different or zero advertised window initializes the directional
+statistics from the prior value and both packet counts, including pending
+samples. Five complete u16 windows and five timing and length observations
+fit in the original eight words. The sixth packet applies all six in order.
+The first window in each direction and every zero window retain their
+ordinary semantics. TCP quality, sequence tracking and lifecycle stay live.
+Unchanged positive windows and UDP keep the nine-packet schedule.
+
+If a TCP header or the offset to payload changes, RustiFlow finishes
+the old layout's pending samples first. It reconstructs the packet,
+header and payload length statistics once and continues updating them
+in order. This can add a separate allocation per affected flow. A
+snapshot applies any pending observations to the exported record only.
+Timeout, teardown and fallback use the same record as ordinary export.
+
+When compiled with `gpu-fold`, variable windows are updated immediately
+on the CPU even if the device is disabled. A change of header layout
+materializes any prior device measurements and continues that tuple on
+the CPU. The device interface and the output columns are unchanged.
+
 ### GPU fold worker
 
 Use this opt-in experiment with the RustiFlow exporter for pcap, replay,

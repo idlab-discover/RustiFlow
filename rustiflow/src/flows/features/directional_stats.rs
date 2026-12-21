@@ -19,7 +19,7 @@ impl DirectionalStats {
         }
     }
 
-    fn from_constant(value: u16, fwd: i64, bwd: i64) -> [FeatureStats<u16>; 3] {
+    pub(super) fn from_constant(value: u16, fwd: i64, bwd: i64) -> [FeatureStats<u16>; 3] {
         [fwd + bwd, fwd, bwd].map(|count| FeatureStats::repeated(value, count))
     }
 
@@ -41,7 +41,11 @@ impl DirectionalStats {
         }
     }
 
-    fn observe([flow, fwd, bwd]: &mut [FeatureStats<u16>; 3], value: u16, forward: bool) {
+    pub(super) fn observe(
+        [flow, fwd, bwd]: &mut [FeatureStats<u16>; 3],
+        value: u16,
+        forward: bool,
+    ) {
         flow.add_value(value);
         let direction = if forward { fwd } else { bwd };
         direction.add_value(value);

@@ -99,7 +99,7 @@ fn window_changes_and_sequence_gaps_restore_the_ack_prefix() {
                     reference.update_flow(&packet, fwd)
                 );
                 let expand = i >= length
-                    && (matches!(change, 0 | 4)
+                    && ((matches!(change, 0 | 4) && !cfg!(feature = "variable-biflow"))
                         || (matches!(change, 1 | 2) && !cfg!(feature = "sparse-biflow")));
                 assert_eq!(matches!(compact, CompactFlow::Expanded(_)), expand);
                 if i >= length - 1 {
@@ -395,6 +395,9 @@ fn ack_cache_handles_regression_late_syn_and_clearance_before_fin() {
 #[cfg(feature = "sparse-biflow")]
 mod sparse;
 
+#[cfg(feature = "variable-biflow")]
+mod variable;
+
 #[cfg(feature = "gpu-fold")]
 #[test]
 #[ignore = "requires an NVIDIA CUDA device and an isolated test process"]
@@ -504,5 +507,7 @@ fn cuda_ordered_folds_match_scalar_on_reuse_fallback_and_snapshots() {
     }
     #[cfg(feature = "sparse-biflow")]
     sparse::device_gap_snapshots();
+    #[cfg(feature = "variable-biflow")]
+    variable::vary_at_every_fold_position();
     session.finish().unwrap();
 }

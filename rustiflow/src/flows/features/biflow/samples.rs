@@ -13,6 +13,11 @@ pub(super) fn pack(length: u16, gap: u32, fwd: bool) -> Option<u32> {
         .then_some(gap | (length << GAP_BITS) | (u32::from(fwd) << 31))
 }
 
+#[cfg(feature = "variable-biflow")]
+pub(super) fn forwards(packed: &[u32]) -> u32 {
+    packed.iter().map(|sample| sample >> 31).sum()
+}
+
 pub(super) fn fold(samples: &[u32], layout: Layout, start: i64, out: &mut Summaries) {
     let [fwd, bwd] = out.iat.last;
     let mut age = fwd.max(bwd);

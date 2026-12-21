@@ -233,6 +233,10 @@ for memory costs, latency and how to enable staged lookup.
 For flows with gaps, retransmissions or sequence wrap, the experimental
 [`sparse-biflow`](docs/profiling/experiments.md#sparse-tcp-history) layout
 can retain the dense measurements alongside ordinary TCP range history.
+For changing advertised windows or TCP options, try
+[`variable-biflow`](docs/profiling/experiments.md#variable-tcp-windows-and-headers).
+It includes sparse sequence tracking and allocates extra statistics
+only for the measurements that vary.
 
 On Linux x86-64, the experimental [GPU fold worker](docs/profiling/experiments.md#gpu-fold-worker)
 can process ordered measurement batches from either layout. Build with

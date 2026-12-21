@@ -93,7 +93,10 @@ fn sparse_ranges_match_scalar_eviction_late_fills_and_expansion() {
             compact.update_flow(&p, d == 0),
             reference.update_flow(&p, d == 0)
         );
-        assert_eq!(matches!(compact, CompactFlow::Active(_)), i < 6480);
+        assert_eq!(
+            matches!(compact, CompactFlow::Active(_)),
+            i < 6480 || cfg!(feature = "variable-biflow")
+        );
         if i % 111 == 0 || i > 6470 {
             assert_equivalent(&reference, &compact);
         }
@@ -205,6 +208,7 @@ pub(super) fn device_gap_snapshots() {
             assert_eq!(
                 matches!(&compact, CompactFlow::Active(live) if live.is_closed()),
                 matches!(exit, Exit::Device)
+                    || (cfg!(feature = "variable-biflow") && matches!(exit, Exit::Window))
             );
             saved.push((reference, compact));
         }

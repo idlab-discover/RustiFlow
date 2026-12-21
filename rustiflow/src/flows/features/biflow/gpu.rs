@@ -114,6 +114,16 @@ impl Summary {
     fn unpack(&self, start: i64) -> Summaries {
         let [fwd, bwd] = self.bulk;
         let completed = fwd.packets.count != 0 || bwd.packets.count != 0;
+        let lengths = Lengths {
+            layout: Layout {
+                header: self.header,
+                offset: self.offset,
+            },
+            first: self.first_length,
+            varying: self.varying != 0,
+            dir: self.dir.clone(),
+            payload: self.payload,
+        };
         Summaries {
             iat: RelativeTimes {
                 aggregate: self.aggregate,
@@ -122,16 +132,10 @@ impl Summary {
                 first: self.first,
                 last: self.last,
             },
-            lengths: Lengths {
-                layout: Layout {
-                    header: self.header,
-                    offset: self.offset,
-                },
-                first: self.first_length,
-                varying: self.varying != 0,
-                dir: self.dir.clone(),
-                payload: self.payload,
-            },
+            #[cfg(feature = "variable-biflow")]
+            lengths: lengths.into(),
+            #[cfg(not(feature = "variable-biflow"))]
+            lengths,
             current: (self.open_count != 0).then(|| {
                 BulkState::from_gpu(
                     self.open_forward != 0,
@@ -239,7 +243,11 @@ impl Bus {
                 .unwrap()
                 .pop_front()
             {
-                return Some(Lease(slot));
+                return Some(Lease {
+                    slot,
+                    #[cfg(feature = "variable-biflow")]
+                    forwards: 0,
+                });
             }
         }
         self.exhausted.fetch_add(1, Ordering::Relaxed);
@@ -247,24 +255,30 @@ impl Bus {
     }
 }
 
-struct Lease(u32);
+struct Lease {
+    slot: u32,
+    // Prefix direction count for promotions, never submitted to CUDA.
+    #[cfg(feature = "variable-biflow")]
+    forwards: u32,
+}
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        BUS.get().unwrap().lanes[self.0 as usize % LANES]
+        BUS.get().unwrap().lanes[self.slot as usize % LANES]
             .free
             .lock()
             .unwrap()
-            .push_back(self.0);
+            .push_back(self.slot);
     }
 }
 
 impl Lease {
     fn read(&self) -> Reply {
         let reply = Reply::default();
-        BUS.get()
-            .unwrap()
-            .send(self.0, Request::Read(self.0, Pending(Arc::clone(&reply))));
+        BUS.get().unwrap().send(
+            self.slot,
+            Request::Read(self.slot, Pending(Arc::clone(&reply))),
+        );
         reply
     }
 }
@@ -311,7 +325,7 @@ impl<T: BorrowMut<Summaries> + From<Summaries>> Storage<T> {
             };
             self.0 = Residence::Active(slot);
         }
-        let Residence::Active(lease) = &self.0 else {
+        let Residence::Active(lease) = &mut self.0 else {
             return false;
         };
         let mut samples = [0; 16];
@@ -319,18 +333,36 @@ impl<T: BorrowMut<Summaries> + From<Summaries>> Storage<T> {
         if let Some(sample) = next {
             samples[prior.len()] = sample;
         }
+        let count = prior.len() as u8 + u8::from(next.is_some());
+        #[cfg(feature = "variable-biflow")]
+        {
+            lease.forwards += samples::forwards(&samples[..usize::from(count)]);
+        }
         bus.send(
-            lease.0,
+            lease.slot,
             Request::Apply(Fold {
-                slot: lease.0,
+                slot: lease.slot,
                 samples,
-                count: prior.len() as u8 + u8::from(next.is_some()),
+                count,
                 header: layout.header,
                 offset: layout.offset,
                 reset: u32::from(reset),
             }),
         );
         true
+    }
+
+    #[cfg(feature = "variable-biflow")]
+    pub(super) fn direction_counts(&self, submitted: u32) -> [u32; 2] {
+        match &self.0 {
+            Residence::Empty => [0; 2],
+            Residence::Cpu(out) => out.borrow().iat.counts,
+            Residence::Active(lease) => [lease.forwards, submitted - lease.forwards],
+            // A clone already has its own read. Never request a second one.
+            Residence::Snapshot(reply) | Residence::Closed(reply, _) => {
+                reply.wait().as_ref().map_or([0; 2], |out| out.counts)
+            }
+        }
     }
 
     pub(in crate::flows) fn finish(&mut self, timestamp_us: i64) -> bool {

@@ -1,7 +1,14 @@
 //! The cold summary already belongs to the flow. Keep eight pending
 //! samples inline and apply the ninth directly from its packet descriptor.
 use super::{samples, Layout, PacketFeatures, Summaries};
+#[cfg(feature = "variable-biflow")]
+use crate::flows::features::tcp_prefix::TcpPrefix;
 use std::borrow::Cow;
+
+// Five original u32 descriptors plus five u16 windows fit the existing
+// eight words. The sixth packet is folded directly with the pending five.
+#[cfg(feature = "variable-biflow")]
+const WINDOW_TAIL: usize = 5;
 
 #[cfg(feature = "gpu-fold")]
 type Storage = super::gpu::Storage<Summaries>;
@@ -23,6 +30,19 @@ impl Measurements {
         self.count
     }
 
+    /// Recover the two prefix counts once, before the first window change.
+    /// Pending samples remain in place and may still form a full device fold.
+    #[cfg(feature = "variable-biflow")]
+    pub(in crate::flows) fn direction_counts(&self, out: &Storage) -> [u32; 2] {
+        let pending = u32::from(self.len);
+        #[cfg(feature = "gpu-fold")]
+        let [a, b] = out.direction_counts(self.count - pending);
+        #[cfg(not(feature = "gpu-fold"))]
+        let [a, b] = out.iat.counts;
+        let fwd = samples::forwards(self.pending());
+        [a + fwd, b + (pending - fwd)]
+    }
+
     fn layout(&self) -> Layout {
         Layout {
             header: self.header,
@@ -34,7 +54,18 @@ impl Measurements {
     }
 
     pub(in crate::flows) fn accepts(&self, packet: &PacketFeatures) -> bool {
+        if cfg!(feature = "variable-biflow") && packet.protocol == common::ip_protocol::TCP {
+            return packet.length >= packet.data_length;
+        }
         self.layout().accepts(packet, self.count == 0)
+    }
+
+    #[cfg(feature = "variable-biflow")]
+    pub(in crate::flows) fn replay_windows(&self, mut observe: impl FnMut(u16, bool)) {
+        for (i, &packed) in self.pending().iter().enumerate() {
+            let pair = self.samples[WINDOW_TAIL + i / 2];
+            observe((pair >> ((i % 2) * 16)) as u16, packed >> 31 != 0);
+        }
     }
 
     pub(in crate::flows) fn observe(
@@ -44,19 +75,58 @@ impl Measurements {
         age: u32,
         gap: u32,
         out: &mut Storage,
+        #[cfg(feature = "variable-biflow")] mut windows: Option<&mut TcpPrefix>,
     ) {
-        if self.count == 0 {
+        let first = self.count == 0;
+        #[cfg(feature = "variable-biflow")]
+        let changed = !first && !self.layout().accepts(packet, false);
+        #[cfg(feature = "variable-biflow")]
+        if changed {
+            // Complete the previous layout's tail before reusing its
+            // descriptor. Any device prefix is materialized just once.
+            if let Some(tcp) = windows.as_deref_mut() {
+                self.replay_windows(|value, d| tcp.update_windows(value, d));
+            }
+            let prior = self.flush(packet.timestamp_us - i64::from(age), out);
+            prior.lengths.vary(prior.iat.counts);
+        }
+        #[cfg(not(feature = "variable-biflow"))]
+        let changed = false;
+        if first || changed {
             let layout = Layout::from_packet(packet);
             self.header = layout.header;
             self.offset = layout.offset;
         }
         self.count += 1;
-        if let Some(slot) = self.samples.get_mut(usize::from(self.len)) {
+        let capacity = self.samples.len();
+        #[cfg(feature = "variable-biflow")]
+        let capacity = if windows.is_some() {
+            WINDOW_TAIL
+        } else {
+            capacity
+        };
+        let i = usize::from(self.len);
+        if i < capacity {
             if let Some(sample) = samples::pack(packet.length, gap, fwd) {
-                *slot = sample;
+                self.samples[i] = sample;
+                #[cfg(feature = "variable-biflow")]
+                if windows.is_some() {
+                    let slot = &mut self.samples[WINDOW_TAIL + i / 2];
+                    let value = u32::from(packet.window_size);
+                    if i.is_multiple_of(2) {
+                        *slot = value;
+                    } else {
+                        *slot |= value << 16;
+                    }
+                }
                 self.len += 1;
                 return;
             }
+        }
+        #[cfg(feature = "variable-biflow")]
+        if let Some(tcp) = windows {
+            self.replay_windows(|value, d| tcp.update_windows(value, d));
+            tcp.update_windows(packet.window_size, fwd);
         }
         #[cfg(feature = "gpu-fold")]
         if usize::from(self.len) == self.samples.len() {
@@ -73,7 +143,11 @@ impl Measurements {
         out.observe(packet, fwd, age, gap);
     }
 
-    fn flush<'a>(&mut self, start: i64, out: &'a mut Storage) -> &'a mut Summaries {
+    pub(in crate::flows) fn flush<'a>(
+        &mut self,
+        start: i64,
+        out: &'a mut Storage,
+    ) -> &'a mut Summaries {
         #[cfg(feature = "gpu-fold")]
         let out = out.cpu(start);
         samples::fold(self.pending(), self.layout(), start, out);
