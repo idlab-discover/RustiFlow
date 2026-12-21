@@ -118,6 +118,19 @@ pub struct BasicFlow {
     saw_fin_bwd: bool,
     acks: TcpSerials,
 
+    // The table already stores the canonical endpoints. The copy in
+    // original orientation is needed only for export and expansion.
+    #[cfg(feature = "deferred-biflow")]
+    identity: Box<FlowIdentity>,
+    #[cfg(not(feature = "deferred-biflow"))]
+    identity: FlowIdentity,
+}
+
+/// Original endpoints and optional caller label. Preserve field access on
+/// BasicFlow whether these are inline or stored separately from TCP state.
+#[repr(C)]
+#[derive(Clone)]
+pub struct FlowIdentity {
     /// Table entries already store the endpoints. Only caller-supplied
     /// labels need a separate string.
     flow_id: Option<Box<str>>,
@@ -129,6 +142,19 @@ pub struct BasicFlow {
     pub port_destination: u16,
     /// The source port of the flow.
     pub port_source: u16,
+}
+
+impl std::ops::Deref for BasicFlow {
+    type Target = FlowIdentity;
+    fn deref(&self) -> &FlowIdentity {
+        &self.identity
+    }
+}
+
+impl std::ops::DerefMut for BasicFlow {
+    fn deref_mut(&mut self) -> &mut FlowIdentity {
+        &mut self.identity
+    }
 }
 
 impl BasicFlow {
@@ -339,12 +365,17 @@ impl Flow for BasicFlow {
         protocol: u8,
         first_timestamp_us: i64,
     ) -> Self {
-        BasicFlow {
+        let identity = FlowIdentity {
             flow_id: flow_id.into().map(String::into_boxed_str),
             ip_destination,
             ip_source,
             port_destination,
             port_source,
+        };
+        #[cfg(feature = "deferred-biflow")]
+        let identity = Box::new(identity);
+        BasicFlow {
+            identity,
             protocol,
             first_timestamp_us,
             last_timestamp_us: first_timestamp_us,

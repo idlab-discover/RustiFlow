@@ -217,8 +217,9 @@ one-way UDP workload, see the [layout measurements](docs/configuration.md#build-
 For many simultaneous two-way flows, try the experimental
 [deferred measurements](docs/profiling/experiments.md#deferred-measurements)
 with `cargo build --release --features deferred-biflow`. This batches up to
-16 observations per tuple. It changes when statistics are calculated and
-keeps the full CSV and Parquet schemas. TCP teardown and expiry stay immediate.
+16 observations per tuple and stores original endpoints separately. It
+changes when statistics are calculated and keeps the full CSV and Parquet
+schemas. TCP teardown and expiry stay immediate.
 
 The [runtime inventory](docs/configuration.md#runtime-inventory) covers
 queue limits, [event-ring sizing](docs/configuration.md#sizing-event-rings),

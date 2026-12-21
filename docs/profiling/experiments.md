@@ -89,6 +89,12 @@ receiver build with
 Use the [Tier 2 procedure](../ethernet-gauntlet.md) on an isolated port.
 The same measurement code runs offline and on the default TC receiver.
 
+This build places the original endpoints and optional label of every
+`BasicFlow` in a separate allocation. That includes other exporters compiled
+with the same feature. The table still checks the full canonical key on
+every lookup. Count both the identity and the later summary allocation
+when estimating total memory.
+
 Each eligible two-way flow records a microsecond gap (20 bits), IP packet
 length (11 bits) and direction (1 bit). The fixed layout supplies the header
 and payload offsets. TCP sequence checks, flags, handshake, reset, FIN and
@@ -99,8 +105,10 @@ then takes the ordinary summary update. A snapshot projects an independent
 copy. Closing or expanding a flow accounts for every pending observation
 before export or general processing.
 
-On the tested x86-64 build the inline value shrank from 432 to 232 bytes.
-A separate 288-byte summary is allocated on first fold. This can **increase**
+On the tested x86-64 build the default RustiFlow value occupies 432 bytes
+inline. Deferring the arithmetic reduced this to 232, then moving the
+56-byte identity out of line reduced it to 184. A separate 288-byte
+summary is allocated on first fold. This can **increase**
 total memory for long-lived flows. At most 15 samples per eligible tuple
 remain pending between updates, or 4.5 million across 300,000 tuples.
 The regular live age bound measures acceptance into exact per-flow state

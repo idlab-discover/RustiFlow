@@ -49,6 +49,26 @@ mod tests {
     }
 
     #[test]
+    fn snapshots_keep_independent_original_endpoints() {
+        let client = "2001:db8::2".parse().unwrap();
+        let server = "2001:db8::1".parse().unwrap();
+        let original = BasicFlow::new(None, client, 8080, server, 443, 6, 0);
+        let mut snapshot = original.clone();
+        snapshot.port_source = 8081;
+        assert_eq!(
+            (original.flow_key(), snapshot.flow_key()),
+            (
+                crate::flow_key::FlowKey::new(client, 8080, server, 443, 6),
+                crate::flow_key::FlowKey::new(client, 8081, server, 443, 6)
+            )
+        );
+        assert_eq!(
+            original.dump_without_contamination(),
+            snapshot.dump_without_contamination()
+        );
+    }
+
+    #[test]
     fn older_timestamps_do_not_expire_a_flow() {
         let mut flow = BasicFlow::new(
             "time-order".to_string(),

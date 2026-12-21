@@ -37,7 +37,7 @@ and [matched experiments](profiling/experiments.md#results).
 | Cargo feature | Decision and evidence |
 | --- | --- |
 | `compact-biflow` | Default. At 100k mixed sessions the two historical passes finalized 913,626,528 of 913,626,528 packets. Scalar finalized 73% and forward 52%. |
-| `deferred-biflow` | Opt-in two-way layout for high cardinality. A smaller hot record trades an allocation and up to 15 pending measurements per tuple for less traffic to cold state. See [folding and latency](profiling/experiments.md#deferred-measurements). |
+| `deferred-biflow` | Opt-in two-way layout for high cardinality. The build stores original endpoints separately for all exporters. RustiFlow also defers up to 15 measurements per tuple. See [folding and latency](profiling/experiments.md#deferred-measurements). |
 | `compact-flow` | Advanced specialization for sustained one-way UDP. Select with `--no-default-features --features compact-flow`. At 300k tuples the historical default-timeout trial favored forward 100% to 98.08%. Biflow implies this feature, so enabling both selects biflow. |
 | Neither compact feature | Scalar comparison build only. General measurements remain necessary for expansion, snapshots and export. Keep the independent comparison until both fast paths have equivalent workload coverage. |
 | `verbs-ingress` | Optional Linux hardware dependency. Requires libibverbs and mlx5. Compiling it never changes the default capture hook. |
