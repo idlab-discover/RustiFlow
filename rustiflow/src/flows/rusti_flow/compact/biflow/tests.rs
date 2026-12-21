@@ -257,7 +257,7 @@ fn count_limit_replays_the_first_excess_packet_exactly_once() {
         panic!()
     };
     // A constant one-way length run with zero interarrival intervals.
-    live.samples.seed_count_limit(live.basic.first_timestamp_us);
+    live.seed_count_limit();
     let mut reference = live.record();
     p.length = 1180;
     p.data_length = 1152;
@@ -327,6 +327,64 @@ fn closing_or_expanding_at_each_batch_position_preserves_every_field() {
             let mut b = compact.clone();
             assert_eq!(a.update_flow(&packet, fwd), b.update_flow(&packet, fwd));
             assert!(matches!(b, CompactFlow::Expanded(_)));
+            assert_equivalent(&a, &b);
+        }
+    }
+}
+
+#[cfg(feature = "dense-biflow")]
+#[test]
+fn ack_cache_handles_regression_late_syn_and_clearance_before_fin() {
+    use crate::packet_features::{ACK_FLAG, FIN_FLAG, PSH_FLAG, RST_FLAG, SYN_FLAG};
+    for scenario in 0..16 {
+        let mut reference = flow::<RustiFlow>(ip_protocol::TCP);
+        let mut compact = flow::<CompactFlow>(ip_protocol::TCP);
+        let mut sequence = [u32::MAX - 301, u32::MAX - 92];
+        for i in 0..65 {
+            let fwd = i % 2 == 0;
+            let d = usize::from(!fwd);
+            let mut p = PacketFeatures {
+                protocol: ip_protocol::TCP,
+                timestamp_us: 1_000_000 + i * 30,
+                flags: ACK_FLAG,
+                header_length: 20,
+                data_length: 83,
+                window_size: 8192,
+                sequence_number: sequence[d],
+                sequence_number_ack: sequence[1 - d].wrapping_add(300),
+                ..Default::default()
+            };
+            match i {
+                12 if scenario & 1 != 0 => {
+                    p.sequence_number_ack = sequence[1 - d].wrapping_sub(1_000)
+                }
+                14 if scenario & 2 != 0 => p.flags = SYN_FLAG,
+                15 if scenario & 2 != 0 => p.flags = SYN_FLAG | ACK_FLAG,
+                17..=22 if scenario & 4 != 0 => p.data_length = 0,
+                33 if scenario & 8 != 0 => p.flags = PSH_FLAG | ACK_FLAG,
+                60 | 61 => p.flags = FIN_FLAG,
+                64 => p.flags = RST_FLAG,
+                _ => {}
+            }
+            p.length = p.data_length + 40;
+            sequence[d] = sequence[d].wrapping_add(
+                u32::from(p.data_length)
+                    + u32::from(p.has_flag(SYN_FLAG))
+                    + u32::from(p.has_flag(FIN_FLAG)),
+            );
+            let done = reference.update_flow(&p, fwd);
+            assert_eq!(compact.update_flow(&p, fwd), done);
+            assert_equivalent(&reference, &compact);
+            if done {
+                break;
+            }
+            assert!(matches!(compact, CompactFlow::Active(_)));
+            let mut a = reference.clone();
+            let mut b = compact.clone();
+            p.timestamp_us += 1;
+            p.window_size = 0;
+            a.update_flow(&p, fwd);
+            b.update_flow(&p, fwd);
             assert_equivalent(&a, &b);
         }
     }

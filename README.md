@@ -223,6 +223,11 @@ with `cargo build --release --features deferred-biflow`. This batches up to
 changes when statistics are calculated and keeps the full CSV and Parquet
 schemas. TCP teardown and expiry stay immediate.
 
+For larger tables, `--features dense-biflow,staged-flow-lookup` puts the
+full lookup key and frequently updated state in a 128-byte entry on x86-64.
+See [dense bidirectional state](docs/profiling/experiments.md#dense-bidirectional-state)
+for memory costs, latency and how to enable staged lookup.
+
 The [runtime inventory](docs/configuration.md#runtime-inventory) covers
 queue limits, [event-ring sizing](docs/configuration.md#sizing-event-rings),
 profiling and [experimental backends](docs/profiling/experiments.md).

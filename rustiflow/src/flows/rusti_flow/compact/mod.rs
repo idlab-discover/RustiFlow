@@ -26,6 +26,13 @@ fn uninterrupted(gap: i64, first: bool) -> bool {
     (0..=limit).contains(&gap) && (!first || gap == 0)
 }
 
+#[cfg(not(feature = "dense-biflow"))]
+impl CompactFlow {
+    fn expiry(&self) -> crate::flows::basic_flow::Expiry {
+        self.basic().expiry()
+    }
+}
+
 impl Flow for CompactFlow {
     fn new(
         flow_id: impl Into<Option<String>>,
@@ -65,16 +72,16 @@ impl Flow for CompactFlow {
     }
 
     fn get_first_timestamp_us(&self) -> i64 {
-        self.basic().first_timestamp_us
+        self.expiry().first_timestamp_us
     }
 
     fn is_expired(&self, ts: i64, active: u64, idle: u64) -> (bool, FlowExpireCause) {
-        self.basic().is_expired(ts, active, idle)
+        self.expiry().is_expired(ts, active, idle)
     }
 
     #[cfg(feature = "experiment-deadline-index")]
     fn expiration_deadline_us(&self, active: u64, idle: u64) -> Option<i64> {
-        self.basic().expiration_deadline_us(active, idle)
+        self.expiry().expiration_deadline_us(active, idle)
     }
 }
 

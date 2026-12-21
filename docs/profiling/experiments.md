@@ -117,6 +117,36 @@ a future fold. A quiet flow may retain its tail until a snapshot, expiration
 or shutdown. Use the default layout when every moment must be updated
 immediately.
 
+### Dense bidirectional state
+
+Build the experimental direct receiver with
+`cargo build --locked --release -p rustiflow --features verbs-ingress,staged-flow-lookup,dense-biflow`.
+Use `--staged-lookup` in the Tier 2 controller or set
+`RUSTIFLOW_EXPERIMENT_STAGED_FLOW_LOOKUP=1` for direct use. The normal
+TC receiver and offline reader also support this layout.
+
+On x86-64 a staged entry without the optional deadline index fits in two
+64-byte cache lines. It includes both full addresses and address-family
+bits, ports, protocol, orientation and an 80-byte RustiFlow value. The
+hash and canonical ordering still use the ordinary key. All staged table
+types in this build use the packed key and 64-byte entry alignment.
+
+RustiFlow puts `BasicFlow`, including its original endpoints, the TCP
+prefix and the running summaries in one 448-byte allocation. TCP controls
+and completed bulks may require more storage. Include spare hash buckets,
+allocator overhead and output queues when sizing memory. Starting many
+flows at once can make this layout slower while allocations compete.
+
+The flow caches the latest timestamps, sequence ends and ACK highs.
+Only contiguous data ACKs with a stable window and no pending lifecycle
+or quality transition can use those cached fields directly. Before a
+control update, snapshot or expansion the flow restores the cached
+observations. The same `BasicFlow` logic determines handshake and closure.
+Eight measurements fit inline. The ninth applies the older observations
+in order and then itself. A larger packet also triggers an immediate
+fold. The distinction between recording an observation and calculating
+the final statistics is the same as for the 16-sample layout above.
+
 ## Results
 
 The November trials explain the switches above. For detailed comparisons

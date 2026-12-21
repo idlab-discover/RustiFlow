@@ -73,8 +73,32 @@ impl TcpPrefix {
         true
     }
 
+    /// Borrow the controls through projection. A dense flow can have more
+    /// recent sequence ends without needing a copy of the boxed controls.
+    pub(in crate::flows) fn snapshot(&self) -> TcpSnapshot<'_> {
+        TcpSnapshot {
+            end: self.end,
+            window: self.window,
+            controls: self.controls.as_deref(),
+        }
+    }
+}
+
+pub(in crate::flows) struct TcpSnapshot<'a> {
+    end: [u32; 2],
+    window: u16,
+    controls: Option<&'a Controls>,
+}
+
+impl TcpSnapshot<'_> {
+    #[cfg(feature = "dense-biflow")]
+    pub(in crate::flows) fn with_ends(mut self, end: [u32; 2]) -> Self {
+        self.end = end;
+        self
+    }
+
     pub(in crate::flows) fn restore(
-        &self,
+        self,
         [fwd, bwd]: [u32; 2],
         lengths: &PayloadLengthStats,
         flags: &mut TcpFlagStats,
@@ -82,7 +106,7 @@ impl TcpPrefix {
         window: &mut WindowSizeStats,
         retransmission: &mut RetransmissionStats,
     ) {
-        let [special_fwd, special_bwd] = if let Some(extra) = &self.controls {
+        let [special_fwd, special_bwd] = if let Some(extra) = self.controls {
             *flags = extra.flags.clone();
             *quality = extra.quality.clone();
             extra.with_extra_flags
@@ -107,5 +131,20 @@ impl TcpPrefix {
             let first = i64::from(self.end[d].wrapping_sub(bytes[d] as u32));
             first..first + bytes[d]
         }));
+    }
+}
+
+#[cfg(feature = "dense-biflow")]
+impl TcpPrefix {
+    /// A data ACK can clear a pending duplicate ACK candidate, so the
+    /// first data segment after one must still update quality statistics.
+    pub(in crate::flows) fn data_cache(&self) -> ([u32; 2], u16, u8) {
+        let eligible = u8::from(self.valid[0] && !self.pending_ack[0])
+            | (u8::from(self.valid[1] && !self.pending_ack[1]) << 1);
+        (self.end, self.window, eligible)
+    }
+
+    pub(in crate::flows) fn restore_ends(&mut self, ends: [u32; 2]) {
+        self.end = ends;
     }
 }

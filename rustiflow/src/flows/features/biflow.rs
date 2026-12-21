@@ -299,7 +299,13 @@ impl Summaries {
     }
 }
 
-#[cfg(feature = "deferred-biflow")]
+#[cfg(all(feature = "deferred-biflow", not(feature = "dense-biflow")))]
 mod deferred;
 #[cfg(feature = "deferred-biflow")]
+mod samples;
+#[cfg(all(feature = "deferred-biflow", not(feature = "dense-biflow")))]
 pub(in crate::flows) use deferred::Measurements;
+#[cfg(feature = "dense-biflow")]
+mod dense;
+#[cfg(feature = "dense-biflow")]
+pub(in crate::flows) use dense::Measurements;

@@ -68,9 +68,13 @@ enum FlowUpdate {
 /// Keep the orientation with the key. A hit can then check direction without
 /// loading the far end of a large entry.
 #[repr(C)]
+#[cfg_attr(
+    all(feature = "dense-biflow", feature = "staged-flow-lookup"),
+    repr(align(64))
+)]
 struct FlowEntry<T> {
     #[cfg(feature = "staged-flow-lookup")]
-    key: FlowKey,
+    key: StoredKey,
     /// Orientation of the initiator inferred at creation; packets with the same
     /// orientation travel in the flow's forward direction.
     forward_orientation: KeyOrientation,
@@ -80,6 +84,23 @@ struct FlowEntry<T> {
     #[cfg(feature = "experiment-deadline-index")]
     deadline_bucket: Option<DeadlineBucket>,
     flow: T,
+}
+
+#[cfg(all(feature = "staged-flow-lookup", feature = "dense-biflow"))]
+mod dense_key;
+#[cfg(all(feature = "staged-flow-lookup", feature = "dense-biflow"))]
+use dense_key::StoredKey;
+#[cfg(all(feature = "staged-flow-lookup", not(feature = "dense-biflow")))]
+type StoredKey = FlowKey;
+
+#[cfg(all(feature = "staged-flow-lookup", not(feature = "dense-biflow")))]
+impl StoredKey {
+    fn store(key: FlowKey) -> Self {
+        key
+    }
+    fn unpack(&self) -> FlowKey {
+        *self
+    }
 }
 
 pub struct FlowTable<T> {
@@ -148,7 +169,9 @@ where
         self.flow_map.try_reserve(additional)?;
         #[cfg(feature = "staged-flow-lookup")]
         self.flow_map
-            .try_reserve(additional, |entry| self.hash_builder.hash_one(entry.key))
+            .try_reserve(additional, |entry| {
+                self.hash_builder.hash_one(entry.key.unpack())
+            })
             .map_err(|error| anyhow::anyhow!("reserving flow entries: {error:?}"))?;
         Ok(())
     }
@@ -432,7 +455,7 @@ where
         );
         let mut entry = FlowEntry {
             #[cfg(feature = "staged-flow-lookup")]
-            key: biflow_key,
+            key: StoredKey::store(biflow_key),
             flow: new_flow,
             forward_orientation,
             next_early_export_us: packet.timestamp_us + self.early_export_us.unwrap_or(0),
@@ -466,7 +489,7 @@ where
         self.flow_map.insert(biflow_key, entry);
         #[cfg(feature = "staged-flow-lookup")]
         self.flow_map.insert_unique(lookup.hash, entry, |entry| {
-            self.hash_builder.hash_one(entry.key)
+            self.hash_builder.hash_one(entry.key.unpack())
         });
         if let Some(snapshot) = snapshot {
             self.output.export(snapshot).await;
@@ -652,7 +675,9 @@ where
     fn entries(&self) -> impl Iterator<Item = (FlowKey, &FlowEntry<T>)> {
         #[cfg(feature = "staged-flow-lookup")]
         {
-            self.flow_map.iter().map(|entry| (entry.key, entry))
+            self.flow_map
+                .iter()
+                .map(|entry| (entry.key.unpack(), entry))
         }
         #[cfg(not(feature = "staged-flow-lookup"))]
         {

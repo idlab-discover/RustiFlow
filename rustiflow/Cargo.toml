@@ -54,6 +54,8 @@ compact-flow = []
 compact-biflow = ["compact-flow"]
 # Batch ordered measurements in each compact flow while tracking TCP live.
 deferred-biflow = ["compact-biflow"]
+# Keep ordinary bidirectional updates and a staged key within two cache lines.
+dense-biflow = ["deferred-biflow"]
 verbs-ingress = ["dep:cc"]
 io-uring-prefetch = ["dep:io-uring"]
 staged-flow-lookup = ["dep:hashbrown"]

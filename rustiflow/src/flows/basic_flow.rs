@@ -120,9 +120,10 @@ pub struct BasicFlow {
 
     // The table already stores the canonical endpoints. The copy in
     // original orientation is needed only for export and expansion.
-    #[cfg(feature = "deferred-biflow")]
+    // Dense flows already keep the whole BasicFlow out of line.
+    #[cfg(all(feature = "deferred-biflow", not(feature = "dense-biflow")))]
     identity: Box<FlowIdentity>,
-    #[cfg(not(feature = "deferred-biflow"))]
+    #[cfg(any(not(feature = "deferred-biflow"), feature = "dense-biflow"))]
     identity: FlowIdentity,
 }
 
@@ -372,7 +373,7 @@ impl Flow for BasicFlow {
             port_destination,
             port_source,
         };
-        #[cfg(feature = "deferred-biflow")]
+        #[cfg(all(feature = "deferred-biflow", not(feature = "dense-biflow")))]
         let identity = Box::new(identity);
         BasicFlow {
             identity,
@@ -464,6 +465,41 @@ impl Flow for BasicFlow {
         active_timeout: u64,
         idle_timeout: u64,
     ) -> (bool, FlowExpireCause) {
+        self.expiry()
+            .is_expired(timestamp_us, active_timeout, idle_timeout)
+    }
+
+    #[cfg(feature = "experiment-deadline-index")]
+    fn expiration_deadline_us(&self, active_timeout: u64, idle_timeout: u64) -> Option<i64> {
+        self.expiry()
+            .expiration_deadline_us(active_timeout, idle_timeout)
+    }
+}
+
+// Both the compact timestamps and the general layout share these exact rules.
+pub(in crate::flows) struct Expiry {
+    pub(in crate::flows) first_timestamp_us: i64,
+    pub(in crate::flows) last_timestamp_us: i64,
+    pub(in crate::flows) flow_expire_cause: FlowExpireCause,
+}
+
+impl BasicFlow {
+    pub(in crate::flows) fn expiry(&self) -> Expiry {
+        Expiry {
+            first_timestamp_us: self.first_timestamp_us,
+            last_timestamp_us: self.last_timestamp_us,
+            flow_expire_cause: self.flow_expire_cause,
+        }
+    }
+}
+
+impl Expiry {
+    pub(in crate::flows) fn is_expired(
+        &self,
+        timestamp_us: i64,
+        active_timeout: u64,
+        idle_timeout: u64,
+    ) -> (bool, FlowExpireCause) {
         if self.flow_expire_cause != FlowExpireCause::None {
             return (true, self.flow_expire_cause);
         }
@@ -484,7 +520,11 @@ impl Flow for BasicFlow {
     }
 
     #[cfg(feature = "experiment-deadline-index")]
-    fn expiration_deadline_us(&self, active_timeout: u64, idle_timeout: u64) -> Option<i64> {
+    pub(in crate::flows) fn expiration_deadline_us(
+        &self,
+        active_timeout: u64,
+        idle_timeout: u64,
+    ) -> Option<i64> {
         // `is_expired` uses whole seconds and a strict comparison. A delay
         // larger than i64::MAX is unreachable even with saturating elapsed time.
         fn deadline(timestamp_us: i64, timeout: u64) -> Option<i64> {
@@ -501,6 +541,49 @@ impl Flow for BasicFlow {
         ) {
             (Some(active), Some(idle)) => Some(active.min(idle)),
             (only, None) | (None, only) => only,
+        }
+    }
+}
+
+#[cfg(feature = "dense-biflow")]
+impl BasicFlow {
+    /// An ordinary payload ACK can only advance the ACK highs if there is
+    /// no FIN awaiting an ACK. With an incomplete handshake, a SYN and an
+    /// expected serial together can promote it, requiring the ordinary path.
+    pub(in crate::flows) fn cache_acks(&self, highest: &mut [u32; 2]) -> u8 {
+        if self.saw_fin_fwd
+            || self.saw_fin_bwd
+            || (!self.tcp_handshake_completed
+                && self.saw_syn_fwd
+                && self.acks.get(ExpectedHandshake).is_some())
+        {
+            return 0;
+        }
+        let mut eligible = 0;
+        for (d, which) in [HighestForward, HighestBackward].into_iter().enumerate() {
+            if let Some(value) = self.acks.get(which) {
+                highest[d] = value;
+                eligible |= 1 << d;
+            }
+        }
+        eligible
+    }
+
+    /// Reject a regressing ACK here. It can still affect the separate
+    /// last-handshake-ACK observation, which is not the highest ACK.
+    pub(in crate::flows) fn advance_cached(ack: u32, previous: u32) -> bool {
+        acknowledges(Some(ack), Some(previous))
+    }
+
+    pub(in crate::flows) fn restore_acks(&mut self, highest: [u32; 2], dirty: u8) {
+        if dirty & 1 != 0 {
+            self.acks.set(HighestForward, highest[0]);
+            if !self.tcp_handshake_completed {
+                self.acks.set(HandshakeAck, highest[0]);
+            }
+        }
+        if dirty & 2 != 0 {
+            self.acks.set(HighestBackward, highest[1]);
         }
     }
 }
