@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from benchmark import csv_summary, parse_args, summarize
-from calibrate import SESSION_PACKETS, assess, session_totals, tuple_digest
+from calibrate import SESSION_PACKETS, assess, send_verbs, session_totals, tuple_digest
 from verify_ingress import checksum
 
 
@@ -184,13 +184,16 @@ int main(void) {
         source = """
 #include "stream_packet.h"
 #include <stdio.h>
-int main(void) {
+#include <stdlib.h>
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    unsigned packets = (unsigned)atoi(argv[1]);
     uint8_t frame[360] = {0};
     struct ether_header eth = {0};
     for (unsigned id = 1; id <= 3; id += 2) {
         uint64_t bytes[] = {UINT32_MAX - 100, UINT32_MAX - 90};
-        for (unsigned i = 0; i < SESSION_PACKETS * 2 + 3; i++) {
-            struct segment seg = session_segment(id, i, 360, i & 1, bytes[0], bytes[1]);
+        for (unsigned i = 0; i < packets * 2 + 3; i++) {
+            struct segment seg = sized_session_segment(id, i, 360, i & 1, bytes[0], bytes[1], packets);
             bytes[seg.reverse] += build_frame(frame, eth, MIXED_SESSIONS, id, seg);
             fwrite(frame, 1, seg.size < ETH_ZLEN ? ETH_ZLEN : seg.size, stdout);
         }
@@ -200,14 +203,18 @@ int main(void) {
         exe = self.directory / "sessions"
         subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-I", Path(__file__).parent,
                         "-x", "c", "-", "-o", exe], input=source, text=True, check=True)
-        frames = BytesIO(subprocess.check_output([exe]))
+        for packets in (32, 128, SESSION_PACKETS, 4096):
+            with self.subTest(packets=packets):
+                self.check_sessions(BytesIO(subprocess.check_output([exe, str(packets)])), packets)
+
+    def check_sessions(self, frames, packets):
         for version in (4, 6):
             seq = [2**32 - 100, 2**32 - 90]
-            for i in range(2 * SESSION_PACKETS + 3):
-                step = i % SESSION_PACKETS
-                control = {0: (0, 2), 1: (1, 18), 2: (0, 16), SESSION_PACKETS - 4: (0, 17),
-                           SESSION_PACKETS - 3: (1, 16), SESSION_PACKETS - 2: (1, 17),
-                           SESSION_PACKETS - 1: (0, 16)}
+            for i in range(2 * packets + 3):
+                step = i % packets
+                control = {0: (0, 2), 1: (1, 18), 2: (0, 16), packets - 4: (0, 17),
+                           packets - 3: (1, 16), packets - 2: (1, 17),
+                           packets - 1: (0, 16)}
                 direction, flags = control.get(step, (i % 2, 16))
                 size = (60 if version == 4 else 74) if step in control else 360
                 ip = frames.read(size)[14:]
@@ -227,6 +234,43 @@ int main(void) {
                 seq[direction] = (seq[direction] + len(body) - 20 + bool(flags & 3)) % 2**32
         self.assertEqual(frames.read(), b"")
 
+    def test_session_length_requires_sessions_and_a_bounded_power_of_two(self):
+        base = ["--sender", "s", "--receiver", "r", "--tx", "tx", "--rx", "rx",
+                "--workdir", "work", "--out", "test", "--rate", "200", "--verbs-flows", "1000"]
+        sessions = base + ["--verbs-profile", "mixed-sessions"]
+        self.assertIsNone(parse_args(sessions).verbs_session_packets)
+        self.assertEqual(parse_args(sessions + ["--verbs-session-packets", "64"]).verbs_session_packets, 64)
+        for args, count in [(base, 64), (base + ["--verbs-profile", "mixed-streams"], 128),
+                            (sessions, 16), (sessions, 4097), (sessions, 96)]:
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                parse_args(args + ["--verbs-session-packets", str(count)])
+
+    @patch("calibrate.verbs_device", return_value=Path("test_device"))
+    @patch("calibrate.time.sleep")
+    @patch("calibrate.subprocess.check_output")
+    def test_turnover_reaches_sender_and_readback(self, run, _sleep, _device):
+        case = dict(tx="tx", tx_mac="source", rx_mac="target", rate=200, size="mix-364",
+                    verbs_profile="mixed-sessions", verbs_flows=2, verbs_tagged=True,
+                    verbs_session_packets=64, seconds=10, cpus=[3, 5])
+        run.side_effect = ["tx_packets_phy: 1",
+                           '{"sent":64,"counts":[0,32,0,32],"payload_bytes":[0,28,0,29],'
+                           '"session_packets":64}', "tx_packets_phy: 65"]
+        with patch.object(Path, "read_bytes", return_value=b"sender"):
+            result = send_verbs(case)
+        self.assertEqual(run.call_args_list[1].args[0][8:],
+                         ["mixed-sessions", "--tagged", "--session-packets", "64", "3", "5"])
+        self.assertEqual((result["tcp_sessions"], result["tcp_handshakes"],
+                          result["control_ipv4"], result["payload_bytes"]), (1, 1, 7, 57))
+
+    def test_short_sessions_count_partial_connections(self):
+        for size in (32, 64, 128, 512, 2048):
+            for tail in range(size):
+                counts = [0, size, 0, size + tail]
+                self.assertEqual(session_totals(counts, size),
+                                 dict(tcp_sessions=2, tcp_handshakes=2 + (tail >= 3),
+                                      control_ipv4=14 + min(3, tail) + max(0, tail - size + 4),
+                                      control_ipv6=0))
+
     def test_partial_sessions_and_control_frames_count_towards_wire_rate(self):
         self.assertEqual(session_totals([1, 1024, 1, 1020, 0, 2, 3, 3]),
                          dict(tcp_sessions=1, tcp_handshakes=2, control_ipv4=9, control_ipv6=6))
@@ -239,6 +283,11 @@ int main(void) {
                   counters={"tx_packets_phy": 100000}, errors=0, control_ipv4=2500, control_ipv6=10000)
         case = dict(size="512", rate=200, verbs_flows=4, verbs_profile="mixed-sessions")
         self.assertTrue(assess(case, tx, rx)["qualified"])
+        shorter = dict(case, verbs_session_packets=64)
+        self.assertEqual(assess(shorter, tx, rx)["issues"], ["unexpected TCP session length"])
+        self.assertTrue(assess(shorter, dict(tx, session_packets=64), rx)["qualified"])
+        self.assertEqual(assess(case, dict(tx, session_packets=64), rx)["issues"],
+                         ["unexpected TCP session length"])
         rx["rx_64_bytes_phy"] = 0
         self.assertEqual(assess(case, tx, rx)["issues"], ["frame histogram"])
 
@@ -256,6 +305,13 @@ int main(void) {
         result = csv_summary(path, 2, "mixed-sessions")
         self.assertEqual((result["tcp_sessions"], result["tcp_handshakes"], result["invalid_rows"]),
                          (1, 1, 0))
+        short = rows.replace("1024,512,512,1023,0,508,509,1017,20480,41977",
+                             "64,32,32,63,0,28,29,57,1280,2617")
+        path.write_text(header + short)
+        result = csv_summary(path, 2, "mixed-sessions", session_packets=64)
+        self.assertEqual((result["tcp_sessions"], result["tcp_handshakes"], result["invalid_rows"]),
+                         (1, 1, 0))
+        self.assertEqual(csv_summary(path, 2, "mixed-sessions")["invalid_rows"], 1)
         for value, bad in [("1023", "1024"), ("TCP Normal Termination", "TCP Reset"),
                            ("four_way_fin", "none"), (",2,2,31", ",2,1,31"), (",0,none,", ",1,none,"),
                            ("31.25,6000", "0,6000")]:

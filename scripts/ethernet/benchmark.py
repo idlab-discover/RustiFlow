@@ -276,13 +276,14 @@ def receive(case):
             summary["export_sha256"] = hashlib.file_digest(file, "sha256").hexdigest()
     else:
         summary.update(csv_summary(export_path(args), case.get("verbs_flows"),
-                                   case.get("verbs_profile", "udp"), args.active_timeout))
+                                   case.get("verbs_profile", "udp"), args.active_timeout,
+                                   case.get("verbs_session_packets") or SESSION_PACKETS))
     summary.update(remote_dir=str(args.out),
                    binary_sha256=hashlib.sha256(Path(args.binary).read_bytes()).hexdigest())
     print(json.dumps(summary))
 
 
-def csv_summary(path, flows, profile="udp", active_timeout=None):
+def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets=SESSION_PACKETS):
     total = test = 0
     test_rows = active_rows = active_packets = 0
     paired = profile != "udp"
@@ -352,17 +353,17 @@ def csv_summary(path, flows, profile="udp", active_timeout=None):
                     bad_session = False
                     if sessions and tcp:
                         expected_ack -= 1  # only the opening SYN lacks ACK
-                        closed = packets == SESSION_PACKETS
+                        closed = packets == session_packets
                         terminated += row[cause] == "TCP Normal Termination"
                         handshakes += int(row[handshake])
-                        tail = max(0, packets - (SESSION_PACKETS - 4))
+                        tail = max(0, packets - (session_packets - 4))
                         controls = min(3, packets) + tail
                         # Both clocks advance from the first observed packet.
                         # A late packet can move the minimum timestamp earlier,
                         # so use total IAT instead of the extreme-to-extreme span.
                         covered = float(row[active]) + float(row[idle])
                         bad_session = (
-                            reverse or not 1 <= packets <= SESSION_PACKETS
+                            reverse or not 1 <= packets <= session_packets
                             or not math.isclose(covered, float(row[iat]), abs_tol=1e-6)
                             or int(row[syn]) != min(2, packets)
                             or int(row[fin]) != (tail >= 1) + (tail >= 3)
@@ -531,7 +532,8 @@ def summarize(case, out, tx, rx, metrics, refresh=None):
             from parquet_readback import checked_projection
             with checked_projection(case, out, metrics, ssh) as fields:
                 metrics.update(csv_summary(fields, case.get("verbs_flows"),
-                                           case.get("verbs_profile", "udp"), case.get("active_timeout")))
+                                           case.get("verbs_profile", "udp"), case.get("active_timeout"),
+                                           case.get("verbs_session_packets") or SESSION_PACKETS))
         summary.update(metrics, sent=tx["sent"], coverage=metrics["exported"] / tx["sent"])
         if "received_frames" in metrics:
             # Raw receive queues bypass the kernel netdev counters.
@@ -690,6 +692,8 @@ def parse_args(argv):
                         help="use the mlx5 multi-packet verbs_tx_empw sender")
     parser.add_argument("--verbs-profile", choices=("udp", "tcp-pairs", "mixed-pairs", *STREAM_PROFILES),
                         default="udp", help="generate one-way UDP or both IP directions of each tuple")
+    parser.add_argument("--verbs-session-packets", type=int, choices=[1 << i for i in range(5, 13)],
+                        help="TCP packets per connection including controls in mixed-sessions (default 1024)")
     parser.add_argument("--verbs-queues", type=int, choices=range(1, 33), metavar="N",
                         help="divert unicast IP traffic to hardware queues on an isolated receiver")
     parser.add_argument("--verbs-striding", metavar="COUNTxBYTES",
@@ -749,6 +753,8 @@ def parse_args(argv):
         parser.error("--verbs-empw requires --verbs-flows")
     if args.verbs_profile != "udp" and not args.verbs_flows:
         parser.error("paired profiles require --verbs-flows")
+    if args.verbs_session_packets is not None and args.verbs_profile != "mixed-sessions":
+        parser.error("--verbs-session-packets requires --verbs-profile mixed-sessions")
     if args.verbs_flows is not None:
         if (not 1 <= args.verbs_flows <= MAX_VERBS_FLOWS or (args.cpus and len(args.cpus) > 32)
                 or args.burst != 1):

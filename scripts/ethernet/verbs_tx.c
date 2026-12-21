@@ -37,6 +37,7 @@ static struct worker workers[MAX_WORKERS];
 static struct ibv_mr *mr;
 static unsigned size, stride, flows, templates, nworkers, seconds;
 static enum packet_profile profile;
+static unsigned session_packets = SESSION_PACKETS;
 static int tagged;
 static struct ether_header eth;
 static uint64_t *payloads;
@@ -210,7 +211,8 @@ static void *send_loop(void *arg) {
                 struct segment seg;
                 if (profile == MIXED_SESSIONS && (id & 1)) {
                     uint64_t ordinal = w->counts[id] + w->counts[id + flows];
-                    seg = session_segment(id, ordinal, bytes, reverse, payloads[id], payloads[id + flows]);
+                    seg = sized_session_segment(id, ordinal, bytes, reverse, payloads[id],
+                                                payloads[id + flows], session_packets);
                 } else {
                     seg = (struct segment){bytes, reverse, 1 + payloads[id + reverse * flows],
                                            1 + payloads[id + (1 - reverse) * flows], TH_ACK};
@@ -262,8 +264,8 @@ static void mac(const char *text, uint8_t *dest) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 9 || argc > 10 + MAX_WORKERS) {
-        fprintf(stderr, "verbs_tx DEVICE SRC_MAC DST_MAC FRAME_BYTES FLOWS PPS SECONDS [tcp-pairs|mixed-pairs|mixed-streams|mixed-sessions] [--tagged] CPU...\n");
+    if (argc < 9 || argc > 12 + MAX_WORKERS) {
+        fprintf(stderr, "verbs_tx DEVICE SRC_MAC DST_MAC FRAME_BYTES FLOWS PPS SECONDS [tcp-pairs|mixed-pairs|mixed-streams|mixed-sessions] [--tagged] [--session-packets N] CPU...\n");
         return 2;
     }
     mac(argv[2], eth.ether_shost);
@@ -280,6 +282,15 @@ int main(int argc, char **argv) {
     if (dynamic && first_cpu < (unsigned)argc && !strcmp(argv[first_cpu], "--tagged")) {
         tagged = 1;
         first_cpu++;
+    }
+    if (profile == MIXED_SESSIONS && first_cpu + 1 < (unsigned)argc &&
+        !strcmp(argv[first_cpu], "--session-packets")) {
+        session_packets = number(argv[first_cpu + 1], 32, 4096);
+        if (session_packets & (session_packets - 1)) {
+            fprintf(stderr, "session packet count must be a power of two\n");
+            return 2;
+        }
+        first_cpu += 2;
     }
     if (dynamic)
         parse_mix(argv[4]);
@@ -365,8 +376,9 @@ int main(int argc, char **argv) {
         ibv_destroy_cq(w->cq);
     }
     printf("{\"sent\":%" PRIu64 ",\"seconds\":%.9f,\"errors\":0,\"post_batch\":%d,"
-           "\"frames_per_wqe\":%d,\"tagged\":%s,\"counts\":[",
-           sent, (finish - start) * 1e-9, BATCH, FRAMES_PER_WQE, tagged ? "true" : "false");
+           "\"frames_per_wqe\":%d,\"tagged\":%s,\"session_packets\":%u,\"counts\":[",
+           sent, (finish - start) * 1e-9, BATCH, FRAMES_PER_WQE, tagged ? "true" : "false",
+           profile == MIXED_SESSIONS ? session_packets : 0);
     for (unsigned j = 0; j < templates; j++)
         printf("%s%" PRIu64, j ? "," : "", workers[0].counts[j]);
     if (payloads) {

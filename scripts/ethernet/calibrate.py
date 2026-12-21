@@ -19,16 +19,16 @@ SESSION_PACKETS = 1024
 PRIORITY_DISCARD = re.compile(r"rx_prio\d+_(?:buf|cong)_discard")
 
 
-def session_totals(counts):
+def session_totals(counts, session_packets=SESSION_PACKETS):
     """Derive control-frame counts from TX counts, including unfinished sessions."""
     flows = len(counts) // 2
     controls = [0, 0]
     sessions = handshakes = 0
     for i in range(1, flows, 2):
-        complete, tail = divmod(counts[i] + counts[flows + i], SESSION_PACKETS)
+        complete, tail = divmod(counts[i] + counts[flows + i], session_packets)
         sessions += complete
         handshakes += complete + (tail >= 3)
-        controls[bool(i & 2)] += 7 * complete + min(3, tail) + max(0, tail - (SESSION_PACKETS - 4))
+        controls[bool(i & 2)] += 7 * complete + min(3, tail) + max(0, tail - (session_packets - 4))
     return dict(tcp_sessions=sessions, tcp_handshakes=handshakes,
                 control_ipv4=controls[0], control_ipv6=controls[1])
 
@@ -147,6 +147,12 @@ def assess(case, tx, rx):
             issues.append("unexpected verbs sender mode")
         if tx.get("tagged", False) != case.get("verbs_tagged", False):
             issues.append("unexpected payload mode")
+        if case.get("verbs_profile") == "mixed-sessions":
+            # Older senders always used 1,024 packets. Require an explicit
+            # response whenever the controller requests a different length.
+            requested = case.get("verbs_session_packets") or SESSION_PACKETS
+            if tx.get("session_packets", SESSION_PACKETS) != requested:
+                issues.append("unexpected TCP session length")
     elif case.get("pktgen_unshared") or case.get("pktgen_no_timestamp"):
         if not pktgen_flags_match(case, tx.get("reports", {})):
             issues.append("unexpected pktgen flags")
@@ -205,6 +211,8 @@ def send_verbs(case):
         cmd.append(profile)
     if case.get("verbs_tagged"):
         cmd.append("--tagged")
+    if case.get("verbs_session_packets"):
+        cmd.extend(["--session-packets", str(case["verbs_session_packets"])])
     cmd.extend(map(str, case["cpus"]))
     stats = ["ethtool", "-S", case["tx"]]
     before = counters(subprocess.check_output(stats, text=True))
@@ -238,7 +246,7 @@ def send_verbs(case):
     if profile in STREAM_PROFILES:
         payloads = result.pop("payload_bytes")
         if profile == "mixed-sessions":
-            result.update(session_totals(counts))
+            result.update(session_totals(counts, case.get("verbs_session_packets") or SESSION_PACKETS))
         minimum = result["sent"] - result.get("control_ipv4", 0) - result.get("control_ipv6", 0)
         if (len(payloads) != len(counts) or sum(payloads) < minimum or
                 (profile == "mixed-streams" and any(b < n for b, n in zip(payloads, counts)))):

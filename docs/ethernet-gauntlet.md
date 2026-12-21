@@ -412,6 +412,14 @@ tuple count rounded down. This reduces the risk of sending a new
 handshake in the same post as the previous connection's final ACK.
 Use at least 128 tuples per worker for the full separation.
 
+To stress turnover, add `--verbs-session-packets 128` or another power
+of two from 32 to 4096. Rebuild the sender and copy the matching Python
+scripts to both machines. The count includes the same seven control
+packets per TCP connection. At fixed Gb/s, shorter sessions increase
+both the packet rate and export demand. Report these as distinct workloads
+and compare the controller's recorded length against `session_packets`
+in `tx.json`. Omitting the option preserves the 1024-packet workload.
+
 The frame profile applies to data packets. TCP control frames occupy
 64 bytes for IPv4 and 78 for IPv6 including FCS. The generator paces
 actual wire bytes in batches of 32. The controller derives the expected

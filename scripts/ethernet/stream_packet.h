@@ -25,24 +25,34 @@ struct segment {
 
 // Each tuple is owned by one TX queue. SYN and FIN each consume one byte
 // of sequence space in addition to the accumulated data in that direction.
-static inline struct segment session_segment(unsigned id, uint64_t ordinal, unsigned size,
-                                             unsigned reverse, uint64_t client, uint64_t server) {
-    unsigned step = ordinal % SESSION_PACKETS;
-    uint32_t base = 1 + 2 * (ordinal / SESSION_PACKETS);
-    uint32_t a = base + client + (step > 0) + (step > SESSION_PACKETS - 4);
-    uint32_t b = base + server + (step > 1) + (step > SESSION_PACKETS - 2);
+// packets is a validated power of two including the seven control packets.
+static inline struct segment sized_session_segment(unsigned id, uint64_t ordinal, unsigned size,
+                                                   unsigned reverse, uint64_t client,
+                                                   uint64_t server, unsigned packets) {
+    unsigned step = ordinal & (packets - 1);
+    unsigned left = packets - step;
+    uint32_t base = 1 + 2 * (ordinal >> __builtin_ctz(packets));
+    uint32_t a = base + client + (step > 0) + (left < 4);
+    uint32_t b = base + server + (step > 1) + (left < 2);
     // Logical length excludes FCS and Ethernet padding.
     unsigned control = id & 2 ? 74 : 54;
     switch (step) {
     case 0: return (struct segment){control, 0, a, 0, TH_SYN};
     case 1: return (struct segment){control, 1, b, a, TH_SYN | TH_ACK};
     case 2: return (struct segment){control, 0, a, b, TH_ACK};
-    case SESSION_PACKETS - 4: return (struct segment){control, 0, a, b, TH_FIN | TH_ACK};
-    case SESSION_PACKETS - 3: return (struct segment){control, 1, b, a, TH_ACK};
-    case SESSION_PACKETS - 2: return (struct segment){control, 1, b, a, TH_FIN | TH_ACK};
-    case SESSION_PACKETS - 1: return (struct segment){control, 0, a, b, TH_ACK};
+    }
+    switch (left) {
+    case 4: return (struct segment){control, 0, a, b, TH_FIN | TH_ACK};
+    case 3: return (struct segment){control, 1, b, a, TH_ACK};
+    case 2: return (struct segment){control, 1, b, a, TH_FIN | TH_ACK};
+    case 1: return (struct segment){control, 0, a, b, TH_ACK};
     default: return (struct segment){size, reverse, reverse ? b : a, reverse ? a : b, TH_ACK};
     }
+}
+
+static inline struct segment session_segment(unsigned id, uint64_t ordinal, unsigned size,
+                                             unsigned reverse, uint64_t client, uint64_t server) {
+    return sized_session_segment(id, ordinal, size, reverse, client, server, SESSION_PACKETS);
 }
 
 // Called only on even-sized headers and pseudo-headers. Zero-filled

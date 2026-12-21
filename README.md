@@ -443,6 +443,9 @@ For reference results, check both negotiated link speeds and measure Gb/s
 and Mpps with capture off and live. Report RX misses, ring drops where
 applicable and finalized versus sent packets. Label bursts and batched sends.
 
+Use `--verbs-session-packets` with `mixed-sessions` to vary TCP turnover
+on Tier 2. The default remains 1024 packets per connection.
+
 The [Tier 2 guide](docs/ethernet-gauntlet.md) covers paced pktgen,
 [long one-way trials with `--refresh-prime-at`](docs/ethernet-gauntlet.md#defaults-and-workload),
 [direct receive](docs/ethernet-gauntlet.md#optional-direct-receiver),
