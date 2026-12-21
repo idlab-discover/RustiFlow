@@ -3,6 +3,25 @@
 See [configuration](configuration.md) for current defaults and migration.
 For the full earlier logs, run `git show ade540ec:docs/engineering-notes.md`.
 
+## 2026-12-21. Five-minute mixed sessions on direct verbs
+
+The [dense layout](profiling/verbs-200g.md) at `4c4afd0b` finalized
+19,581,455,264 of 19,581,455,264 tagged packets with 300k tuples and
+19,581,122,624 of 19,581,122,624 at 600k. Both live windows sustained
+about 65.27 Mpps at 200 Gb/s with full RustiFlow CSV and zero receive
+misses, discards or PAUSE. Peak RSS was 5.79 and 11.56 GiB respectively.
+Both used 28 pollers on 14 physical cores, staged lookup, fixed TCP
+windows and 1,024 packets per TCP session. The larger test doubled RX
+depth and reservation. Both used one reverse priming packet during
+capture. See the [paired trials](profiling/verbs-200g.csv) for
+calibration, raw counts, validation, timing and executable hashes.
+
+This is an opt-in CPU result for that workload. A dense flow records up
+to eight observations before applying an ordered batch. The live age
+bound measures acceptance. Final arithmetic on a quiet tuple can wait
+for projection or closure. Retain the standard receiver and layout by
+default.
+
 ## 2026-12-18. Configuration validation
 
 The [configuration inventory](configuration.md) explains the retained flags,
