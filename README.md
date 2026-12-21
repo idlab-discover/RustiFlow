@@ -159,9 +159,11 @@ their combined packet count to match the number of decoded packets.
 `--early-export N` emits cumulative snapshots of long-lived flows before their
 final row:
 
-- Snapshots follow a fixed per-flow schedule: first packet + N, + 2N, and so
-  on. The first packet at or after a boundary triggers one snapshot. A quiet
-  flow gets none until it expires.
+- Snapshots follow a fixed schedule at N, 2N and subsequent intervals
+  after the first packet received for that flow. A late packet can change
+  the reported start time without shifting this schedule. The first packet
+  at or after a boundary triggers one snapshot, even after several quiet
+  intervals.
 - Each snapshot is closed like a final row but has `flow_expire_cause` `None`.
   The flow stays open, and its final row repeats everything.
 - `N` must be at least 1 and smaller than `--active-timeout`.

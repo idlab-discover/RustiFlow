@@ -605,6 +605,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn early_export_keeps_the_first_arrival_grid_after_a_late_packet() {
+        let (tx, mut rx) = mpsc::channel::<BasicFlow>(8);
+        let mut table = FlowTable::new(3600, 120, early_export_every(1), tx, 60);
+        let packets = [
+            7_000_000, 8_000_000, 6_500_000, 9_000_000, 9_500_000, 10_000_000, 13_999_999,
+            14_000_000,
+        ]
+        .map(build_packet);
+        table.process_offline_batch(&packets).await;
+        table.export_all_flows(14_000_000).await;
+
+        let mut rows = Vec::new();
+        while let Ok(flow) = rx.try_recv() {
+            rows.push((
+                flow.first_timestamp_us,
+                flow.last_timestamp_us,
+                flow.flow_expire_cause,
+            ));
+        }
+        assert_eq!(
+            rows,
+            [
+                (7_000_000, 8_000_000, FlowExpireCause::None),
+                (6_500_000, 9_000_000, FlowExpireCause::None),
+                (6_500_000, 10_000_000, FlowExpireCause::None),
+                (6_500_000, 13_999_999, FlowExpireCause::None),
+                (6_500_000, 14_000_000, FlowExpireCause::None),
+                (6_500_000, 14_000_000, FlowExpireCause::ExporterShutdown),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn early_export_skips_unreachable_boundaries() {
+        for interval in [1, u64::MAX - 1] {
+            let (tx, mut rx) = mpsc::channel::<BasicFlow>(4);
+            let mut table = FlowTable::new(u64::MAX, 120, early_export_every(interval), tx, 60);
+            let packets = [i64::MAX - 999_999, i64::MAX].map(build_packet);
+            table.process_offline_batch(&packets).await;
+            table.export_all_flows(i64::MAX).await;
+            let flow = rx.try_recv().unwrap();
+            assert_eq!(flow.flow_expire_cause, FlowExpireCause::ExporterShutdown);
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn early_export_snapshot_is_closed_without_closing_the_live_flow() {
         let (tx, mut rx) = mpsc::channel::<RustiFlow>(4);
         let mut flow_table = FlowTable::new(3600, 120, early_export_every(1), tx, 60);

@@ -78,9 +78,8 @@ struct FlowEntry<T> {
     /// Orientation of the initiator inferred at creation; packets with the same
     /// orientation travel in the flow's forward direction.
     forward_orientation: KeyOrientation,
-    /// Next early-export boundary, at first packet + k * interval. Unused when
-    /// early export is disabled.
-    next_early_export_us: i64,
+    /// First arrival, advanced by whole intervals after each early export.
+    early_export_boundary_us: i64,
     #[cfg(feature = "experiment-deadline-index")]
     deadline_bucket: Option<DeadlineBucket>,
     flow: T,
@@ -120,7 +119,7 @@ pub struct FlowTable<T> {
     deadlines: DeadlineIndex,
     active_timeout: u64,
     idle_timeout: u64,
-    early_export_us: Option<i64>,
+    early_export_us: Option<u64>,
     output: ShardOutput<T>,
     next_check_time_us: Option<i64>, // Track the next time we check for flow expirations
     expiration_check_interval_us: i64, // Check for expired flows every x seconds
@@ -155,7 +154,8 @@ where
             deadlines: DeadlineIndex::default(),
             active_timeout,
             idle_timeout,
-            early_export_us: early_export.map(|seconds| (seconds.get() * 1_000_000) as i64),
+            // An interval wider than the timestamp domain is unreachable.
+            early_export_us: early_export.and_then(|seconds| seconds.get().checked_mul(1_000_000)),
             output: output.into(),
             next_check_time_us: None,
             expiration_check_interval_us: (expiration_check_interval * 1_000_000) as i64,
@@ -458,7 +458,7 @@ where
             key: StoredKey::store(biflow_key),
             flow: new_flow,
             forward_orientation,
-            next_early_export_us: packet.timestamp_us + self.early_export_us.unwrap_or(0),
+            early_export_boundary_us: packet.timestamp_us,
             #[cfg(feature = "experiment-deadline-index")]
             deadline_bucket: None,
         };
@@ -506,7 +506,7 @@ where
         entry: &mut FlowEntry<T>,
         packet: &PacketFeatures,
         is_forward: bool,
-        early_export_us: Option<i64>,
+        early_export_us: Option<u64>,
     ) -> FlowUpdate {
         if entry.flow.update_flow(packet, is_forward) {
             return FlowUpdate::Terminated;
@@ -514,15 +514,16 @@ where
         let Some(interval_us) = early_export_us else {
             return FlowUpdate::Active;
         };
-        if packet.timestamp_us < entry.next_early_export_us {
+        let elapsed_us = packet.timestamp_us.abs_diff(entry.early_export_boundary_us);
+        if packet.timestamp_us < entry.early_export_boundary_us || elapsed_us < interval_us {
             return FlowUpdate::Active;
         }
 
-        // Stay on the first packet + k * interval grid, skipping boundaries that
-        // passed without packets, so one packet yields at most one snapshot.
-        let first_timestamp_us = entry.flow.get_first_timestamp_us();
-        let elapsed_intervals = (packet.timestamp_us - first_timestamp_us) / interval_us;
-        entry.next_early_export_us = first_timestamp_us + (elapsed_intervals + 1) * interval_us;
+        // A late packet can move the flow's minimum timestamp. Keep the
+        // original schedule and skip any boundaries crossed in silence.
+        entry.early_export_boundary_us = packet
+            .timestamp_us
+            .saturating_sub_unsigned(elapsed_us % interval_us);
 
         FlowUpdate::EarlyExport
     }
