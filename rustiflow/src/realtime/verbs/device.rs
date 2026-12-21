@@ -70,13 +70,14 @@ fn striding(value: &str) -> anyhow::Result<(u32, u32)> {
         .context("expected RUSTIFLOW_VERBS_STRIDING=countxbytes")?;
     let depth = depth.parse::<u32>().context("invalid stride count")?;
     let width = width.parse::<u32>().context("invalid stride width")?;
+    let maximum = match width {
+        64 => 2_097_152,
+        256 => 1_048_576,
+        _ => anyhow::bail!("expected 64 or 256 bytes per stride"),
+    };
     ensure!(
-        (32_768..=1_048_576).contains(&depth) && depth.is_power_of_two(),
-        "stride count must be a power of two between 32768 and 1048576"
-    );
-    ensure!(
-        matches!(width, 64 | 256),
-        "expected 64 or 256 bytes per stride"
+        (32_768..=maximum).contains(&depth) && depth.is_power_of_two(),
+        "stride count must be a power of two between 32768 and {maximum}"
     );
     Ok((width, depth))
 }
@@ -296,7 +297,8 @@ mod tests {
             "16x256",
             "65535x64",
             "65536x128",
-            "2097152x64",
+            "2097152x256",
+            "4194304x64",
             "32768x",
             "70000x64",
         ] {
@@ -304,6 +306,7 @@ mod tests {
         }
         assert_eq!(super::striding("32768x64").unwrap(), (64, 32768));
         assert_eq!(super::striding("1048576x256").unwrap(), (256, 1048576));
+        assert_eq!(super::striding("2097152x64").unwrap(), (64, 2097152));
     }
 
     #[test]

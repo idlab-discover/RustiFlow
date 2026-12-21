@@ -719,9 +719,10 @@ def parse_args(argv):
             parser.error("variable frame sizes with verbs TX require mixed-streams or mixed-sessions")
     if args.verbs_striding is not None:
         valid = {f"{1 << k}x{width}" for k in range(15, 21) for width in (64, 256)}
+        valid.add("2097152x64")
         if not args.verbs_queues or args.verbs_striding not in valid:
             parser.error("--verbs-striding requires --verbs-queues and 32768 to 1048576 "
-                         "power-of-two strides of 64 or 256 bytes")
+                         "power-of-two strides of 64 or 256 bytes, or 2097152x64")
     if args.reserve_per_queue is not None and (args.reserve_per_queue < 0 or not args.verbs_queues):
         parser.error("--reserve-per-queue requires --verbs-queues and nonnegative capacity")
     if args.reorder_ns and (not args.verbs_queues or not 1 <= args.reorder_ns <= 1_000_000):

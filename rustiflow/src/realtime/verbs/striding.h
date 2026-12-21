@@ -19,6 +19,14 @@ struct striding {
     uint16_t refs[]; // Held frames, including descriptors in the reorder window.
 };
 
+// Validate before allocating the completion ring. At 2^21 x 64 the RQ
+// has 4096 blocks, below the existing maximum of 8192 at 2^20 x 256.
+static int valid_striding(unsigned width, unsigned depth) {
+    unsigned limit = width == 64 ? 2097152 : 1048576;
+    return (width == 64 || width == 256) && depth >= 32768 && depth <= limit &&
+           !(depth & (depth - 1));
+}
+
 static int open_striding(struct ibv_context *ctx, struct queue *q,
                          struct ibv_wq_init_attr *wa, unsigned width, unsigned depth) {
     // The ordering between DMA writes and the owner-byte load is tested on
@@ -26,9 +34,6 @@ static int open_striding(struct ibv_context *ctx, struct queue *q,
 #if !defined(__x86_64__)
     return EOPNOTSUPP;
 #endif
-    if ((width != 64 && width != 256) || depth < 32768 || depth > 1048576 ||
-        (depth & (depth - 1)))
-        return EINVAL;
     struct mlx5dv_context caps = {.comp_mask = MLX5DV_CONTEXT_MASK_STRIDING_RQ};
     int rc = mlx5dv_query_device(ctx, &caps);
     if (rc) return rc;

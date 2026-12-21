@@ -83,10 +83,11 @@ class BenchmarkTest(unittest.TestCase):
                 "--workdir", "lab", "--out", str(self.args.out), "--rate", "200", "--verbs-striding"]
         queues = ["--verbs-queues", "2"]
         self.assertIsNone(self.args.verbs_striding)
-        for value in ["32768x64", "131072x256", "1048576x64"]:
+        for value in ["32768x64", "131072x256", "1048576x64", "1048576x256", "2097152x64"]:
             self.assertEqual(parse_args([*args, value, *queues]).verbs_striding, value)
         for invalid in [["32768x64"], ["65536x128", *queues], ["65537x64", *queues],
-                        ["2097152x256", *queues], ["16384x64", *queues], ["", *queues]]:
+                        ["2097152x256", *queues], ["4194304x64", *queues],
+                        ["16384x64", *queues], ["", *queues]]:
             with self.subTest(invalid=invalid), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 parse_args([*args, *invalid])
 

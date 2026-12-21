@@ -91,6 +91,14 @@ static void exercise(unsigned width) {
 }
 
 int main(void) {
+    assert(valid_striding(64, 32768));
+    assert(valid_striding(64, 2097152));
+    assert(valid_striding(256, 1048576));
+    assert(!valid_striding(256, 2097152));
+    assert(!valid_striding(64, 4194304));
+    assert(!valid_striding(64, 1048577));
+    assert(!valid_striding(64, 16384));
+    assert(!valid_striding(128, 32768));
     exercise(64);
     exercise(256);
 }

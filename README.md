@@ -206,7 +206,9 @@ For close control exchanges, `RUSTIFLOW_VERBS_REORDER_NS=1024` enables
 bounded ordering by hardware timestamp. The default is completion order.
 On x86-64 mlx5 hosts, `RUSTIFLOW_VERBS_STRIDING=1048576x64` enables
 [multi-packet receive queues](docs/profiling/verbs.md#multi-packet-receive-queues)
-with one hardware timestamp per frame.
+with one hardware timestamp per frame. For larger bursts,
+`RUSTIFLOW_VERBS_STRIDING=2097152x64` doubles the packet and completion
+storage per queue. Check available locked memory and measure packet age.
 
 ### Tuning and experiments
 

@@ -209,6 +209,11 @@ or inconsistent layout invalidates the run. Review the
 [memory requirements](profiling/verbs.md#multi-packet-receive-queues)
 before increasing depth. Each frame still has its own completion. This
 option works independently of the sender and `--verbs-empw`.
+To compare burst tolerance, alternate the same receiver binary with
+`--verbs-striding 1048576x64` and `--verbs-striding 2097152x64`. Keep
+`--age-bound --wire-samples` enabled. Check the first interval with
+misses, the maximum age, packets processed during shutdown and the
+live file size across multiple waves of closing sessions.
 
 To compare completion order with bounded hardware timestamp ordering, repeat
 the trial with `--reorder-ns 1024`. This sets `RUSTIFLOW_VERBS_REORDER_NS` on

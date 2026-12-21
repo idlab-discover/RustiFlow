@@ -170,7 +170,8 @@ static int init_table(struct receiver *rx) {
 
 struct receiver *rf_open(const char *device, unsigned count, unsigned stride,
                          unsigned width, unsigned depth) {
-    if (!count || count > MAX_QUEUES || !stride || stride > 16384 || depth > 1048576) {
+    if (!count || count > MAX_QUEUES || !stride || stride > 16384 ||
+        (width ? !valid_striding(width, depth) : depth != 0)) {
         errno = EINVAL;
         return NULL;
     }
