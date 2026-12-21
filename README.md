@@ -444,6 +444,7 @@ and Mpps with capture off and live. Report RX misses, ring drops where
 applicable and finalized versus sent packets. Label bursts and batched sends.
 
 The [Tier 2 guide](docs/ethernet-gauntlet.md) covers paced pktgen,
+[long one-way trials with `--refresh-prime-at`](docs/ethernet-gauntlet.md#defaults-and-workload),
 [direct receive](docs/ethernet-gauntlet.md#optional-direct-receiver),
 [tagged sessions](docs/ethernet-gauntlet.md#tcp-connection-turnover) and
 [Parquet verification](docs/ethernet-gauntlet.md#parquet-readback).

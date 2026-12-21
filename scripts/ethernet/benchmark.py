@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tier 2 physical benchmark. Qualify the split-host sender before each RustiFlow run."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext
 import csv
 import hashlib
@@ -16,6 +17,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from threading import Event
 import time
 
 from calibrate import (SESSION_PACKETS, STREAM_PROFILES, assess, counters, delta, port_sample,
@@ -447,6 +449,43 @@ def capture(case, stop_together=None):
         metrics.update(json.loads(result))
 
 
+def refresh_prime(case, stop, start):
+    """Send one reverse ping on the test interface while the sender is running."""
+    if stop.wait(case["refresh_prime_at"]):
+        return dict(ok=False, error="sender finished before refresh")
+    record = dict(elapsed=time.monotonic() - start, utc=time.time())
+    try:
+        ping = subprocess.run(ssh(case["receiver"], "env", "LC_ALL=C", "ping", "-6",
+                                  "-I", case["rx"], "-c1", "-W2", case["prime"]),
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+        # A raw receive queue can take the reply away from the kernel.
+        transmitted = re.search(r"^1 packets? transmitted,", ping.stdout, re.MULTILINE)
+        record.update(code=ping.returncode, stdout=ping.stdout, stderr=ping.stderr,
+                      ok=ping.returncode in (0, 1) and bool(transmitted) and not stop.is_set())
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        record.update(ok=False, error=str(exc))
+    return record
+
+
+def send_load(case, out):
+    def send():
+        return json.loads(query(case["sender"], "sudo", "-n", "python3", "-B", case["worker"],
+                                "--send", json.dumps(case), timeout=case["seconds"] + 40))
+
+    if not case["capture"] or case.get("refresh_prime_at") is None:
+        return send(), None
+    stop = Event()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(refresh_prime, case, stop, time.monotonic())
+        try:
+            tx = send()
+        finally:
+            stop.set()
+            refresh = pending.result()
+            write_json(out / "refresh.json", refresh)
+    return tx, refresh
+
+
 def trial(case, out, *, live):
     case = dict(case, capture=live)
     out.mkdir()
@@ -458,8 +497,7 @@ def trial(case, out, *, live):
     stats = ("sudo", "-n", "ethtool", "-S", case["rx"])
     with capture(case) if live or case.get("wire_samples") else nullcontext() as metrics:
         before = counters(query(case["receiver"], *stats))
-        tx = json.loads(query(case["sender"], "sudo", "-n", "python3", "-B", case["worker"],
-                              "--send", json.dumps(case), timeout=case["seconds"] + 40))
+        tx, refresh = send_load(case, out)
         write_json(out / "tx.json", tx)
         after = counters(query(case["receiver"], *stats))
         # A long calibration can wrap mlx5's 32-bit rx_out_of_buffer.
@@ -469,7 +507,7 @@ def trial(case, out, *, live):
         save_intervals([(out, metrics)])
     rx = delta(before, after)
     write_json(out / "rx.json", rx)
-    return summarize(case, out, tx, rx, metrics if live else None)
+    return summarize(case, out, tx, rx, metrics if live else None, refresh)
 
 
 def save_intervals(recordings):
@@ -483,8 +521,11 @@ def save_intervals(recordings):
         write_json(out / "wire-intervals.json", wire_intervals(samples))
 
 
-def summarize(case, out, tx, rx, metrics):
+def summarize(case, out, tx, rx, metrics, refresh=None):
     summary = assess(case, tx, rx)
+    if refresh is not None and not refresh["ok"]:
+        summary["issues"].append("reverse prime refresh failed or finished late")
+        summary["qualified"] = False
     if metrics is not None:
         if case.get("projection") == "parquet":
             from parquet_readback import checked_projection
@@ -637,6 +678,8 @@ def parse_args(argv):
     parser.add_argument("--active-timeout", type=int,
                         help="force periodic flow turnover during capture (whole seconds)")
     parser.add_argument("--prime", help="sender link-local IPv6 to ping from RX before sampling")
+    parser.add_argument("--refresh-prime-at", type=int, metavar="SECONDS",
+                        help="repeat --prime this many seconds into each live sender command")
     parser.add_argument("--binary", default="rustiflow", help="executable in the receiver workdir")
     parser.add_argument("--duplex", action="store_true", help="send concurrently in both directions")
     parser.add_argument("--verbs-flows", type=int,
@@ -752,6 +795,11 @@ def parse_args(argv):
         parser.error("--binary must be a filename inside the receiver workdir")
     if args.prime and not ipaddress.IPv6Address(args.prime).is_link_local:
         parser.error("--prime requires the sender's link-local IPv6 address")
+    if args.refresh_prime_at is not None:
+        if not args.prime or args.duplex or args.calibrate_only:
+            parser.error("--refresh-prime-at requires --prime and a one-way live trial")
+        if not 0 < args.refresh_prime_at < args.seconds:
+            parser.error("--refresh-prime-at must fall inside the live window")
     if args.repeat < 1:
         parser.error("--repeat must be positive")
     return args

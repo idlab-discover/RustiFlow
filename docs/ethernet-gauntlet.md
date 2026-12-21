@@ -41,6 +41,17 @@ The smoke run and reference run use the same path. Choose a rate within both por
 
 Each of three repetitions starts with a five-second capture-off calibration. A passing calibration triggers another five-second trial with the same sender settings and full-feature ingress capture to CSV. `--prime` sends one reverse ping before each window. Both windows have independent load checks. Use `--seconds` for longer runs and `--repeat` for additional pairs.
 
+On an isolated path that loses reverse forwarding state during a long
+one-way trial, try `--seconds 300 --calibration-seconds 10 --refresh-prime-at 150`
+with `--prime`. This repeats one link-local ping from RX to TX about 150 seconds
+after launching the live sender command. Calibration keeps its initial ping
+only. The controller records timing, status and ping output in
+`N-capture/refresh.json`. A diverted reply can cause a ping timeout, so the
+controller checks that one request was transmitted and that the command
+finished before the sender returned. A failed or late refresh disqualifies
+the trial. Report this option and any extra physical frames. All test-packet
+and wire checks still apply.
+
 The sender selects up to 32 CPUs from its affinity set, one per available TX queue. Override with `--cpus 0,1,2,3`. Keep `--burst 1` for independently randomized packets. Larger bursts share a packet within a group, changing tuple locality and arrival spacing. Label them separately. At 512 B and 200 Gb/s, try `--size 512 --burst 4` if single-packet pacing cannot deliver the target.
 
 To reduce Linux pktgen overhead while keeping single-packet pacing, try

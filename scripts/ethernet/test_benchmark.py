@@ -2,13 +2,15 @@
 from pathlib import Path
 from contextlib import nullcontext
 import json
+import subprocess
 import sys
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import MagicMock, call, patch
 
 from benchmark import (age_summary, campaign, latency_summary, ordering_summary, parse_args, place_receiver, prepare,
-                       striding_summary, synchronized_senders, trial)
+                       refresh_prime, send_load, striding_summary, synchronized_senders, trial)
 
 
 class BenchmarkTest(unittest.TestCase):
@@ -27,6 +29,57 @@ class BenchmarkTest(unittest.TestCase):
                          ([2, 4], "caida-b", 1, 3))
         self.assertFalse(case["calibrate_only"])
         self.assertIsNone(case["csv_queue_capacity"])
+
+    @patch("sys.stderr")
+    def test_reverse_refresh_requires_one_way_live_prime_and_an_interior_time(self, _stderr):
+        args = ["--sender", "s", "--receiver", "r", "--tx", "tx", "--rx", "rx",
+                "--workdir", "lab", "--out", str(self.args.out), "--rate", "200", "--seconds", "300"]
+        prime = ["--prime", "fe80::1"]
+        refresh = ["--refresh-prime-at", "150"]
+        self.assertIsNone(parse_args([*args, *prime]).refresh_prime_at)
+        self.assertEqual(parse_args([*args, *prime, *refresh]).refresh_prime_at, 150)
+        for extra in [refresh, [*prime, *refresh, "--calibrate-only"],
+                      [*prime, *refresh, "--duplex", "--verbs-flows", "5", "--cpus", "0"],
+                      [*prime, "--refresh-prime-at", "0"], [*prime, "--refresh-prime-at", "300"]]:
+            with self.subTest(extra=extra), self.assertRaises(SystemExit):
+                parse_args([*args, *extra])
+
+    @patch("benchmark.subprocess.run")
+    def test_reverse_refresh_requires_a_transmission_but_allows_a_diverted_reply(self, run):
+        case = dict(refresh_prime_at=0, receiver="r", rx="rx", prime="fe80::1")
+        for code, count, ok in [(0, 1, True), (1, 1, True), (1, 0, False), (2, 1, False), (255, 0, False)]:
+            with self.subTest(code=code, count=count):
+                run.return_value = subprocess.CompletedProcess([], code, f"ping\n{count} packets transmitted,", "")
+                result = refresh_prime(case, Event(), 0)
+                self.assertEqual((result["ok"], result["code"]), (ok, code))
+                self.assertEqual(run.call_args.args[0][-2:], ["r", "env LC_ALL=C ping -6 -I rx -c1 -W2 fe80::1"])
+        run.side_effect = subprocess.TimeoutExpired("ssh", 10)
+        self.assertFalse(refresh_prime(case, Event(), 0)["ok"])
+
+    @patch("benchmark.subprocess.run")
+    @patch("benchmark.query", return_value='{"sent": 10}')
+    def test_reverse_refresh_skips_calibration_and_cancels_when_sender_stops(self, _query, run):
+        case = dict(refresh_prime_at=150, sender="s", worker="helper", seconds=300, capture=False)
+        out = self.args.out.parent
+        self.assertEqual(send_load(case, out), (dict(sent=10), None))
+        self.assertFalse((out / "refresh.json").exists())
+        tx, refresh = send_load(dict(case, capture=True), out)
+        self.assertEqual((tx, refresh["ok"]), (dict(sent=10), False))
+        self.assertEqual(json.loads((out / "refresh.json").read_text()), refresh)
+        run.assert_not_called()
+
+    @patch("benchmark.capture")
+    @patch("benchmark.query", side_effect=["", "", '{"sent": 10}', ""])
+    @patch("benchmark.assess", return_value=dict(qualified=True, issues=[], buffer_misses=0))
+    def test_late_refresh_disqualifies_without_discarding_packet_accounting(self, _assess, _query, capture):
+        case = dict(prime="fe80::1", refresh_prime_at=150, sender="s", receiver="r",
+                    worker="helper", rx="rx", seconds=300)
+        capture.return_value = nullcontext(dict(exported=10, csv_packets=10, matched=10,
+                                                submitted=10, ring_dropped=0))
+        with patch("builtins.print"):
+            result = trial(case, self.args.out, live=True)
+        self.assertEqual((result["qualified"], result["complete"], result["reconciled"]), (False, False, True))
+        self.assertEqual(result["issues"], ["reverse prime refresh failed or finished late"])
 
     def test_pktgen_options_are_independent_and_require_a_compatible_sender(self):
         from contextlib import redirect_stderr
