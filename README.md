@@ -228,6 +228,10 @@ full lookup key and frequently updated state in a 128-byte entry on x86-64.
 See [dense bidirectional state](docs/profiling/experiments.md#dense-bidirectional-state)
 for memory costs, latency and how to enable staged lookup.
 
+For flows with gaps, retransmissions or sequence wrap, the experimental
+[`sparse-biflow`](docs/profiling/experiments.md#sparse-tcp-history) layout
+can retain the dense measurements alongside ordinary TCP range history.
+
 On Linux x86-64, the experimental [GPU fold worker](docs/profiling/experiments.md#gpu-fold-worker)
 can process ordered measurement batches from either layout. Build with
 `--features gpu-fold` and supply a positive `RUSTIFLOW_GPU_SLOTS` and an

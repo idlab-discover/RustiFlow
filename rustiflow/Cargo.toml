@@ -57,6 +57,8 @@ compact-biflow = ["compact-flow"]
 deferred-biflow = ["compact-biflow"]
 # Keep ordinary bidirectional updates and a staged key within two cache lines.
 dense-biflow = ["deferred-biflow"]
+# Track sparse TCP sequence coverage independently of measurement folds.
+sparse-biflow = ["dense-biflow"]
 # Runtime opt-in for the separately built CUDA measurement worker.
 gpu-fold = ["deferred-biflow"]
 verbs-ingress = ["dep:cc"]

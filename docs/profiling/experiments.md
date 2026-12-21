@@ -147,6 +147,25 @@ in order and then itself. A larger packet also triggers an immediate
 fold. The distinction between recording an observation and calculating
 the final statistics is the same as for the 16-sample layout above.
 
+### Sparse TCP history
+
+Use `--features sparse-biflow` in place of `dense-biflow` in the build
+above to keep the dense layout when TCP segments leave gaps, repeat or
+cross the sequence number boundary. This option also works with `gpu-fold`.
+
+For contiguous traffic RustiFlow tracks the first and highest sequence
+positions per direction. The first discontinuity or wrap seeds the ordinary
+retransmission tracker with both exact intervals. Subsequent contiguous
+bytes advance the cached high end. Before processing another discontinuity
+or projecting a row, RustiFlow accounts for any pending suffix. This avoids
+reading back pending measurements solely to reconstruct sequence coverage.
+
+The tracker retains the same limit of 1,024 merged ranges per direction
+and the same eviction and epoch rules as the scalar exporter. It needs extra
+memory only on affected flows. Changes in advertised window or header shape
+can still expand state. Batching latency and the original packet ordering
+requirements are unchanged.
+
 ### GPU fold worker
 
 Use this opt-in experiment with the RustiFlow exporter for pcap, replay,
@@ -180,7 +199,7 @@ Run the optional device differential in an isolated test process.
 
 ```sh
 export RUSTIFLOW_GPU_LIBRARY="$PWD/target/folds/librf_gpu.so"
-for features in gpu-fold gpu-fold,dense-biflow; do
+for features in gpu-fold gpu-fold,dense-biflow gpu-fold,sparse-biflow; do
   cargo test --locked -p rustiflow --features "$features" --bin rustiflow \
     cuda_ordered_folds -- --ignored --test-threads=1
 done

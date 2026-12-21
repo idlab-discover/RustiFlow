@@ -67,16 +67,18 @@ impl Live {
         let done = if self.tcp {
             let d = usize::from(!fwd);
             let dir = 1 << d;
+            let (next, wraps) = packet
+                .sequence_number
+                .overflowing_add(u32::from(packet.data_length));
             if self.mask & dir != 0
                 && packet.flags == ACK_FLAG
                 && packet.data_length != 0
                 && packet.window_size == self.window
                 && self.end[d] == packet.sequence_number
+                && (!cfg!(feature = "sparse-biflow") || !wraps)
                 && BasicFlow::advance_cached(packet.sequence_number_ack, self.highest[d])
             {
-                self.end[d] = packet
-                    .sequence_number
-                    .wrapping_add(u32::from(packet.data_length));
+                self.end[d] = next;
                 self.highest[d] = packet.sequence_number_ack;
                 self.mask |= dir << 2;
                 false

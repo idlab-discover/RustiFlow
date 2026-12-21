@@ -33,11 +33,17 @@ pub(in crate::flows) struct TcpPrefix {
     window: u16,
     pending_ack: [bool; 2],
     controls: Option<Box<Controls>>,
+    // The first and highest edges describe an exact interval until the
+    // first gap, repeat or wrap. No measurement snapshot is needed.
+    #[cfg(feature = "sparse-biflow")]
+    first: [u32; 2],
+    #[cfg(feature = "sparse-biflow")]
+    history: Option<Box<RetransmissionStats>>,
 }
 
 impl TcpPrefix {
-    /// Return false without changing the prefix if the window varies,
-    /// closes, or this packet requires a gap or retransmission history.
+    /// Reject a changed or closed window, or a discontinuity that this
+    /// build cannot represent, before updating any observations.
     pub(in crate::flows) fn observe(
         &mut self,
         packet: &PacketFeatures,
@@ -50,10 +56,16 @@ impl TcpPrefix {
         let d = usize::from(!fwd);
         let len = RetransmissionStats::sequence_len(packet);
         if len != 0 {
-            if self.valid[d] && self.end[d] != packet.sequence_number {
-                return false;
-            }
-            self.end[d] = packet.sequence_number.wrapping_add(len);
+            #[cfg(not(feature = "sparse-biflow"))]
+            let next = {
+                if self.valid[d] && self.end[d] != packet.sequence_number {
+                    return false;
+                }
+                packet.sequence_number.wrapping_add(len)
+            };
+            #[cfg(feature = "sparse-biflow")]
+            let next = self.next_end(packet, d, len);
+            self.end[d] = next;
             self.valid[d] = true;
         }
         self.window = packet.window_size;
@@ -73,6 +85,27 @@ impl TcpPrefix {
         true
     }
 
+    #[cfg(feature = "sparse-biflow")]
+    fn next_end(&mut self, packet: &PacketFeatures, d: usize, length: u32) -> u32 {
+        let (next, wraps) = packet.sequence_number.overflowing_add(length);
+        if self.valid[d] && self.end[d] == packet.sequence_number && !wraps {
+            return next;
+        }
+        if self.history.is_none() && !self.valid[d] && !wraps {
+            self.first[d] = packet.sequence_number;
+            return next;
+        }
+        // Seed both directions before consuming this segment. An unseen
+        // direction still has the empty 0..0 range. Crossing 2^32 also
+        // takes this path so the initial intervals never lose an epoch.
+        let history = self.history.get_or_insert_with(|| {
+            Box::new(RetransmissionStats::continuous(std::array::from_fn(|i| {
+                i64::from(self.first[i])..i64::from(self.end[i])
+            })))
+        });
+        history.observe_after_suffix(packet, d == 0, self.end[d])
+    }
+
     /// Borrow the controls through projection. A dense flow can have more
     /// recent sequence ends without needing a copy of the boxed controls.
     pub(in crate::flows) fn snapshot(&self) -> TcpSnapshot<'_> {
@@ -80,6 +113,8 @@ impl TcpPrefix {
             end: self.end,
             window: self.window,
             controls: self.controls.as_deref(),
+            #[cfg(feature = "sparse-biflow")]
+            history: self.history.as_deref(),
         }
     }
 }
@@ -88,6 +123,8 @@ pub(in crate::flows) struct TcpSnapshot<'a> {
     end: [u32; 2],
     window: u16,
     controls: Option<&'a Controls>,
+    #[cfg(feature = "sparse-biflow")]
+    history: Option<&'a RetransmissionStats>,
 }
 
 impl TcpSnapshot<'_> {
@@ -116,6 +153,11 @@ impl TcpSnapshot<'_> {
         flags.fwd_ack_flag_count += i64::from(fwd - special_fwd);
         flags.bwd_ack_flag_count += i64::from(bwd - special_bwd);
         *window = WindowSizeStats::constant(self.window, fwd.into(), bwd.into());
+        #[cfg(feature = "sparse-biflow")]
+        if let Some(history) = self.history {
+            *retransmission = history.snapshot_through(self.end);
+            return;
+        }
         // Each contiguous range starts at (end − length) modulo 2^32.
         // Payload sums are exact for u32 packet counts and u16 lengths.
         // Add SYN and FIN before unwrapping, even after multiple wraps.

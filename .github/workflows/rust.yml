@@ -93,6 +93,7 @@ jobs:
       run: |
         cargo clippy --locked -p rustiflow --all-targets --features gpu-fold -- -D warnings
         cargo test --locked -p rustiflow --features gpu-fold,dense-biflow,staged-flow-lookup
+        cargo test --locked -p rustiflow --features gpu-fold,sparse-biflow,staged-flow-lookup
 
     - name: Run tests with experiment features
       run: cargo test --locked -p rustiflow --features experiment-deadline-index,staged-flow-lookup

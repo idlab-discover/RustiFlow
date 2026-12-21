@@ -86,6 +86,18 @@ impl EarlierRanges {
 }
 
 impl SequenceHistory {
+    /// Each contiguous segment that crosses 2^32 is committed individually,
+    /// so the pending suffix ends in the same epoch as its starting point.
+    #[cfg(feature = "sparse-biflow")]
+    fn extend_to(&mut self, end: u32) {
+        if !self.latest.is_empty() {
+            let suffix = end
+                .checked_sub(self.latest.end as u32)
+                .expect("pending sequence suffix cannot span a wrap");
+            self.latest.end += i64::from(suffix);
+        }
+    }
+
     fn observe(&mut self, sequence: u32, length: u32) -> bool {
         if length == 0 {
             return false;
@@ -137,6 +149,34 @@ impl RetransmissionStats {
         stats.fwd_history.latest = fwd;
         stats.bwd_history.latest = bwd;
         stats
+    }
+
+    /// Commit adjacent bytes before the ordinary history handles a gap,
+    /// repeat, late fill, wrap, or a direction's first observed segment.
+    #[cfg(feature = "sparse-biflow")]
+    pub(in crate::flows) fn observe_after_suffix(
+        &mut self,
+        packet: &PacketFeatures,
+        fwd: bool,
+        end: u32,
+    ) -> u32 {
+        let (history, count) = if fwd {
+            (&mut self.fwd_history, &mut self.fwd_retransmission_count)
+        } else {
+            (&mut self.bwd_history, &mut self.bwd_retransmission_count)
+        };
+        history.extend_to(end);
+        Self::update_direction(history, count, packet);
+        // A retransmit or late fill must not regress the high end.
+        history.latest.end as u32
+    }
+
+    #[cfg(feature = "sparse-biflow")]
+    pub(in crate::flows) fn snapshot_through(&self, end: [u32; 2]) -> Self {
+        let mut copy = self.clone();
+        copy.fwd_history.extend_to(end[0]);
+        copy.bwd_history.extend_to(end[1]);
+        copy
     }
 
     pub fn new() -> Self {
