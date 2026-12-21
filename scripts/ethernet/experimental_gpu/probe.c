@@ -6,7 +6,7 @@
 #include "../stream_packet.h"
 #include "ordered.h"
 
-_Static_assert(sizeof(Packet) == 64 && sizeof(Row) == 432, "host/device layout");
+_Static_assert(sizeof(Packet) == 64 && sizeof(Row) == ROW_BYTES, "host/device layout");
 
 static void check(CUresult rc, const char *call) {
     if (rc == CUDA_SUCCESS) return;
@@ -230,6 +230,16 @@ int main(int argc, char **argv) {
     CUDA(cuDevicePrimaryCtxRetain(&context, device));
     CUDA(cuCtxSetCurrent(context));
     CUDA(cuModuleLoad(&module, argv[1]));
+    CUdeviceptr layout;
+    size_t size;
+    U32 row_bytes;
+    CUDA(cuModuleGetGlobal(&layout, &size, module, "row_bytes"));
+    if (size != sizeof(row_bytes)) return 1;
+    CUDA(cuMemcpyDtoH(&row_bytes, layout, sizeof(row_bytes)));
+    if (row_bytes != sizeof(Row)) {
+        fprintf(stderr, "Expected %zu-byte rows, module uses %u bytes\n", sizeof(Row), row_bytes);
+        return 1;
+    }
     Pipeline p = {.keys = keys, .mask = slots - 1};
     CUDA(cuModuleGetFunction(&p.classify, module, "classify"));
     CUDA(cuModuleGetFunction(&p.reduce, module, "reduce"));
@@ -289,12 +299,12 @@ int main(int argc, char **argv) {
     double wall_us = (end - start) / 1e3;
     printf("{\"gpu\":\"%s\",\"cuda_driver\":%d,\"keys\":%u,\"seen\":%u,\"batch\":%u,\"depth\":%u,"
            "\"packets_per_lap\":%u,\"laps\":%u,\"packets\":%llu,\"batches\":%u,"
-           "\"device_bytes\":%zu,\"pinned_bytes\":%zu,\"setup_ms\":%.3f,"
+           "\"row_bytes\":%u,\"device_bytes\":%zu,\"pinned_bytes\":%zu,\"setup_ms\":%.3f,"
            "\"wall_ms\":%.3f,\"mpps\":%.3f,\"upload_ms\":%.3f,\"upload_GBps\":%.3f,"
            "\"classify_ms\":%.3f,\"reduce_ms\":%.3f,\"batch_p50_us\":%.3f,\"batch_p99_us\":%.3f,"
            "\"batch_max_us\":%.3f,\"drain_us\":%.3f,\"download_ms\":%.3f,\"verified\":true}\n",
            name, driver, keys, status.rows, batch, depth, n, laps, total, batches,
-           device_bytes, n * sizeof(Packet), setup_ms, wall_us / 1e3, total / wall_us,
+           row_bytes, device_bytes, n * sizeof(Packet), setup_ms, wall_us / 1e3, total / wall_us,
            times.upload / 1e3, total * sizeof(Packet) / (times.upload * 1e3),
            times.classify / 1e3, times.reduce / 1e3, times.latency[(batches - 1) / 2],
            times.latency[(99 * batches - 1) / 100], times.latency[batches - 1],

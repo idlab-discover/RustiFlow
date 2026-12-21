@@ -13,7 +13,7 @@
 } while (0)
 
 int main(int argc, char **argv) {
-    if (argc != 3) return 1;
+    if (argc != 4) return 1;
     FILE *source = fopen("ordered.cu", "rb");
     if (!source || fseek(source, 0, SEEK_END)) return 1;
     long bytes = ftell(source);
@@ -23,7 +23,7 @@ int main(int argc, char **argv) {
     int major, minor;
     CHECK(nvrtcVersion(&major, &minor));
     fprintf(stderr, "NVRTC %d.%d %s\n", major, minor, argv[1]);
-    const char *args[] = {argv[1], "-I.", "--std=c++17", "--fmad=false"};
+    const char *args[] = {argv[1], argv[3], "-I.", "--std=c++17", "--fmad=false"};
     nvrtcProgram program;
     CHECK(nvrtcCreateProgram(&program, code, "ordered.cu", 0, NULL, NULL));
     nvrtcResult result = nvrtcCompileProgram(program, sizeof(args) / sizeof(*args), args);

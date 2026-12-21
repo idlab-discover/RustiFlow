@@ -2,7 +2,7 @@
 
 This Tier 1 diagnostic measures a **reduced feature set on predecoded input**.
 It does no capture, packet decoding, expiration, TCP lifecycle management,
-sequence tracking, bulk aggregation or export. Use the Tier 2 controller
+retransmission range merging or export. Use the Tier 2 controller
 for full RustiFlow measurements.
 
 ## Run
@@ -19,12 +19,13 @@ scripts/ethernet/experimental_gpu/build.sh
 cd target/ordered-gpu
 ../../scripts/ethernet/experimental_gpu/check.sh
 
-# Copy probe and ordered.cubin together for a run on another machine.
-sha256sum probe ordered.cubin
+# Deploy either pair or both pairs on the measurement machine.
+sha256sum probe ordered.cubin probe-wide wide.cubin
 nvidia-smi --query-gpu=name,driver_version,pci.bus_id,pcie.link.gen.max,pcie.link.width.max --format=csv
 for batch in 4096 16384 65536; do
     for depth in 1 2; do
         ./probe ordered.cubin 300000 6291456 3 "$batch" "$depth"
+        ./probe-wide wide.cubin 300000 6291456 3 "$batch" "$depth"
     done
 done
 ```
@@ -55,8 +56,23 @@ table after a discarded warmup batch. Two slots let one transfer overlap
 the previous reduction. A single ordered compute stream owns the table.
 Each row stores nine FP64 Welford series for packet length, payload and
 interarrival time across the whole flow and each direction. It also stores
-the full key and a rolling order digest. Each 432-byte row persists across
-all batches. No external traffic or host fallback runs.
+the full key and a rolling order digest. Rows persist across all batches.
+No external traffic or host fallback runs.
+
+| Executable and module | Row | Measurements |
+| --- | ---: | --- |
+| `probe ordered.cubin` | 432 B | The nine series above, with integer totals and extrema, microsecond intervals and FP64 moments |
+| `probe-wide wide.cubin` | 1,376 B | FP64 totals and extrema, millisecond intervals, bulk transitions, subflows, active and idle periods, header lengths, nonempty payloads, flags, windows, duplicate ACKs and sequence discontinuities |
+
+The wide model charges each packet for a larger mutable state. It uses
+the fixed transport header lengths generated here. It tracks SYN, FIN and
+payload sequence space modulo 2³². A deviation from the expected next
+serial increments a discontinuity counter, including at replay seams.
+It cannot distinguish a gap from a retransmission. An open bulk closes
+after a direction change or a gap above one second. A run requires four
+packets. The readback preserves the last in-progress bulk and active
+period. Neither model closes sessions, recycles keys or emits records.
+At 300k keys the wide rows alone occupy 412.8 MB of device memory.
 
 The output is one JSON object per successful call. Stage times sum CUDA
 event intervals, which can overlap. Batch latencies cover the interval
@@ -87,6 +103,7 @@ the device. A serial direct-index reference uses those IDs and the same
 measurement formulas. It compares all row bytes after sorting by full key.
 Both compilers disable floating-point contraction. This independently
 checks classification, ordering, direction, state persistence and values
-across devices. It cannot catch a shared formula bug or establish parity
-with RustiFlow's 203-column CSV. A failed transfer, invalid argument,
-capacity error or differing row causes a nonzero exit.
+across devices. The build also runs fixed numerical tests of the wide
+formulas. These checks do not establish parity with RustiFlow's 203-column
+CSV. A failed transfer, invalid argument, capacity error or differing row
+causes a nonzero exit.

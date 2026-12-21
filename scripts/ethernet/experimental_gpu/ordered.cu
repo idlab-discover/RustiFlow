@@ -1,6 +1,10 @@
 #include "ordered.h"
 
-static_assert(sizeof(Packet) == 64 && sizeof(Row) == 432);
+static_assert(sizeof(Packet) == 64 && sizeof(Row) == ROW_BYTES);
+
+extern "C" {
+__device__ __constant__ U32 row_bytes = sizeof(Row);
+}
 
 LOCAL U32 mix(U32 x) {
     x ^= x >> 16;
