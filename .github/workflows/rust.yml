@@ -50,6 +50,15 @@ jobs:
           test -s target/release/build/rustiflow-*/out/bpfel-unknown-none/release/rustiflow-ebpf-$family
         done
 
+    - name: Verify CSV and Parquet fields against deterministic captures
+      env:
+        RUSTIFLOW_BIN: target/release/rustiflow
+      run: |
+        python3 -m venv "$RUNNER_TEMP/pcap-oracle"
+        python="$RUNNER_TEMP/pcap-oracle/bin/python"
+        "$python" -m pip install --only-binary=:all: duckdb==2.0.1
+        "$python" -B -m unittest -v scripts.verification.test_pcap
+
     # Opt-in experiments (docs/profiling/experiments.md) are not in default
     # builds; build and test them here so they cannot break silently.
     - name: Build the experimental eBPF object
