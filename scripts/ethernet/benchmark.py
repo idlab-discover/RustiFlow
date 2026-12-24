@@ -168,8 +168,10 @@ def place_receiver(pid, queues, rx_cpus, separate_aux, poll_nice=None):
     if separate_aux:
         for tid in others:
             os.sched_setaffinity(tid, spare)
-    placement = dict(polling_cpus=target, auxiliary_cpus=sorted(spare if separate_aux else allowed),
-                     auxiliary_threads=len(others))
+    placement = dict(capture_pid=pid, placement_monotonic_ns=time.monotonic_ns(),
+                     polling_cpus=target, polling_tids=[pollers[cpu] for cpu in original],
+                     auxiliary_cpus=sorted(spare if separate_aux else allowed),
+                     auxiliary_tids=sorted(others), auxiliary_threads=len(others))
     if poll_nice is not None:
         placement["poll_nice"] = poll_nice
     return placement
@@ -203,7 +205,8 @@ def observe_window(case, export_size=None):
     port = []
     track_live_file = export_size is not None and (
         case.get("active_timeout") is not None or case.get("verbs_profile") == "mixed-sessions")
-    start = time.monotonic()
+    start_ns = time.monotonic_ns()
+    start = start_ns / 1_000_000_000
     if case.get("wire_samples"):
         misses = (verbs_device(case["rx"]) / "ports/1/hw_counters/out_of_buffer"
                   if export_size is not None and case.get("verbs_queues") else None)
@@ -227,7 +230,8 @@ def observe_window(case, export_size=None):
         port.append(port_sample(case["rx"], start, misses))
     data = {}
     if port:
-        data["wire_samples"] = port
+        data.update(wire_samples=port, observer_start_monotonic_ns=start_ns,
+                    observer_end_monotonic_ns=time.monotonic_ns())
     if samples:
         data["csv_size_samples"] = samples
     return data

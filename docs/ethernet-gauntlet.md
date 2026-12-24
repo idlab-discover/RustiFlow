@@ -68,6 +68,11 @@ Use a fresh result path. Remove pktgen with `sudo -n modprobe -r pktgen`
 on TX only if you loaded it and no other user has attached. Keep failed
 runs. Save the command, hashes of binaries and scripts, raw counters,
 affinities, frame sizes, IP versions, tuple count, export and durations.
+With explicit receiver placement, `summary.json` records `capture_pid`,
+`polling_tids` in `polling_cpus` order and `auxiliary_tids` at readiness.
+Sample during capture to identify threads created later. Placement and
+wire observer timestamps use the receiver's monotonic clock. The observer
+window includes setup and drain around the sender interval.
 
 ## Defaults and workload
 

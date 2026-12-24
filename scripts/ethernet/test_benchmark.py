@@ -350,23 +350,27 @@ class BenchmarkTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 ordering_summary(bad, 2, 1024)
 
+    @patch("benchmark.time.monotonic_ns", return_value=1234)
     @patch("benchmark.os.sched_setaffinity")
     @patch("benchmark.os.sched_getaffinity")
     @patch("benchmark.Path.iterdir")
-    def test_select_receiver_domains_and_separate_other_threads(self, tasks, get, set_mask):
-        tasks.return_value = [Path(str(t)) for t in (111, 77, 312, 105)]
+    def test_select_receiver_domains_and_separate_other_threads(self, tasks, get, set_mask, _time):
+        tasks.return_value = [Path(str(t)) for t in (111, 105, 312, 77)]
         allowed = {2, 4, 6, 8}
         get.side_effect = [allowed, {4}, allowed, {2}, allowed]
         self.assertEqual(place_receiver(77, 2, [8, 2], True),
-                         dict(polling_cpus=[8, 2], auxiliary_cpus=[4, 6], auxiliary_threads=2))
+                         dict(polling_cpus=[8, 2], auxiliary_cpus=[4, 6], auxiliary_threads=2,
+                              capture_pid=77, polling_tids=[312, 111], auxiliary_tids=[77, 105],
+                              placement_monotonic_ns=1234))
         self.assertEqual(set_mask.call_args_list, [call(312, {8}), call(111, {2}),
-                                                   call(77, {4, 6}), call(105, {4, 6})])
+                                                   call(105, {4, 6}), call(77, {4, 6})])
 
+    @patch("benchmark.time.monotonic_ns", return_value=4567)
     @patch("benchmark.os.getpriority")
     @patch("benchmark.os.setpriority")
     @patch("benchmark.os.sched_getaffinity")
     @patch("benchmark.Path.iterdir")
-    def test_only_poller_threads_change_nice_and_verify_it(self, tasks, get, set_nice, get_nice):
+    def test_only_poller_threads_change_nice_and_verify_it(self, tasks, get, set_nice, get_nice, _time):
         import os
         tasks.return_value = [Path("77"), Path("110"), Path("101"), Path("112")]
         masks = [{0, 1}, {0, 1}, {0}, {0, 1}, {1}]
@@ -374,7 +378,9 @@ class BenchmarkTest(unittest.TestCase):
         get_nice.side_effect = [-5, -5, 0]
         self.assertEqual(place_receiver(77, 2, None, False, -5),
                          dict(polling_cpus=[0, 1], auxiliary_cpus=[0, 1],
-                              auxiliary_threads=2, poll_nice=-5))
+                              auxiliary_threads=2, poll_nice=-5, capture_pid=77,
+                              polling_tids=[110, 112], auxiliary_tids=[77, 101],
+                              placement_monotonic_ns=4567))
         self.assertEqual(set_nice.call_args_list,
                          [call(os.PRIO_PROCESS, 110, -5), call(os.PRIO_PROCESS, 112, -5)])
         with self.assertRaisesRegex(RuntimeError, "thread 110"):
@@ -662,9 +668,11 @@ class BenchmarkTest(unittest.TestCase):
         case = dict(seconds=3, rx="eth1", active_timeout=2, wire_samples=True, verbs_queues=8)
         ready.side_effect = [((), (), ()), ((), (), ()), ((1,), (), ())]
         sample.side_effect = [dict(seconds=i) for i in range(4)]
-        with patch("builtins.print"):
+        with patch("builtins.print"), patch("benchmark.time.monotonic_ns", side_effect=[1000, 9000]), \
+                patch("benchmark.time.monotonic", return_value=.000002):
             result = observe_window(case)
-        self.assertEqual(result, dict(wire_samples=[dict(seconds=i) for i in range(4)]))
+        self.assertEqual(result, dict(wire_samples=[dict(seconds=i) for i in range(4)],
+                                      observer_start_monotonic_ns=1000, observer_end_monotonic_ns=9000))
         device.assert_not_called()
         self.assertTrue(all(call.args[-1] is None for call in sample.call_args_list))
 
