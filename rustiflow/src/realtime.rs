@@ -157,7 +157,6 @@ enum PipelineMode {
     Replay(FlowType),
 }
 
-/// Queue and batch sizes of the userspace stages behind the event rings.
 struct PipelineSettings {
     shard_batch_size: usize,
     shard_queue_capacity: usize,
@@ -206,8 +205,6 @@ struct ShardBatchSender {
     batch_pool: Option<Arc<BatchPool>>,
 }
 
-/// Spawns one flow-table worker per shard. Each worker exports its remaining
-/// flows once every sender for its shard is dropped.
 fn spawn_shard_workers<T: Flow>(
     shard_count: NonZeroUsize,
     settings: &PipelineSettings,
@@ -254,7 +251,6 @@ fn spawn_shard_workers<T: Flow>(
                     }
                 }
                 debug!("Shard finished processing packets");
-                // Handle flow exporting when the receiver is closed
                 if let Some(timestamp) = last_timestamp {
                     flow_table.export_all_flows(timestamp).await;
                 }
@@ -267,8 +263,6 @@ fn spawn_shard_workers<T: Flow>(
     (shard_senders, workers)
 }
 
-/// A ring has one fixed record layout. Decode it directly into the
-/// batch, with the same length and layout checks for live and replay.
 #[derive(Clone, Copy)]
 enum EventDecoder {
     Ipv4,
@@ -291,9 +285,7 @@ impl EventDecoder {
     }
 }
 
-/// One event source's userspace stage: pick a shard per packet, batch per
-/// shard, and hand batches to the source's own dispatcher task so draining
-/// never waits on a shard queue directly.
+// Each ring dispatches through its own queue so shard backpressure is indirect.
 struct SourceBatcher {
     shard_selector: SourceSelector,
     shard_batch_size: usize,
@@ -315,7 +307,6 @@ enum BatchProgress<F> {
 }
 
 impl SourceBatcher {
-    /// Creates the batcher and spawns its dispatcher into `handle_set`.
     fn new(
         handle_set: &mut JoinSet<anyhow::Result<()>>,
         shard_senders: &[ShardBatchSender],
@@ -347,7 +338,7 @@ impl SourceBatcher {
         }
     }
 
-    /// Decode and queue one event synchronously. Only a full batch can block.
+    /// Only a full batch can block.
     fn push_event(
         &mut self,
         decode: impl FnOnce() -> Option<PacketFeatures>,
@@ -388,7 +379,6 @@ impl SourceBatcher {
         }
     }
 
-    /// Dispatches every partial batch, as a source does when its ring runs empty.
     async fn flush(&mut self) {
         for (shard_index, pending_batch) in self.pending_batches.iter_mut().enumerate() {
             enqueue_shard_batch(
@@ -414,8 +404,6 @@ async fn wait_for_stop() -> anyhow::Result<()> {
     interrupt.context("waiting for Ctrl-C")
 }
 
-/// Starts the realtime processing of packets on the given interface.
-/// The function will return the number of packets dropped by the eBPF program.
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_realtime<T>(
     interface: &str,
@@ -470,13 +458,11 @@ where
     );
     let routing = RingRouting::from_env(shard_count);
 
-    // Needed for older kernels
     bump_memlock_rlimit();
 
     let realtime_offset_us = compute_realtime_offset_us()?;
 
-    // Join before attaching and declare first, so the membership is dropped
-    // only after every classifier has been detached.
+    // Declaration order keeps membership active through classifier detach.
     let _promiscuous_membership = match promiscuous_mode {
         PromiscuousMode::Enabled => {
             let membership = PromiscuousMembership::join(interface)?;
@@ -516,7 +502,6 @@ where
         latency.as_ref(),
     );
 
-    // Spawn a drain task and a dispatcher per event source
     let mut source_stats = Vec::new();
     let sources = event_sources_v4
         .into_iter()
@@ -701,26 +686,21 @@ fn read_env_usize(var_name: &str, default_value: usize) -> usize {
 
 const PACKET_GRAPH_INTERVAL: Duration = Duration::from_millis(100);
 const PACKET_GRAPH_INTERVALS: usize = 100;
-/// Events a source counts locally before adding them to the graph counter, so a
-/// ring that never drains empty still reports progress.
+// Report progress even when a ring never drains.
 const PACKET_GRAPH_RECORD_BATCH: u64 = 1024;
 
-/// Packets counted for the realtime graph since its last tick.
 #[derive(Clone)]
 struct PacketGraphState {
     packets_since_tick: Arc<AtomicU64>,
 }
 
 impl PacketGraphState {
-    /// Sources add once per drained batch, keeping the shared counter off the
-    /// per-packet path.
     fn record_packets(&self, packets: u64) {
         self.packets_since_tick
             .fetch_add(packets, Ordering::Relaxed);
     }
 
-    /// Publishes per-interval packet counts, newest first, for the last
-    /// `PACKET_GRAPH_INTERVALS` ticks. Intervals without packets count as zero.
+    /// Newest interval first, including zeros.
     async fn publish_intervals(self, packet_tx: watch::Sender<Vec<(u64, u64)>>) {
         let mut intervals = VecDeque::with_capacity(PACKET_GRAPH_INTERVALS + 1);
         let mut ticker = tokio::time::interval(PACKET_GRAPH_INTERVAL);
@@ -764,8 +744,7 @@ fn read_clock_us(clock_id: libc::clockid_t) -> Result<i64, anyhow::Error> {
 }
 
 fn bump_memlock_rlimit() {
-    // Bump the memlock rlimit. This is needed for older kernels that don't use the
-    // new memcg based accounting, see https://lwn.net/Articles/837122/
+    // Older kernels charge BPF allocations against RLIMIT_MEMLOCK.
     let rlim = libc::rlimit {
         rlim_cur: libc::RLIM_INFINITY,
         rlim_max: libc::RLIM_INFINITY,

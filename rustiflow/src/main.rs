@@ -55,7 +55,6 @@ async fn main() -> anyhow::Result<()> {
     env_logger::init();
 
     if std::env::args().len() == 1 {
-        // No arguments provided, launch TUI
         let config = launch_tui().await.unwrap_or_else(|e| {
             error!("Error: {:?}", e);
             std::process::exit(1);
@@ -180,7 +179,6 @@ async fn run_with_config(config: Config) -> anyhow::Result<()> {
 }
 
 async fn dispatch_capture(config: Config) -> anyhow::Result<()> {
-    // Start the selected command
     match config.command {
         Commands::Realtime {
             interface,
@@ -216,7 +214,6 @@ async fn dispatch_capture(config: Config) -> anyhow::Result<()> {
                     )
                     .await;
 
-                    // Wait for the output task to finish (flush and close the writer)
                     output_task.await??;
 
                     if let Some(profiling_session) = profiling_session {

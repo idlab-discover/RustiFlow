@@ -22,13 +22,9 @@ use std::{
 };
 use tokio::{sync::mpsc, task::JoinHandle};
 
-/// Flows a shard may queue for its encoder before the shard waits.
 const SHARD_FLOW_QUEUE_CAPACITY: usize = 256;
-/// Flows an encoder takes from its queue per wakeup.
 const ENCODER_FLOW_BATCH: usize = 64;
-/// Encoded bytes an encoder accumulates before handing a chunk to the writer.
 const ENCODED_CHUNK_BYTES: usize = 64 * 1024;
-/// Encoded chunks that may wait for the writer.
 const ENCODED_CHUNK_QUEUE_CAPACITY: usize = 64;
 
 pub enum FlowExporter<T> {
@@ -42,8 +38,6 @@ pub enum FlowExporter<T> {
     },
 }
 
-/// One flow table's output. By default Parquet projects fields on the table
-/// worker. A bounded queue can move this work off a busy capture thread.
 pub enum ShardOutput<T> {
     Shared {
         messages: mpsc::Sender<Message<T>>,
@@ -71,7 +65,6 @@ impl<T: Flow> ShardOutput<T> {
             Self::Closed => return,
         };
         if closed {
-            // Report once per shard. The writer returns the underlying error.
             *self = Self::Closed;
             error!("Failed to send flow: export channel is closed");
         }
@@ -101,12 +94,10 @@ impl<T: Flow> ShardOutput<T> {
     }
 }
 
-/// Destination for the flows that each shard's flow table exports.
 pub trait FlowSink<T>: Send + 'static {
     fn is_closed(&self) -> bool;
     fn closed(&self) -> impl std::future::Future<Output = ()> + Send;
 
-    /// Creates the output used by one shard for its lifetime.
     fn shard_output(&self) -> ShardOutput<T>;
 
     fn pcap_shard_output(&self, _shard: usize) -> ShardOutput<T> {
@@ -114,7 +105,6 @@ pub trait FlowSink<T>: Send + 'static {
     }
 }
 
-/// All shards share the channel; used by tests that inspect exported flows.
 impl<T: Flow> FlowSink<T> for mpsc::Sender<T> {
     fn is_closed(&self) -> bool {
         self.is_closed()
@@ -181,8 +171,7 @@ impl<T: Flow> FlowSink<T> for FlowExporter<T> {
                     chunk.push('\n');
                 }
 
-                // Hand over full chunks, and partial ones when idle, so rows of a
-                // quiet shard are not held back.
+                // Publish partial chunks when a shard goes quiet.
                 if chunk.len() >= ENCODED_CHUNK_BYTES || flow_receiver.is_empty() {
                     let full_chunk =
                         std::mem::replace(&mut chunk, String::with_capacity(ENCODED_CHUNK_BYTES));
@@ -230,8 +219,7 @@ pub fn spawn_output_writer<T: Flow>(
         return Ok((exporter, writer));
     }
 
-    // A single ordered input stream gives the window and all output formats
-    // the same connection order, even when several flow tables are active.
+    // History and output must agree on connection order across shards.
     let (sender, receiver) = mpsc::channel(SHARD_FLOW_QUEUE_CAPACITY);
     let task = tokio::spawn(async move {
         let mut output = exporter.shard_output();
@@ -378,7 +366,6 @@ fn spawn_writer<T: Flow>(
                 return parquet::spawn::<T>(file, rotation, &headers, clean, capacity);
             }
             ExportMethodType::Csv => {
-                // Validate before creating or truncating the destination file.
                 let capacity = text_queue_capacity()?;
                 let (file, rotation) = open("output.csv")?;
                 (Box::new(file), rotation, capacity)
@@ -398,8 +385,7 @@ fn spawn_writer<T: Flow>(
     let tasks = Arc::clone(&encoders);
     let task = tokio::task::spawn_blocking(move || {
         while let Some(rows) = receiver.blocking_recv() {
-            // A GPU failure may have cancelled a projection inside this
-            // chunk. Drain the queue without publishing any further rows.
+            // A failed GPU projection can leave a partial row. Drain without publishing.
             #[cfg(feature = "gpu-fold")]
             if crate::gpu::failed() {
                 continue;
@@ -410,7 +396,6 @@ fn spawn_writer<T: Flow>(
                 |writer| {
                     writer.output.write_all(rows.as_bytes())?;
                     writer.bytes += rows.len() as u64;
-                    // Quiet shards must publish buffered rows even if no more arrive.
                     if !writer.output.buffer().is_empty() && receiver.is_empty() {
                         writer.output.flush()?;
                     }
@@ -419,8 +404,7 @@ fn spawn_writer<T: Flow>(
             )?;
             export_profile::record_write(start.elapsed());
         }
-        // A cancelled or panicking encoder also closes its channel. Check every
-        // shard after draining so no encoder is blocked on a full chunk queue.
+        // Drain first so encoders cannot block on a full queue during join.
         let runtime = tokio::runtime::Handle::current();
         let tasks = std::mem::take(&mut *tasks.lock().unwrap());
         for encoder in tasks {
@@ -567,8 +551,6 @@ mod tests {
             panic!("expected CSV writer");
         };
 
-        // Keep the channel open across both idle periods. Neither chunk
-        // fills the writer buffer and there is no subsequent traffic.
         let mut expected = String::new();
         for row in ["first,row\n", "second,row\n"] {
             chunks.send(row.to_owned()).await.unwrap();

@@ -36,16 +36,13 @@ pub(super) struct RingSource {
     pub(super) stats: Option<Arc<RealtimeSourceStats>>,
 }
 
-/// The classifiers hash both directions of a flow to the same ring index.
-/// Assign each ring a smaller set of workers. Ingress and egress must use
-/// the same sets and the same hash seed within a set.
+// Both directions must share the same ring group and hash seed.
 pub(super) struct RingRouting {
     rings: usize,
     shards: usize,
     selector: ShardSelector,
 }
 
-/// Select a local index in a source's slice of workers.
 pub(super) struct SourceSelector {
     selector: ShardSelector,
     offset: usize,
@@ -91,14 +88,10 @@ impl RingRouting {
         }
     }
 
-    /// Divide a line of rings × shards slots into contiguous ranges. Each
-    /// ring owns `shards` slots and each worker receives `rings` slots. With
-    /// 8 rings and 12 workers, ring 0 splits 8:4 between workers 0 and 1
-    /// and ring 1 splits 4:8 between workers 1 and 2.
+    // For R rings and S shards, each ring spans S consecutive slots and each shard covers R.
     fn route(&self, index: usize) -> (Range<usize>, SourceSelector) {
         let start = (index % self.rings) * self.shards;
         let workers = start / self.rings..(start + self.shards).div_ceil(self.rings);
-        // No hashing is needed if this ring fits inside a single worker.
         let selector = if workers.len() == 1 {
             ShardSelector::new(NonZeroUsize::MIN)
         } else {

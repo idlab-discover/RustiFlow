@@ -1,16 +1,13 @@
-//! Sample the age of live events when their batch has updated the flow
-//! table. The elapsed time includes waiting in the ring and both queues.
+//! Event age at flow update completion, including queueing.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use super::{read_clock_us, PacketFeatures};
 
-// Coprime to the usual power-of-two batch sizes. The sample walks across
-// a full batch instead of always measuring its last packet.
+// Coprime stride samples every position in power-of-two batches.
 const STRIDE: usize = 1021;
 const BUCKETS: usize = 32;
 
-// Each worker writes its own count. Keep other workers off the same line.
 #[repr(align(64))]
 #[derive(Default)]
 struct Completed(AtomicU64);
@@ -48,8 +45,7 @@ impl CaptureLatency {
         self.completed[shard]
             .0
             .store(previous + batch.len() as u64, Relaxed);
-        // Sample by packet count. Sampling the first packet of every batch
-        // would overrepresent quiet rings and very short drains.
+        // Sampling by batch would overrepresent quiet rings.
         let skip = STRIDE - 1 - (previous % STRIDE as u64) as usize;
         if skip >= batch.len() {
             return;

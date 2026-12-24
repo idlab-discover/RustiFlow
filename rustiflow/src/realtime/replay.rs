@@ -1,9 +1,4 @@
-//! Synthetic event replay through the realtime userspace pipeline.
-//!
-//! Events are generated in memory before timing starts, then drained through
-//! the same batching, dispatch, shard and export stages as live capture. No
-//! eBPF program is loaded, so the result is the userspace ceiling independent
-//! of any traffic generator.
+//! Replay through live userspace stages. Timing excludes event generation and includes final export.
 
 use std::{
     net::{Ipv4Addr, Ipv6Addr},
@@ -44,10 +39,6 @@ const TCP_SERVER_PORT: u16 = 443;
 const UDP_SERVER_PORT: u16 = 4_433;
 const REPLAY_SEED: u64 = 0x5eed_f10e;
 
-/// Generates the events, replays them and prints throughput and CPU cost.
-///
-/// The measured interval runs from the first replayed event until the output
-/// writer has closed, so it includes the final export of every open flow.
 pub async fn replay_bench<T: Flow>(
     replay_args: &ReplayBenchArgs,
     config: &ExportConfig,
@@ -131,8 +122,7 @@ pub async fn replay_bench<T: Flow>(
             }
         }
     }
-    // Only the dispatchers keep the shards' senders, so the shards finish once
-    // every source has drained.
+    // Only dispatchers may keep shards open during drain.
     drop(shard_senders);
 
     let sources = tokio::select! {
@@ -182,11 +172,6 @@ pub async fn replay_bench<T: Flow>(
     Ok(())
 }
 
-/// Drains one source's events in bursts, flushing partial batches after each
-/// burst as a live source does when its ring runs empty.
-///
-/// Events pass through the live ring decoder as raw bytes, so replay runs the
-/// same size check and decode as live capture.
 async fn replay_source<E: IntoBytes + Immutable + Send + Sync + 'static>(
     events: Vec<E>,
     mut batcher: SourceBatcher,
@@ -205,21 +190,17 @@ async fn replay_source<E: IntoBytes + Immutable + Send + Sync + 'static>(
             }
         }
         batcher.flush().await;
-        // A live source waits for ring readiness between drains.
         tokio::task::yield_now().await;
     }
     Ok(())
 }
 
-/// Pre-generated events, one list per source. All events of a flow go to the
-/// same source, like the eBPF biflow queue selection, but sources are evenly
-/// balanced, so queue skew is not modelled.
+/// Balanced sources with one owner per flow. No queue skew.
 enum ReplayEvents {
     Ipv4(Vec<Vec<EbpfEventIpv4>>),
     Ipv6(Vec<Vec<EbpfEventIpv6>>),
 }
 
-/// One synthetic packet before it is encoded as an IPv4 or IPv6 event.
 struct SyntheticPacket {
     timestamp_ns: u64,
     flow: u32,
@@ -230,9 +211,7 @@ struct SyntheticPacket {
 }
 
 impl ReplayEvents {
-    /// Spreads packets uniformly at random over the flows. Even flows are TCP
-    /// with in-order ACK|PSH data segments in both directions; odd flows are
-    /// UDP. Flows never terminate, so they are exported at the end.
+    // Even flows carry ordered TCP data. Odd flows carry UDP.
     fn generate(replay_args: &ReplayBenchArgs) -> Result<Self, anyhow::Error> {
         let source_count = replay_args.sources.get();
         let packets = replay_args.packets.get();
@@ -242,7 +221,6 @@ impl ReplayEvents {
         let payload_bytes = replay_args.payload_bytes;
 
         let mut rng = SplitMix64(REPLAY_SEED);
-        // Next sequence number per flow and direction.
         let mut next_sequence: Vec<[u32; 2]> = (0..replay_args.flows)
             .map(|flow| [flow.wrapping_mul(7_919), flow.wrapping_mul(104_729)])
             .collect();
@@ -319,7 +297,6 @@ fn ipv6_endpoints(flow: u32) -> (Ipv6Addr, Ipv6Addr) {
     )
 }
 
-/// Transport fields shared by both address families.
 struct TransportFields {
     source_port: u16,
     destination_port: u16,
@@ -356,8 +333,7 @@ fn transport_fields(packet: &SyntheticPacket) -> TransportFields {
     }
 }
 
-/// Encodes like the eBPF programs: addresses in network order, `length` as the
-/// IP total length, `header_length` as the transport header length.
+// Network-order addresses, total IP length and transport header length match the event ABI.
 fn encode_ipv4(
     packet: &SyntheticPacket,
     client: Ipv4Addr,
@@ -422,7 +398,6 @@ fn encode_ipv6(
     )
 }
 
-/// Deterministic generator so runs replay identical traffic.
 struct SplitMix64(u64);
 
 impl SplitMix64 {
@@ -435,7 +410,6 @@ impl SplitMix64 {
     }
 }
 
-/// User plus system CPU time of the whole process.
 fn process_cpu_time() -> Result<Duration, anyhow::Error> {
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
     if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {

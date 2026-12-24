@@ -37,8 +37,7 @@ use crate::{
     },
 };
 
-// Start compression early on short captures, then amortize column metadata
-// and encoder setup across larger groups in sustained exports.
+// Smaller first group reduces startup latency.
 const FIRST_GROUP_ROWS: usize = 512;
 const MAX_GROUP_ROWS: usize = 4096;
 
@@ -87,8 +86,7 @@ impl Column {
     }
 }
 
-// Export projections have fixed arity and Rust types for each feature set.
-// Visit one empty flow at startup so even a zero-record file has its schema.
+// Fixed field order and types allow schema inference even on empty input.
 #[derive(Default)]
 struct Layout {
     types: Vec<DataType>,
@@ -108,8 +106,6 @@ impl Record for Layout {
 struct BatchRow<'a>(std::slice::IterMut<'a, Column>);
 
 impl Record for BatchRow<'_> {
-    // At each field call the Value variant is known. Fold it away instead
-    // of dispatching on a dynamic type for every numeric measurement.
     #[inline(always)]
     fn append(&mut self, value: Value<'_>) {
         match (self.0.next(), value) {
@@ -209,8 +205,7 @@ impl<T: Flow> Exporter<T> {
             return ShardOutput::Parquet(shard);
         };
 
-        // One FIFO per table preserves row order and bounds the extra flows
-        // in memory. The shard holds the writer open until the queue drains.
+        // Each FIFO holds its writer open until the last row drains.
         let (input, mut queue) = mpsc::channel(capacity);
         tokio::spawn(async move {
             while let Some(work) = queue.recv().await {
@@ -255,8 +250,7 @@ impl<T> Queued<T> {
         if !self.pending {
             return;
         }
-        // Acknowledge once every preceding row has reached the group writer.
-        // Cancellation must leave the producer marked as incomplete.
+        // Keep pending set until the projection worker submits every preceding row.
         let (ack, done) = oneshot::channel();
         if self.input.send(Projection::Flush(ack)).await.is_ok() && done.await.is_ok() {
             self.pending = false;
@@ -302,9 +296,7 @@ impl<T: Flow> Shard<T> {
             return;
         }
         let encoder = self.exporter.encoder.clone();
-        // Reserve before spawning so a slow disk bounds both work and memory.
-        // Sending the handle here preserves each shard's row order even when
-        // later compression jobs finish first.
+        // Reserve before spawning to bound work and preserve per-shard order.
         if let Ok(permit) = self.exporter.jobs.reserve().await {
             let full = std::mem::take(&mut self.columns);
             permit.send(tokio::task::spawn_blocking(move || {
@@ -314,7 +306,6 @@ impl<T: Flow> Shard<T> {
                 Ok(group)
             }));
         } else {
-            // The writer returns the underlying error to the CLI.
             self.columns.clear();
         }
         self.rows = 0;
@@ -411,8 +402,7 @@ pub(super) fn spawn<T: Flow>(
         .map(|(name, ty)| Field::new(name, ty, false))
         .collect();
     let schema = Schema::new(fields);
-    // Keep row-group min/max for predicate pushdown. These short, flat chunks
-    // typically contain one data page, so page-level indexes duplicate it.
+    // Groups usually fit one page, making page indexes redundant.
     let mut properties = WriterProperties::builder()
         .set_compression(Compression::SNAPPY)
         .set_dictionary_enabled(false)
@@ -441,7 +431,6 @@ pub(super) fn spawn<T: Flow>(
         properties,
         interrupted: AtomicBool::new(false),
     });
-    // At most one queued group per available CPU, plus the group being written.
     let (jobs, receiver) = mpsc::channel(num_cpus::get());
     let writer = {
         let encoder = encoder.clone();
