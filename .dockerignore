@@ -3,6 +3,8 @@
 target
 debian
 docs
+report
+reports
 figures
 perf.data
 scripts

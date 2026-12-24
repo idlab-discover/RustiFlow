@@ -1,15 +1,4 @@
 # syntax=docker/dockerfile:1
-#
-# Both images install the same release bundle (`cargo xtask dist`):
-#
-#   docker build -t rustiflow .                     # default, Ubuntu 24.04 runtime
-#   docker build --target slim -t rustiflow:slim .  # Debian bookworm-slim runtime
-#
-# By default the bundle is built from source in the `dist` stage. To install an
-# existing bundle instead, point the `bundle` stage at a directory holding its
-# tarball:  docker build --build-context bundle=target/dist .
-# Export a freshly built bundle with:
-#   docker build --target bundle --output type=local,dest=target/dist .
 
 ARG BPF_LINKER_VERSION=0.12.0
 
