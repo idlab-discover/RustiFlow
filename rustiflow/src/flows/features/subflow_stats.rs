@@ -29,9 +29,7 @@ impl FlowFeature for SubflowStats {
         }
     }
 
-    fn close(&mut self, _last_timestamp: i64, _cause: FlowExpireCause) {
-        // No active state to close
-    }
+    fn close(&mut self, _last_timestamp: i64, _cause: FlowExpireCause) {}
 
     fn write_fields(&self, output: &mut impl Record) {
         output.field(self.subflow_count);

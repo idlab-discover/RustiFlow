@@ -1,9 +1,7 @@
 use super::util::FeatureStats;
 use crate::flows::row::Record;
 
-/// Measurements for the whole flow and each direction. Fixed-width headers
-/// and unchanged advertised windows can use a single sample with two counts.
-/// Allocate all three Welford states together when a value changes.
+/// Reconstruct all three Welford states before the first changed sample.
 #[derive(Clone)]
 pub(super) enum DirectionalStats {
     Constant { value: u16, fwd: i64, bwd: i64 },
@@ -32,7 +30,6 @@ impl DirectionalStats {
                     *count += 1;
                     return;
                 }
-                // Restore the exact prefix before observing the first different sample.
                 let mut stats = Box::new(Self::from_constant(*value, *fwd, *bwd));
                 Self::observe(&mut stats, sample, forward);
                 *self = Self::Varying(stats);

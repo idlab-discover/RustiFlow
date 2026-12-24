@@ -30,8 +30,7 @@ pub(crate) struct ConnectionHistory {
 }
 
 impl ConnectionHistory {
-    /// Count this record and the preceding 99 completed connections.
-    /// A snapshot gets a count without entering the window itself.
+    /// Include this record and 99 prior completions. Never retain snapshots.
     pub(crate) fn observe(&mut self, current: Connection) -> ConnectionCounts {
         let counts = ConnectionCounts::within(current, self.previous.iter().copied());
         if current.completed {

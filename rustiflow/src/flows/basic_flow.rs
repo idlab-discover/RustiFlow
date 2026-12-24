@@ -47,8 +47,7 @@ impl TcpCloseStyle {
     }
 }
 
-// Zero is a valid TCP sequence number. Keep the eight presence bits
-// together so every stored serial has the full 32-bit packet range.
+// Zero is a valid TCP serial.
 #[derive(Clone, Copy)]
 #[repr(u8)]
 enum Observation {
@@ -73,7 +72,6 @@ struct TcpSerials {
     present: u8,
 }
 
-// Fail at compile time if another observation outgrows the mask.
 const _: () = assert!((Observation::FinBackward as u32) < u8::BITS);
 
 impl TcpSerials {
@@ -93,19 +91,12 @@ impl TcpSerials {
     }
 }
 
-/// A basic flow that stores the basic features of a flow.
-/// A table hit usually needs the timestamps, expiry state and ACK tracking.
-/// Keep identifiers and teardown-only state after the common path.
 #[repr(C)]
 #[derive(Clone)]
 pub struct BasicFlow {
-    /// The first timestamp of the flow.
     pub first_timestamp_us: i64,
-    /// The last timestamp of the flow.
     pub last_timestamp_us: i64,
-    /// The protocol of the flow.
     pub protocol: u8,
-    /// The reason this flow expired.
     pub flow_expire_cause: FlowExpireCause,
     pub(crate) state_fwd: FlowState,
     pub(crate) state_bwd: FlowState,
@@ -118,30 +109,20 @@ pub struct BasicFlow {
     saw_fin_bwd: bool,
     acks: TcpSerials,
 
-    // The table already stores the canonical endpoints. The copy in
-    // original orientation is needed only for export and expansion.
-    // Dense flows already keep the whole BasicFlow out of line.
     #[cfg(all(feature = "deferred-biflow", not(feature = "dense-biflow")))]
     identity: Box<FlowIdentity>,
     #[cfg(any(not(feature = "deferred-biflow"), feature = "dense-biflow"))]
     identity: FlowIdentity,
 }
 
-/// Original endpoints and optional caller label. Preserve field access on
-/// BasicFlow whether these are inline or stored separately from TCP state.
+/// Original endpoint orientation for export.
 #[repr(C)]
 #[derive(Clone)]
 pub struct FlowIdentity {
-    /// Table entries already store the endpoints. Only caller-supplied
-    /// labels need a separate string.
     flow_id: Option<Box<str>>,
-    /// The destination IP address of the flow.
     pub ip_destination: IpAddr,
-    /// The source IP address of the flow.
     pub ip_source: IpAddr,
-    /// The destination port of the flow.
     pub port_destination: u16,
-    /// The source port of the flow.
     pub port_source: u16,
 }
 
@@ -229,18 +210,7 @@ impl BasicFlow {
         };
     }
 
-    /// Checks if the flow is finished.
-    ///
-    /// A flow is considered finished when both FIN flags are set and the last ACK is received,
-    /// and the sequence numbers have been acknowledged by both parties.
-    ///
-    /// ### Arguments
-    ///
-    /// * `packet` - The packet to be checked.
-    ///
-    /// ### Returns
-    ///
-    /// A boolean indicating if the flow is finished.
+    /// Both FINs, including payload, must be acknowledged.
     pub fn is_tcp_finished(&mut self, packet: &PacketFeatures, forward: bool) -> bool {
         if !self.is_tcp() {
             return false;
@@ -276,7 +246,7 @@ impl BasicFlow {
                 }
             }
         }
-        // Re-evaluate both directions: the ACK may have arrived before its FIN.
+        // ACKs may precede FINs.
         if self.saw_fin_fwd {
             self.state_fwd = if acknowledges(
                 self.acks.get(HighestBackward),
@@ -300,24 +270,10 @@ impl BasicFlow {
         self.state_fwd == FlowState::FinAcked && self.state_bwd == FlowState::FinAcked
     }
 
-    /// Calculates the flow duration in microseconds.
-    ///
-    /// Returns the difference between the last and first packet timestamps in microseconds.
-    ///
-    /// ### Returns
-    ///
-    /// The duration of the flow in microseconds.
     pub fn get_flow_duration_usec(&self) -> i64 {
         self.last_timestamp_us - self.first_timestamp_us
     }
 
-    /// Calculates the flow duration in milliseconds.
-    ///
-    /// Returns the difference between the last and first packet timestamps in milliseconds.
-    ///
-    /// ### Returns
-    ///
-    /// The duration of the flow in milliseconds.
     pub fn get_flow_duration_msec(&self) -> i64 {
         (self.last_timestamp_us - self.first_timestamp_us) / 1_000
     }
@@ -350,7 +306,7 @@ impl BasicFlow {
     }
 }
 
-// TCP serial comparisons are defined within half the 32-bit sequence space.
+// Serial order is unambiguous only within half the sequence space.
 fn acknowledges(ack: Option<u32>, expected: Option<u32>) -> bool {
     ack.zip(expected)
         .is_some_and(|(ack, expected)| (ack.wrapping_sub(expected) as i32) >= 0)
@@ -471,7 +427,6 @@ impl Flow for BasicFlow {
     }
 }
 
-// Both the compact timestamps and the general layout share these exact rules.
 pub(in crate::flows) struct Expiry {
     pub(in crate::flows) first_timestamp_us: i64,
     pub(in crate::flows) last_timestamp_us: i64,
@@ -520,8 +475,7 @@ impl Expiry {
         active_timeout: u64,
         idle_timeout: u64,
     ) -> Option<i64> {
-        // `is_expired` uses whole seconds and a strict comparison. A delay
-        // larger than i64::MAX is unreachable even with saturating elapsed time.
+        // Strict whole-second expiry adds one. Overflow means unreachable.
         fn deadline(timestamp_us: i64, timeout: u64) -> Option<i64> {
             let delay_us = i64::try_from(timeout)
                 .ok()?
@@ -542,9 +496,7 @@ impl Expiry {
 
 #[cfg(feature = "dense-biflow")]
 impl BasicFlow {
-    /// An ordinary payload ACK can only advance the ACK highs if there is
-    /// no FIN awaiting an ACK. With an incomplete handshake, a SYN and an
-    /// expected serial together can promote it, requiring the ordinary path.
+    /// Cache ACKs only when they cannot complete a handshake or teardown.
     pub(in crate::flows) fn cache_acks(&self, highest: &mut [u32; 2]) -> u8 {
         if self.saw_fin_fwd
             || self.saw_fin_bwd
@@ -564,8 +516,7 @@ impl BasicFlow {
         eligible
     }
 
-    /// Reject a regressing ACK here. It can still affect the separate
-    /// last-handshake-ACK observation, which is not the highest ACK.
+    /// Regressing ACKs can change the last handshake ACK.
     pub(in crate::flows) fn advance_cached(ack: u32, previous: u32) -> bool {
         acknowledges(Some(ack), Some(previous))
     }

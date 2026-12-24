@@ -69,7 +69,6 @@ impl FlowFeature for IcmpStats {
             return;
         }
 
-        // Set ICMP type and code for the first ICMP packet.
         if self.first_packet {
             self.icmp_type = packet.icmp_type;
             self.icmp_code = packet.icmp_code;
@@ -79,9 +78,7 @@ impl FlowFeature for IcmpStats {
         self.record_behavior(packet);
     }
 
-    fn close(&mut self, _last_timestamp_us: i64, _cause: FlowExpireCause) {
-        // No active state to close
-    }
+    fn close(&mut self, _last_timestamp_us: i64, _cause: FlowExpireCause) {}
 
     fn write_fields(&self, output: &mut impl Record) {
         output.field(self.get_type());

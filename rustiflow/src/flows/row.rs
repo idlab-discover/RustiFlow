@@ -2,7 +2,6 @@ use crate::flow_key::{write_address, FlowKey};
 use chrono::{DateTime, Utc};
 use std::{fmt::Write, net::IpAddr};
 
-/// A borrowed field in the exporter's established column order.
 pub enum Value<'a> {
     Integer(i64),
     Float(f64),
@@ -54,7 +53,6 @@ pub trait Record {
     }
 }
 
-/// Append directly to the encoder's chunk, tracking separators per record.
 pub struct CsvRow<'a> {
     chunk: &'a mut String,
     first: bool,
@@ -65,8 +63,6 @@ impl<'a> CsvRow<'a> {
     }
 }
 impl Record for CsvRow<'_> {
-    // At a field call the Value variant is known. Fold away the dispatch
-    // just as the typed Parquet projection does.
     #[inline(always)]
     fn append(&mut self, value: Value<'_>) {
         if !self.first {
@@ -83,41 +79,27 @@ impl Record for CsvRow<'_> {
         }
     }
 }
-/// Largest magnitude below which every integral `f64` converts to `i64` exactly.
 const EXACT_INTEGER_F64_LIMIT: f64 = 9_007_199_254_740_992.0; // 2^53
 
-/// Appends `value` as a CSV field, byte-identical to its `Display` output.
-///
-/// `Display` renders integral floats without a fractional part (`3`, `-0`), so
-/// integral values take the much cheaper integer formatter. Most exported
-/// statistics (lengths, counts, totals, empty stats) are integral. Negative zero
-/// keeps the float path because `-0` has no `i64` representation.
+/// Match `Display` byte for byte, including negative zero.
 fn append_float(output: &mut String, value: f64) {
-    // Empty summaries often account for most of a row. Leave -0 to Display.
     if value == 0.0 && !value.is_sign_negative() {
         output.push('0');
         return;
     }
-    // The round trip through i64 tests integrality without a libm `trunc` call;
-    // NaN fails the range check.
     let integer = value as i64;
     if value.abs() < EXACT_INTEGER_F64_LIMIT && integer as f64 == value && value != 0.0 {
         push_i64_digits(output, integer);
     } else if (1e-5..33_554_432.0).contains(&value.abs()) && value.to_bits() & 63 != 0 {
-        // Both formatters use plain decimal in this range. They can break
-        // ties between shortest strings differently. A binary64 needs at
-        // most 17 significant decimal digits, hence at most 21 places here.
-        // A tie would have a reduced denominator dividing 2^22. Below 2^25
-        // a nonzero low six-bit suffix requires a denominator of at least
-        // 2^(52 - 24 - 5) = 2^23, so the closest shortest string is unique.
+        // Both print plain decimals here. At most 17 significant digits give
+        // at most 21 decimal places. A rounding tie needs a denominator dividing
+        // 2^22, but below 2^25 the low-bit test requires at least 2^23.
         output.push_str(ryu::Buffer::new().format_finite(value));
     } else {
         let _ = write!(output, "{value}");
     }
 }
 
-/// Appends the decimal form of `value`, matching its `Display` output without
-/// going through the `fmt` machinery.
 fn push_i64_digits(output: &mut String, value: i64) {
     if (0..=9).contains(&value) {
         output.push(char::from(b'0' + value as u8));
@@ -148,8 +130,7 @@ mod tests {
             write!(expected, "{x}").unwrap();
             assert_eq!(actual, expected, "bits {:016x}", x.to_bits());
         };
-        // The two equally close shortest strings for 1 + 2^-17 end in
-        // 12 and 13. Display chooses 13, while Ryū chooses the even digit.
+        // Display and Ryū round this tie differently.
         let halfway = 1.0 + 1.0 / 131_072.0;
         check(halfway);
         check(-halfway);

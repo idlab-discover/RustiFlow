@@ -10,16 +10,10 @@ use super::{
     util::FlowExpireCause,
 };
 
-/// Represents a Custom Flow, encapsulating various metrics and states of a network flow.
-///
-/// As an example, this flow has one feature that represents the sum of the inter arrival times of the first 10 packets for both egress and ingress direction.
-///
-/// This struct is made so you can define your own features.
+/// Example exporter pairing ICMP measurements with `BasicFlow` lifecycle.
 #[derive(Clone)]
 pub struct CustomFlow {
-    /// Choose here for an existing flow type or leave the basic flow.
     pub basic_flow: BasicFlow,
-    /// Add here the additional features.
     pub icmp_stats: IcmpStats,
 }
 
@@ -43,20 +37,16 @@ impl Flow for CustomFlow {
                 protocol,
                 timestamp_us,
             ),
-            // Add here the initialization of the additional features, e.g. icmp stats.
             icmp_stats: IcmpStats::new(),
         }
     }
 
     fn update_flow(&mut self, packet: &PacketFeatures, fwd: bool) -> bool {
-        // Update the basic flow and returns true if the flow is terminated.
         let last_timestamp_us = self.basic_flow.last_timestamp_us;
         let is_terminated = self.basic_flow.update_flow(packet, fwd);
 
-        // Add here the update of the additional features.
         self.icmp_stats.update(packet, fwd, last_timestamp_us);
 
-        // Return the termination status of the flow.
         is_terminated
     }
 
@@ -80,7 +70,6 @@ impl Flow for CustomFlow {
     }
 
     fn get_features() -> String {
-        // Add here the features of the custom flow.
         "flow_id,icmp_type,icmp_code,icmp_echo_request_count,icmp_echo_reply_count,icmp_error_count,icmp_destination_unreachable_count".to_string()
     }
 
@@ -97,7 +86,6 @@ impl Flow for CustomFlow {
     }
 
     fn get_features_without_contamination() -> String {
-        // Add here the features of the custom flow without contaminant features.
         "icmp_type,icmp_code,icmp_echo_request_count,icmp_echo_reply_count,icmp_error_count,icmp_destination_unreachable_count".to_string()
     }
 

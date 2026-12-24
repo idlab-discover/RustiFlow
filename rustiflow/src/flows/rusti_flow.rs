@@ -27,9 +27,6 @@ use super::{
     util::FlowExpireCause,
 };
 
-/// Represents a Rusti Flow, a super-set of features from CICFlowMeter, CIDDS, NFStream and more.
-// Keep the measurements updated on every packet contiguous. The bulk and
-// active/idle summaries at the far end change only at period boundaries.
 #[repr(C)]
 #[derive(Clone)]
 pub struct RustiFlow {
@@ -77,8 +74,6 @@ impl RustiFlow {
         self.subflow_stats.update(packet, fwd, last_timestamp_us);
         self.active_idle_stats
             .update(packet, fwd, last_timestamp_us);
-        // Protocol is part of the flow key. Non-TCP packets carry no TCP
-        // state, and an empty window summary exports the same zeros.
         if packet.protocol == ip_protocol::TCP {
             self.tcp_flags_stats.update(packet, fwd, last_timestamp_us);
             self.retransmission_stats

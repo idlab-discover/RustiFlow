@@ -131,8 +131,6 @@ impl HttpStats {
             }
 
             let header = &mut direction.header;
-            // Stop at the first complete header, even if the packet also
-            // contains a body or the next pipelined message.
             while let Some((&byte, rest)) = payload.split_first() {
                 payload = rest;
                 header.push(byte);

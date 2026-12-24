@@ -1,5 +1,3 @@
-//! A fixed packet, header and payload size needs only one count for all
-//! three distributions. Keep exact Welford states once any size changes.
 use super::{
     header_stats::HeaderLengthStats,
     packet_stats::PacketLengthStats,
@@ -25,9 +23,7 @@ impl From<&PacketFeatures> for Sizes {
     }
 }
 
-/// A constant prefix in both directions needs just two counts. If a
-/// length changes, restore all per-direction and combined statistics
-/// before adding that first distinct sample in its original order.
+/// Restore both directions before the first differing length.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ConstantLengths {
     sizes: Sizes,

@@ -47,9 +47,7 @@ impl FlowFeature for WindowSizeStats {
         self.observe(packet.window_size, is_forward);
     }
 
-    fn close(&mut self, _last_timestamp_us: i64, _cause: FlowExpireCause) {
-        // No active state to close
-    }
+    fn close(&mut self, _last_timestamp_us: i64, _cause: FlowExpireCause) {}
 
     fn write_fields(&self, output: &mut impl Record) {
         output.field(self.fwd_init_window_size.unwrap_or_default());
@@ -69,8 +67,6 @@ impl FlowFeature for WindowSizeStats {
     }
 }
 
-// Keep the three variable Welford series and both initial values in a
-// single allocation. Reuse DirectionalStats for the exact update order.
 #[cfg(feature = "variable-biflow")]
 #[derive(Clone)]
 pub(super) struct VariableWindows {

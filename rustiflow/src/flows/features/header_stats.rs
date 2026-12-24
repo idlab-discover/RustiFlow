@@ -36,9 +36,7 @@ impl FlowFeature for HeaderLengthStats {
             .add_value(u16::from(packet.header_length), is_forward);
     }
 
-    fn close(&mut self, _last_timestamp_us: i64, _cause: FlowExpireCause) {
-        // No active state to close
-    }
+    fn close(&mut self, _last_timestamp_us: i64, _cause: FlowExpireCause) {}
 
     fn write_fields(&self, output: &mut impl Record) {
         self.lengths.write_fields(output);

@@ -92,9 +92,7 @@ impl FlowFeature for TimingStats {
         self.observe(packet.timestamp_us, is_forward);
     }
 
-    fn close(&mut self, _last_timestamp: i64, _cause: FlowExpireCause) {
-        // No active state to close
-    }
+    fn close(&mut self, _last_timestamp: i64, _cause: FlowExpireCause) {}
 
     fn write_fields(&self, output: &mut impl Record) {
         output.field(self.first_timestamp_fwd_ms());

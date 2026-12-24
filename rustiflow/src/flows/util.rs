@@ -1,6 +1,5 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-/// Use ports as IANA port categories ['well-known', 'registered', 'dynamic']
 pub fn iana_port_mapping(port: u16) -> &'static str {
     match port {
         0..=1023 => "well-known",
@@ -155,7 +154,6 @@ pub enum FlowExpireCause {
 }
 
 impl FlowExpireCause {
-    /// Returns a human-readable string describing the flow expiration cause.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::None => "None",

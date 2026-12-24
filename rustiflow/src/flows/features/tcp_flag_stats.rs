@@ -11,7 +11,6 @@ use super::util::FlowFeature;
 
 #[derive(Clone)]
 pub struct TcpFlagStats {
-    /// The number of flags in the forward direction.
     pub fwd_fin_flag_count: i64,
     pub fwd_syn_flag_count: i64,
     pub fwd_rst_flag_count: i64,
@@ -20,7 +19,6 @@ pub struct TcpFlagStats {
     pub fwd_urg_flag_count: i64,
     pub fwd_cwr_flag_count: i64,
     pub fwd_ece_flag_count: i64,
-    /// The number of flags in the backward direction.
     pub bwd_fin_flag_count: i64,
     pub bwd_syn_flag_count: i64,
     pub bwd_rst_flag_count: i64,
@@ -112,9 +110,7 @@ impl FlowFeature for TcpFlagStats {
         }
     }
 
-    fn close(&mut self, _last_timestamp_us: i64, _cause: FlowExpireCause) {
-        // No active state to close
-    }
+    fn close(&mut self, _last_timestamp_us: i64, _cause: FlowExpireCause) {}
 
     fn write_fields(&self, output: &mut impl Record) {
         output.field(self.fwd_fin_flag_count);
@@ -162,7 +158,6 @@ impl FlowFeature for TcpFlagStats {
             "bwd_urg_flag_count",
             "bwd_cwr_flag_count",
             "bwd_ece_flag_count",
-            // Totals
             "total_fin_flag_count",
             "total_syn_flag_count",
             "total_rst_flag_count",
@@ -171,7 +166,6 @@ impl FlowFeature for TcpFlagStats {
             "total_urg_flag_count",
             "total_cwr_flag_count",
             "total_ece_flag_count",
-            // Flags as a string
             "flags",
         ]
         .join(",")

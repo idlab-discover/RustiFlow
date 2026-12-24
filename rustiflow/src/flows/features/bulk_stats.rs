@@ -9,7 +9,7 @@ pub(in crate::flows) const BULK_IDLE_US: i64 = 1_000_000;
 #[derive(Clone)]
 pub(in crate::flows) struct BulkState {
     forward: bool,
-    // Timestamps retain integer microseconds from PacketFeatures.
+    // Microseconds since epoch.
     start_time: i64,
     last_time: i64,
     packet_count: i64,
@@ -34,8 +34,6 @@ impl BulkState {
         }
     }
 
-    /// Return the previous bulk only if changing direction or timing out
-    /// closed a run long enough to contribute to the distributions.
     pub(in crate::flows) fn observe(
         current: &mut Option<BulkState>,
         packet: &PacketFeatures,
@@ -81,17 +79,16 @@ impl BulkState {
 #[repr(C)]
 #[derive(Clone)]
 pub struct BulkStats {
-    // A direction change ends the previous bulk, so at most one is open.
     pub(in crate::flows) current: Option<BulkState>,
 
     pub fwd_bulk_payload_size: FeatureStats,
     pub fwd_bulk_packets: FeatureStats,
-    /// Exported duration statistics are fractional milliseconds.
+    /// Fractional milliseconds.
     pub fwd_bulk_duration: FeatureStats,
 
     pub bwd_bulk_payload_size: FeatureStats,
     pub bwd_bulk_packets: FeatureStats,
-    /// Exported duration statistics are fractional milliseconds.
+    /// Fractional milliseconds.
     pub bwd_bulk_duration: FeatureStats,
 }
 
@@ -109,7 +106,6 @@ impl BulkStats {
         }
     }
 
-    /// Restore a single open forward bulk before its first boundary.
     #[cfg(all(feature = "compact-flow", not(feature = "compact-biflow")))]
     pub(in crate::flows) fn start_forward(
         &mut self,
@@ -127,9 +123,7 @@ impl BulkStats {
         });
     }
 
-    /// Get the rate of bulk packet bytes in the forward direction per second.
-    /// Zero total duration returns zero as an undefined-rate fallback. A positive
-    /// bulk count with zero duration distinguishes this case from no bulk.
+    /// Bytes/s. Zero total duration yields zero even when bulks were counted.
     pub fn fwd_bulk_rate(&self) -> f64 {
         safe_per_second_rate(
             self.fwd_bulk_payload_size.get_total(),
@@ -137,7 +131,7 @@ impl BulkStats {
         )
     }
 
-    /// Get the rate of bulk bytes in the backward direction per second.
+    /// Bytes/s, zero for zero total duration.
     pub fn bwd_bulk_rate(&self) -> f64 {
         safe_per_second_rate(
             self.bwd_bulk_payload_size.get_total(),
@@ -145,8 +139,6 @@ impl BulkStats {
         )
     }
 
-    /// Finalize a BulkState (if it meets the minimum packet threshold),
-    /// adding its stats to the appropriate FeatureStats.
     pub(in crate::flows) fn finalize_bulk(&mut self, bulk: BulkState) {
         if bulk.packet_count >= MIN_BULK_PACKETS {
             let duration_ms = (bulk.last_time - bulk.start_time) as f64 / 1_000.0;

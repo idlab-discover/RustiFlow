@@ -14,7 +14,7 @@ use super::{
     flow::Flow,
 };
 
-/// Represents a Nfstream inspired Flow by the popular nfstream python library.
+/// NFStream subset without MAC, OUI, VLAN or tunnel identifiers.
 #[derive(Clone)]
 pub struct NfFlow {
     pub basic_flow: BasicFlow,
@@ -87,8 +87,6 @@ impl Flow for NfFlow {
         self.basic_flow.write_flow_id(output);
         fields!(
             output,
-            // NFlow Core Features
-            // 6 features are missing: src_mac, src_oui, dst_mac, dst_oui, vlan_id, tunner_id
             self.get_expiration_id(),
             self.basic_flow.ip_source,
             self.basic_flow.port_source,
@@ -111,7 +109,6 @@ impl Flow for NfFlow {
             self.iat_stats.timing.get_bwd_duration(),
             self.packet_len_stats.bwd_packet_len.get_count(),
             self.packet_len_stats.bwd_packet_len.get_total(),
-            // Post-Mortem Statistical Features
             self.packet_len_stats.flow_min(),
             self.packet_len_stats.flow_mean(),
             self.packet_len_stats.flow_std(),
@@ -243,7 +240,6 @@ impl Flow for NfFlow {
     fn write_clean_fields(&self, output: &mut impl Record) {
         fields!(
             output,
-            // NFlow Core Features
             iana_port_mapping(self.basic_flow.port_source),
             iana_port_mapping(self.basic_flow.port_destination),
             self.basic_flow.protocol,
@@ -257,7 +253,6 @@ impl Flow for NfFlow {
             self.iat_stats.timing.get_bwd_duration(),
             self.packet_len_stats.bwd_packet_len.get_count(),
             self.packet_len_stats.bwd_packet_len.get_total(),
-            // Post-Mortem Statistical Features
             self.packet_len_stats.flow_min(),
             self.packet_len_stats.flow_mean(),
             self.packet_len_stats.flow_std(),

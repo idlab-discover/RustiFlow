@@ -20,8 +20,7 @@ pub(crate) enum TcpSetup {
 }
 
 impl TcpSetup {
-    /// Measure a sequence-validated three-way handshake using the first
-    /// observed SYN and SYN-ACK. Call only for TCP packets.
+    /// TCP only. Validate acknowledgments against the first SYN and SYN-ACK.
     pub(crate) fn observe(&mut self, packet: &PacketFeatures, forward: bool) {
         let timestamp_us = packet.timestamp_us;
         let expected_ack = || {

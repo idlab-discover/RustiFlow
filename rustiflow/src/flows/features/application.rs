@@ -106,7 +106,7 @@ impl TcpStream {
     }
 
     fn count(&self, value: i64) -> i64 {
-        // A direction absent from the capture has no transactions to count.
+        // An absent direction contributes zero.
         if self.incomplete {
             UNAVAILABLE
         } else {

@@ -13,7 +13,6 @@ use super::{basic_flow::BasicFlow, flow::Flow};
 use super::features::packet_stats::PacketLengthStats;
 use super::features::tcp_flag_stats::TcpFlagStats;
 
-/// Represents a CIDDS Flow as exported by the like-named academic network traffic dataset.
 #[derive(Clone)]
 pub struct CiddsFlow {
     pub basic_flow: BasicFlow,

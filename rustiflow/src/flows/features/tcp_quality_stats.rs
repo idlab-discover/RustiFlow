@@ -101,9 +101,7 @@ impl FlowFeature for TcpQualityStats {
         }
     }
 
-    fn close(&mut self, _last_timestamp_us: i64, _cause: FlowExpireCause) {
-        // No active state to close.
-    }
+    fn close(&mut self, _last_timestamp_us: i64, _cause: FlowExpireCause) {}
 
     fn write_fields(&self, output: &mut impl Record) {
         output.field(self.fwd_duplicate_ack_count + self.bwd_duplicate_ack_count);

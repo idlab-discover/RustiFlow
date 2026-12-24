@@ -40,9 +40,7 @@ impl FlowFeature for PayloadLengthStats {
         }
     }
 
-    fn close(&mut self, _last_timestamp_us: i64, _cause: FlowExpireCause) {
-        // No active state to close
-    }
+    fn close(&mut self, _last_timestamp_us: i64, _cause: FlowExpireCause) {}
 
     fn write_fields(&self, output: &mut impl Record) {
         self.payload_len.write_fields(output);

@@ -21,7 +21,6 @@ use super::{
     util::FlowExpireCause,
 };
 
-/// Header and window measurements exported by CIC for one direction.
 #[derive(Clone, Default)]
 struct CicDirection {
     header_bytes: f64,
@@ -41,7 +40,6 @@ impl CicDirection {
     }
 }
 
-/// Represents a Flow as exported by CICFlowMeter.
 #[derive(Clone)]
 pub struct CicFlow {
     pub basic_flow: BasicFlow,
@@ -140,7 +138,6 @@ impl Flow for CicFlow {
         self.basic_flow.write_flow_id(output);
         fields!(
             output,
-            // Basic Info
             self.basic_flow.ip_source,
             self.basic_flow.port_source,
             self.basic_flow.ip_destination,
@@ -151,7 +148,6 @@ impl Flow for CicFlow {
             u8::from(self.basic_flow.tcp_handshake_completed),
             u8::from(self.basic_flow.tcp_reset_before_handshake),
             u8::from(self.basic_flow.tcp_reset_after_handshake),
-            // Packet Length Stats (fwd & bwd)
             self.payload_len_stats.fwd_payload_len.get_count(),
             self.payload_len_stats.bwd_payload_len.get_count(),
             self.payload_len_stats.fwd_payload_len.get_total(),
@@ -164,7 +160,6 @@ impl Flow for CicFlow {
             self.payload_len_stats.bwd_payload_len.get_min(),
             self.payload_len_stats.bwd_payload_len.get_mean(),
             self.payload_len_stats.bwd_payload_len.get_std(),
-            // Rate Stats (Flow)
             safe_per_second_rate(
                 self.payload_len_stats.payload_len.get_total(),
                 self.basic_flow.get_flow_duration_usec() as f64
@@ -173,7 +168,7 @@ impl Flow for CicFlow {
                 self.payload_len_stats.payload_len.get_count() as f64,
                 self.basic_flow.get_flow_duration_usec() as f64
             ),
-            // IAT Stats in us instead of ms
+            // CIC reports interarrival times in microseconds.
             self.iat_stats.iat.get_mean() * 1000.0,
             self.iat_stats.iat.get_std() * 1000.0,
             self.iat_stats.iat.get_max() * 1000.0,
@@ -188,17 +183,14 @@ impl Flow for CicFlow {
             self.iat_stats.bwd_iat.get_std() * 1000.0,
             self.iat_stats.bwd_iat.get_max() * 1000.0,
             self.iat_stats.bwd_iat.get_min() * 1000.0,
-            // TCP Flags Stats (fwd & bwd)
             self.tcp_flags_stats.fwd_psh_flag_count,
             self.tcp_flags_stats.bwd_psh_flag_count,
             self.tcp_flags_stats.fwd_urg_flag_count,
             self.tcp_flags_stats.bwd_urg_flag_count,
             self.tcp_flags_stats.fwd_rst_flag_count,
             self.tcp_flags_stats.bwd_rst_flag_count,
-            // Header Length Stats
             self.forward.header_bytes,
             self.backward.header_bytes,
-            // Rate Stats (fwd & bwd packets)
             safe_per_second_rate(
                 self.payload_len_stats.fwd_payload_len.get_count() as f64,
                 self.basic_flow.get_flow_duration_usec() as f64
@@ -207,13 +199,11 @@ impl Flow for CicFlow {
                 self.payload_len_stats.bwd_payload_len.get_count() as f64,
                 self.basic_flow.get_flow_duration_usec() as f64
             ),
-            // Payload Length Stats (Flow)
             self.payload_len_stats.payload_len.get_min(),
             self.payload_len_stats.payload_len.get_max(),
             self.payload_len_stats.payload_len.get_mean(),
             self.payload_len_stats.payload_len.get_std(),
             self.payload_len_stats.payload_len.get_std().powi(2),
-            // TCP Flags Stats (Flow)
             self.tcp_flags_stats.fwd_fin_flag_count + self.tcp_flags_stats.bwd_fin_flag_count,
             self.tcp_flags_stats.fwd_syn_flag_count + self.tcp_flags_stats.bwd_syn_flag_count,
             self.tcp_flags_stats.fwd_rst_flag_count + self.tcp_flags_stats.bwd_rst_flag_count,
@@ -222,23 +212,19 @@ impl Flow for CicFlow {
             self.tcp_flags_stats.fwd_urg_flag_count + self.tcp_flags_stats.bwd_urg_flag_count,
             self.tcp_flags_stats.fwd_cwr_flag_count + self.tcp_flags_stats.bwd_cwr_flag_count,
             self.tcp_flags_stats.fwd_ece_flag_count + self.tcp_flags_stats.bwd_ece_flag_count,
-            // UP/DOWN Ratio
             safe_div_int(
                 self.payload_len_stats.bwd_payload_len.get_count(),
                 self.payload_len_stats.fwd_payload_len.get_count()
             ),
-            // Payload Length Stats
             self.payload_len_stats.payload_len.get_mean(),
             self.payload_len_stats.fwd_payload_len.get_mean(),
             self.payload_len_stats.bwd_payload_len.get_mean(),
-            // Bulk Stats
             self.bulk_stats.fwd_bulk_payload_size.get_mean(),
             self.bulk_stats.fwd_bulk_packets.get_mean(),
             self.bulk_stats.fwd_bulk_rate(),
             self.bulk_stats.bwd_bulk_payload_size.get_mean(),
             self.bulk_stats.bwd_bulk_packets.get_mean(),
             self.bulk_stats.bwd_bulk_rate(),
-            // Subflow Stats
             safe_div_int(
                 self.payload_len_stats.fwd_payload_len.get_count(),
                 self.subflow_stats.subflow_count
@@ -255,16 +241,12 @@ impl Flow for CicFlow {
                 self.payload_len_stats.bwd_payload_len.get_total(),
                 self.subflow_stats.subflow_count as f64
             ),
-            // Window Size Stats
             self.forward.initial_window.unwrap_or(0),
             self.backward.initial_window.unwrap_or(0),
-            // Non Zero Payload Packets
             self.payload_len_stats.fwd_non_zero_payload_packets,
             self.payload_len_stats.bwd_non_zero_payload_packets,
-            // Segment Length Stats
             f64::from(self.forward.min_header),
             f64::from(self.backward.min_header),
-            // Active/Idle Stats
             self.active_idle_stats.active_stats.get_mean(),
             self.active_idle_stats.active_stats.get_std(),
             self.active_idle_stats.active_stats.get_max(),
@@ -273,20 +255,17 @@ impl Flow for CicFlow {
             self.active_idle_stats.idle_stats.get_std(),
             self.active_idle_stats.idle_stats.get_max(),
             self.active_idle_stats.idle_stats.get_min(),
-            // ICMP Stats
             self.icmp_stats.get_code(),
             self.icmp_stats.get_type(),
             self.icmp_stats.echo_request_count,
             self.icmp_stats.echo_reply_count,
             self.icmp_stats.error_count,
             self.icmp_stats.destination_unreachable_count,
-            // Retransmission Stats
             self.retransmission_stats.fwd_retransmission_count,
             self.retransmission_stats.bwd_retransmission_count,
             self.retransmission_stats.fwd_retransmission_count
                 + self.retransmission_stats.bwd_retransmission_count,
-            // Connection Duration
-            // Duplicate of duration. Configure active and idle timeouts for specific use case of (very) long runnning flows.
+            // CIC repeats duration in the last column.
             self.basic_flow.get_flow_duration_usec(),
         );
     }
@@ -400,7 +379,6 @@ impl Flow for CicFlow {
     fn write_clean_fields(&self, output: &mut impl Record) {
         fields!(
             output,
-            // Basic Info
             iana_port_mapping(self.basic_flow.port_source),
             iana_port_mapping(self.basic_flow.port_destination),
             self.basic_flow.protocol,
@@ -408,7 +386,6 @@ impl Flow for CicFlow {
             u8::from(self.basic_flow.tcp_handshake_completed),
             u8::from(self.basic_flow.tcp_reset_before_handshake),
             u8::from(self.basic_flow.tcp_reset_after_handshake),
-            // Packet Length Stats (fwd & bwd)
             self.payload_len_stats.fwd_payload_len.get_count(),
             self.payload_len_stats.bwd_payload_len.get_count(),
             self.payload_len_stats.fwd_payload_len.get_total(),
@@ -421,7 +398,6 @@ impl Flow for CicFlow {
             self.payload_len_stats.bwd_payload_len.get_min(),
             self.payload_len_stats.bwd_payload_len.get_mean(),
             self.payload_len_stats.bwd_payload_len.get_std(),
-            // Rate Stats (Flow)
             safe_per_second_rate(
                 self.payload_len_stats.payload_len.get_total(),
                 self.basic_flow.get_flow_duration_usec() as f64
@@ -430,7 +406,6 @@ impl Flow for CicFlow {
                 self.payload_len_stats.payload_len.get_count() as f64,
                 self.basic_flow.get_flow_duration_usec() as f64
             ),
-            // IAT Stats in us instead of ms
             self.iat_stats.iat.get_mean() * 1000.0,
             self.iat_stats.iat.get_std() * 1000.0,
             self.iat_stats.iat.get_max() * 1000.0,
@@ -445,17 +420,14 @@ impl Flow for CicFlow {
             self.iat_stats.bwd_iat.get_std() * 1000.0,
             self.iat_stats.bwd_iat.get_max() * 1000.0,
             self.iat_stats.bwd_iat.get_min() * 1000.0,
-            // TCP Flags Stats (fwd & bwd)
             self.tcp_flags_stats.fwd_psh_flag_count,
             self.tcp_flags_stats.bwd_psh_flag_count,
             self.tcp_flags_stats.fwd_urg_flag_count,
             self.tcp_flags_stats.bwd_urg_flag_count,
             self.tcp_flags_stats.fwd_rst_flag_count,
             self.tcp_flags_stats.bwd_rst_flag_count,
-            // Header Length Stats
             self.forward.header_bytes,
             self.backward.header_bytes,
-            // Rate Stats (fwd & bwd packets)
             safe_per_second_rate(
                 self.payload_len_stats.fwd_payload_len.get_count() as f64,
                 self.basic_flow.get_flow_duration_usec() as f64
@@ -464,13 +436,11 @@ impl Flow for CicFlow {
                 self.payload_len_stats.bwd_payload_len.get_count() as f64,
                 self.basic_flow.get_flow_duration_usec() as f64
             ),
-            // Payload Length Stats (Flow)
             self.payload_len_stats.payload_len.get_min(),
             self.payload_len_stats.payload_len.get_max(),
             self.payload_len_stats.payload_len.get_mean(),
             self.payload_len_stats.payload_len.get_std(),
             self.payload_len_stats.payload_len.get_std().powi(2),
-            // TCP Flags Stats (Flow)
             self.tcp_flags_stats.fwd_fin_flag_count + self.tcp_flags_stats.bwd_fin_flag_count,
             self.tcp_flags_stats.fwd_syn_flag_count + self.tcp_flags_stats.bwd_syn_flag_count,
             self.tcp_flags_stats.fwd_rst_flag_count + self.tcp_flags_stats.bwd_rst_flag_count,
@@ -479,23 +449,19 @@ impl Flow for CicFlow {
             self.tcp_flags_stats.fwd_urg_flag_count + self.tcp_flags_stats.bwd_urg_flag_count,
             self.tcp_flags_stats.fwd_cwr_flag_count + self.tcp_flags_stats.bwd_cwr_flag_count,
             self.tcp_flags_stats.fwd_ece_flag_count + self.tcp_flags_stats.bwd_ece_flag_count,
-            // UP/DOWN Ratio
             safe_div_int(
                 self.payload_len_stats.bwd_payload_len.get_count(),
                 self.payload_len_stats.fwd_payload_len.get_count()
             ),
-            // Payload Length Stats
             self.payload_len_stats.payload_len.get_mean(),
             self.payload_len_stats.fwd_payload_len.get_mean(),
             self.payload_len_stats.bwd_payload_len.get_mean(),
-            // Bulk Stats
             self.bulk_stats.fwd_bulk_payload_size.get_mean(),
             self.bulk_stats.fwd_bulk_packets.get_mean(),
             self.bulk_stats.fwd_bulk_rate(),
             self.bulk_stats.bwd_bulk_payload_size.get_mean(),
             self.bulk_stats.bwd_bulk_packets.get_mean(),
             self.bulk_stats.bwd_bulk_rate(),
-            // Subflow Stats
             safe_div_int(
                 self.payload_len_stats.fwd_payload_len.get_count(),
                 self.subflow_stats.subflow_count
@@ -512,16 +478,12 @@ impl Flow for CicFlow {
                 self.payload_len_stats.bwd_payload_len.get_total(),
                 self.subflow_stats.subflow_count as f64
             ),
-            // Window Size Stats
             self.forward.initial_window.unwrap_or(0),
             self.backward.initial_window.unwrap_or(0),
-            // Non Zero Payload Packets
             self.payload_len_stats.fwd_non_zero_payload_packets,
             self.payload_len_stats.bwd_non_zero_payload_packets,
-            // Segment Length Stats
             f64::from(self.forward.min_header),
             f64::from(self.backward.min_header),
-            // Active/Idle Stats
             self.active_idle_stats.active_stats.get_mean(),
             self.active_idle_stats.active_stats.get_std(),
             self.active_idle_stats.active_stats.get_max(),
@@ -530,20 +492,16 @@ impl Flow for CicFlow {
             self.active_idle_stats.idle_stats.get_std(),
             self.active_idle_stats.idle_stats.get_max(),
             self.active_idle_stats.idle_stats.get_min(),
-            // ICMP Stats
             self.icmp_stats.get_code(),
             self.icmp_stats.get_type(),
             self.icmp_stats.echo_request_count,
             self.icmp_stats.echo_reply_count,
             self.icmp_stats.error_count,
             self.icmp_stats.destination_unreachable_count,
-            // Retransmission Stats
             self.retransmission_stats.fwd_retransmission_count,
             self.retransmission_stats.bwd_retransmission_count,
             self.retransmission_stats.fwd_retransmission_count
                 + self.retransmission_stats.bwd_retransmission_count,
-            // Connection Duration
-            // Duplicate of duration. Configure active and idle timeouts for specific use case of (very) long runnning flows.
             self.basic_flow.get_flow_duration_usec(),
         );
     }

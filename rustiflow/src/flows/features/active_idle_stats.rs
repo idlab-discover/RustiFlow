@@ -3,7 +3,7 @@ use crate::{flows::util::FlowExpireCause, packet_features::PacketFeatures};
 
 use super::util::{FeatureStats, FlowFeature};
 
-pub(in crate::flows) const ACTIVE_IDLE_TIMEOUT_US: i64 = 5_000_000; // 5s
+pub(in crate::flows) const ACTIVE_IDLE_TIMEOUT_US: i64 = 5_000_000;
 
 #[derive(Clone)]
 pub struct ActiveIdleStats {
@@ -50,7 +50,6 @@ impl FlowFeature for ActiveIdleStats {
     }
 
     fn close(&mut self, _last_timestamp_us: i64, _cause: FlowExpireCause) {
-        // If the active period is not empty, we add it to the active stats
         let duration = self.active_end - self.active_start;
         if duration > 0 {
             self.active_stats.add_value(duration as f64 / 1_000.0);

@@ -2,18 +2,14 @@ use crate::flows::row::Record;
 
 use crate::{flows::util::FlowExpireCause, packet_features::PacketFeatures};
 
-/// Trait for network flow features that can be updated, closed, and exported
 pub trait FlowFeature: Send + Sync + Clone {
-    /// Updates the feature with a new packet
     fn update(&mut self, packet: &PacketFeatures, is_forward: bool, last_timestamp: i64);
 
-    /// Finalizes any active state when the flow is terminated
     fn close(&mut self, last_timestamp: i64, cause: FlowExpireCause);
 
-    /// Appends the current state as typed fields in header order.
+    /// Append fields in header order.
     fn write_fields(&self, output: &mut impl Record);
 
-    /// Dumps the current state as a standalone CSV string.
     #[cfg(test)]
     fn dump(&self) -> String {
         let mut output = String::new();
@@ -21,14 +17,12 @@ pub trait FlowFeature: Send + Sync + Clone {
         output
     }
 
-    /// Returns the CSV headers for this feature
     fn headers() -> String
     where
         Self: Sized;
 }
 
-/// Welford state shared by summaries with private or shared sample counts.
-/// Preserve the update order even when totals and extrema can be derived.
+/// Welford updates must follow arrival order.
 #[derive(Clone, Copy, Default)]
 #[cfg_attr(feature = "gpu-fold", repr(C))]
 pub(super) struct Moments {
@@ -43,8 +37,6 @@ impl Moments {
 
     pub(super) fn add(&mut self, value: f64, count: i64) {
         let delta = value - self.mean;
-        // A sample at the mean changes neither the mean nor the second
-        // moment. Count it even when the entire prefix was constant.
         if delta == 0.0 {
             return;
         }
@@ -66,16 +58,14 @@ impl Moments {
     }
 }
 
-/// Store extrema at the precision of the input. Accumulation and export always
-/// use f64, including Welford's per-sample mean and second moment.
+/// Preserve input precision for extrema and use f64 for accumulation.
 #[derive(Clone)]
 pub struct FeatureStats<T = f64> {
     total: f64,
     min: T,
     max: T,
     moments: Moments,
-    // Match the integer export type. A single busy flow can pass 2^32
-    // packets before the default one-hour active timeout.
+    // One flow can exceed 2^32 packets before expiration.
     count: i64,
 }
 
@@ -94,8 +84,6 @@ impl FeatureStats<u16> {
         Self::empty(u16::MAX, u16::MIN)
     }
 
-    /// The mean of a nonempty constant run is its single value. Its
-    /// second moment about that mean is zero, independent of the count.
     pub(super) fn repeated(value: u16, count: i64) -> Self {
         if count == 0 {
             return Self::for_u16();
@@ -187,7 +175,7 @@ impl<T: Copy + PartialOrd + Into<f64>> FeatureStats<T> {
     }
 }
 
-/// Safely performs floating point division, returning 0.0 if denominator is 0
+/// Zero for a zero denominator.
 pub fn safe_div(numerator: f64, denominator: f64) -> f64 {
     if denominator == 0.0 {
         0.0
@@ -196,7 +184,7 @@ pub fn safe_div(numerator: f64, denominator: f64) -> f64 {
     }
 }
 
-/// Safely performs integer division, returning 0.0 if denominator is 0
+/// Zero for a zero denominator.
 pub fn safe_div_int(numerator: i64, denominator: i64) -> f64 {
     if denominator == 0 {
         0.0
@@ -205,7 +193,7 @@ pub fn safe_div_int(numerator: i64, denominator: i64) -> f64 {
     }
 }
 
-/// Safely calculates per-second rate, handling zero duration
+/// Zero for zero duration.
 pub fn safe_per_second_rate(value: f64, duration_usec: f64) -> f64 {
     safe_div(value, duration_usec / 1_000_000.0)
 }
@@ -237,7 +225,6 @@ mod tests {
     #[test]
     fn packet_counts_cross_the_32_bit_boundary() {
         let mut lengths = PacketLengthStats::new();
-        // Seed the state reached by a long run of packets with length 64.
         let mut sample = FeatureStats::for_u16();
         sample.add_value(64);
         sample.count = i64::from(u32::MAX);

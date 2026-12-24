@@ -66,7 +66,6 @@ impl PacketLengthStats {
         let n2 = self.bwd_packet_len.get_count();
         let n = n1 + n2;
 
-        // If there's 0 or 1 total packet, variance is 0.0 by definition.
         if n <= 1 {
             return 0.0;
         }
@@ -76,12 +75,8 @@ impl PacketLengthStats {
         let var1 = self.fwd_packet_len.get_std().powi(2);
         let var2 = self.bwd_packet_len.get_std().powi(2);
 
-        // Combined mean of forward + backward
         let combined_mean = self.flow_mean();
 
-        // Merge the variances
-        //  [ n1*var1 + n2*var2
-        //  + n1*(mean1 - combined_mean)^2 + n2*(mean2 - combined_mean)^2 ] / n
         {
             let sum_of_variances = n1 as f64 * var1 + n2 as f64 * var2;
             let sum_of_squares = n1 as f64 * (mean1 - combined_mean).powi(2)
@@ -105,9 +100,7 @@ impl FlowFeature for PacketLengthStats {
         }
     }
 
-    fn close(&mut self, _last_timestamp_us: i64, _cause: FlowExpireCause) {
-        // No active state to close
-    }
+    fn close(&mut self, _last_timestamp_us: i64, _cause: FlowExpireCause) {}
 
     fn write_fields(&self, output: &mut impl Record) {
         output.field(self.flow_count());
