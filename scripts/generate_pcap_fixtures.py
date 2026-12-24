@@ -1,27 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the capture-format fixtures in rustiflow/tests/data/.
-
-Every fixture re-encodes the packets of nmap_tcp_syn_version.pcap, a
-little-endian, microsecond, Ethernet classic pcap, so each one must export
-exactly the flows of that file:
-
-- *_nsec.pcap: nanosecond timestamps with sub-microsecond noise, which must
-  truncate away.
-- *_be.pcap: big-endian classic pcap.
-- *_two_if.pcapng: two interfaces with if_tsresol 6 (the default, omitted)
-  and 9, packets alternating between them, plus a block of an unknown type.
-- *_sll.pcap: Linux cooked capture (SLL), every other frame 802.1Q-tagged.
-- *_vlan.pcap: Ethernet with an 802.1Q tag on every frame.
-- *_truncated.pcap: the original plus one packet of an extra flow, cut off
-  inside its record.
-- *_be_binary_tsresol.pcapng: a big-endian section with a binary if_tsresol
-  (2^-20 s), an if_tsoffset, and a Simple Packet Block carrying an ARP frame.
-
-With --edge-cases DIR it also writes files used only for differential checks
-against a libpcap-based build; they are not committed.
-
-Uses only the Python standard library. Output is deterministic.
-"""
+"""Generate the capture-format fixtures in rustiflow/tests/data/."""
 
 import argparse
 import struct
@@ -37,7 +15,6 @@ MAGIC_NSEC = 0xA1B23C4D
 
 
 def read_classic(path):
-    """Return (linktype, [(ts_sec, ts_usec, frame)]) of a LE microsecond pcap."""
     raw = path.read_bytes()
     magic, _, _, _, _, _, linktype = struct.unpack_from("<IHHiIII", raw, 0)
     assert magic == MAGIC_USEC, "base fixture must be little-endian microsecond pcap"
@@ -94,12 +71,7 @@ def ng_epb(if_id, units, frame, endian="<"):
 
 
 def to_units(sec, usec, units_per_second, offset_seconds=0):
-    """Timestamp in interface units; sub-unit noise for resolutions above us.
-
-    The microsecond fraction is rounded up, so that truncating back to
-    microseconds, as libpcap does, recovers it exactly for any resolution of at
-    least one microsecond, binary ones included.
-    """
+    # Round up so libpcap truncation recovers the original microseconds.
     units = (sec - offset_seconds) * units_per_second - (-usec * units_per_second // 1_000_000)
     if units_per_second > 1_000_000:
         units += (sec * 7 + usec) % (units_per_second // 1_000_000)
@@ -107,7 +79,6 @@ def to_units(sec, usec, units_per_second, offset_seconds=0):
 
 
 def sll(frame, vlan_tag):
-    """Ethernet frame -> Linux cooked capture frame, optionally VLAN-tagged."""
     src, ethertype, payload = frame[6:12], frame[12:14], frame[14:]
     header = struct.pack(">HHH", 0, 1, 6) + src + b"\0\0"
     if vlan_tag:
@@ -120,7 +91,6 @@ def vlan(frame):
 
 
 def extra_udp_frame():
-    """One UDP packet from a flow that is not in the base fixture."""
     payload = b"rustiflow-truncated-record"
     udp = struct.pack(">HHHH", 40000, 53, 8 + len(payload), 0) + payload
     ip = struct.pack(">BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 1, 0, 64, 17, 0,
@@ -164,7 +134,6 @@ def committed_fixtures(packets):
 
 
 def edge_case_fixtures(packets):
-    """Adversarial files for differential runs against a libpcap build."""
     eth = LINKTYPE_ETHERNET
     files = {}
 
@@ -190,7 +159,6 @@ def edge_case_fixtures(packets):
     ng += ng_block(3, struct.pack(">I", len(packets[0][2])) + packets[0][2], ">")
     files["pcapng_be_binary_tsresol_tsoffset_spb.pcapng"] = bytes(ng)
 
-    # Section boundaries reset interface numbering.
     two_sections = bytearray()
     half = len(packets) // 2
     for chunk, resol in ((packets[:half], 3), (packets[half:], 9)):
