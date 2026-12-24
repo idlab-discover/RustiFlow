@@ -8,6 +8,7 @@ fn invalid_capture_selection_preserves_the_output() {
     let path = dir.path().join("existing.csv");
     for (experiment, flags, expected) in [
         (None, vec![], "invalid network interface"),
+        (None, vec!["--verify-rss"], "--backend verbs"),
         (None, vec!["--backend", "tc"], "invalid network interface"),
         (Some("verbs"), vec![], "--ingress-only"),
         (Some("verbs"), vec!["--backend", "tc"], "conflicts"),

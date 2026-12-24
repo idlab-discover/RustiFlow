@@ -100,6 +100,9 @@ individual timestamps and packet features cannot be recovered.
 Use only isolated test interfaces.** Build with `--features verbs-ingress`.
 Run `sudo rustiflow -f rustiflow realtime eth1 --backend verbs` for
 ingress only. Use `--threads` before `realtime` for one to 32 mlx5 queues.
+Use `realtime eth1 --backend verbs --verify-rss` to check the queue
+assignment of decoded packets. Use untagged traffic without IPv4
+fragmentation. Packets outside the hardware filter remain invisible.
 See [receiver settings](docs/profiling/experiments.md).
 
 For unrelated networks, use separate flow tables and files even when

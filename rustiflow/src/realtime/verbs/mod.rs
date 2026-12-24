@@ -4,6 +4,7 @@ mod affinity;
 mod age;
 mod clock;
 mod device;
+mod rss;
 mod steering;
 
 use crate::{
@@ -126,9 +127,15 @@ pub(super) async fn run<T: Flow>(
     let mut queues = Vec::new();
     for (input, (name, count)) in names.zip(counts).enumerate() {
         info!("Direct verbs capture on {name} diverts traffic from the kernel, input={input} queues={count} reserve_per_queue={reserve}");
-        let (receiver, batch) = device::open(name, count)
+        let (receiver, mut batch) = device::open(name, count)
             .with_context(|| format!("preparing direct capture on {name}"))?;
         receiver.misses()?;
+        if args.verify_rss {
+            let table = Arc::new(rss::Table::new(count, receiver.layout.rss_slots)?);
+            for queue in &mut batch {
+                queue.expected = Some(table.clone());
+            }
+        }
         receivers.push(receiver);
         queues.extend(batch.into_iter().map(|queue| (input, queue)));
     }
@@ -194,6 +201,7 @@ async fn run_queues<T: Flow>(
             table.reserve_flows(reserve)?;
             tokio::runtime::Handle::current()
                 .block_on(process(index, queue, table, ready, running, latency))
+                .with_context(|| format!("input {input}, worker {index}"))
                 .map(|totals| (input, totals))
         });
     }
@@ -211,6 +219,7 @@ async fn run_queues<T: Flow>(
         serde_json::json!({
             "backend": "verbs",
             "domain": args.domain,
+            "verify_rss": args.verify_rss,
             "workers": threads,
             "reserve_per_queue": reserve,
             "inputs": receivers.iter().map(|receiver| &receiver.layout).collect::<Vec<_>>(),

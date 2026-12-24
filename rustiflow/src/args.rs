@@ -161,6 +161,11 @@ pub struct RealtimeArgs {
     #[serde(skip)]
     pub status_json: bool,
 
+    /// Check RSS ownership of each decoded packet on direct verbs
+    #[arg(long)]
+    #[serde(default)]
+    pub verify_rss: bool,
+
     /// Additional isolated inputs (requires --backend verbs and --domain)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[arg(value_name = "MORE_INTERFACES")]

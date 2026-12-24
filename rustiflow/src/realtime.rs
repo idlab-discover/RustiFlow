@@ -468,6 +468,7 @@ impl Source {
             );
             return Ok(Self::Verbs);
         }
+        anyhow::ensure!(!args.verify_rss, "--verify-rss needs --backend verbs");
         Ok(Self::Kernel(attachments::Ingress::select(
             args.ingress_only,
             experiment,

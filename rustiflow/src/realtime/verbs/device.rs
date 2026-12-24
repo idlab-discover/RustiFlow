@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{clock::Clock, steering::Port};
+use super::{clock::Clock, rss, steering::Port};
 use crate::packet_features::PacketFeatures;
 use anyhow::{ensure, Context};
 use pending::Pending;
@@ -111,6 +111,7 @@ pub(super) struct Queue {
     device: Arc<Device>,
     index: u32,
     pub(super) clock: Arc<Clock>,
+    pub(super) expected: Option<Arc<rss::Table>>,
     window_ns: u64,
 }
 
@@ -189,6 +190,7 @@ pub(super) fn open(interface: &str, count: usize) -> anyhow::Result<(Receiver, V
             device: device.clone(),
             index,
             clock: clock.clone(),
+            expected: None,
             window_ns,
         })
         .collect();
@@ -253,6 +255,17 @@ impl Port for Receiver {
 }
 
 impl Queue {
+    pub(super) fn decode(
+        &self,
+        bytes: &[u8],
+        timestamp_us: i64,
+    ) -> anyhow::Result<Option<PacketFeatures>> {
+        match &self.expected {
+            Some(table) => table.decode(self.index, bytes, timestamp_us),
+            None => Ok(crate::pcap::decode_frame(bytes, timestamp_us, false)),
+        }
+    }
+
     // Construct the buffer on its owner thread. Pending descriptors borrow
     // registered memory and never cross a thread boundary.
     pub(super) fn into_poller(self, worker: usize) -> Poller {
@@ -280,6 +293,18 @@ impl Poller {
     }
 
     pub(super) fn poll(&mut self, packets: &mut Vec<PacketFeatures>) -> anyhow::Result<usize> {
+        self.poll_frames(|queue, bytes, ns| {
+            if let Some(packet) = queue.decode(bytes, (ns / 1000) as i64 + queue.clock.offset_us)? {
+                packets.push(packet);
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn poll_frames(
+        &mut self,
+        mut accept: impl FnMut(&Queue, &[u8], u64) -> anyhow::Result<()>,
+    ) -> anyhow::Result<usize> {
         let rx = self.queue.device.0.as_ptr();
         let index = self.queue.index;
         let pending = &mut self.pending;
@@ -310,27 +335,22 @@ impl Poller {
             let output = pending.ready(n as usize);
             let ready = output.len();
             if ready != 0 {
-                for f in output {
+                let result = output.iter().try_for_each(|f| {
                     // SAFETY: checked completions own initialized registered
                     // bytes until they are reposted below. Sorting moves only
                     // descriptors and never repeats or drops a slot.
                     let bytes = unsafe { std::slice::from_raw_parts(f.bytes, f.len as usize) };
-                    if let Some(packet) = crate::pcap::decode_frame(
-                        bytes,
-                        (f.ns / 1000) as i64 + self.queue.clock.offset_us,
-                        false,
-                    ) {
-                        packets.push(packet);
-                    }
-                }
+                    accept(&self.queue, bytes, f.ns)
+                });
                 // SAFETY: no packet holds a reference to a completed slot.
-                check(unsafe { rf_repost(rx, index, output.as_ptr(), ready as c_int) })
-                    .context("reposting receive buffers")?;
-            }
-            pending.advance(n as usize, ready);
-            if ready != 0 {
+                let repost =
+                    check(unsafe { rf_repost(rx, index, output.as_ptr(), ready as c_int) });
+                pending.advance(n as usize, ready);
+                repost.context("reposting receive buffers")?;
+                result?;
                 return Ok(ready);
             }
+            pending.advance(n as usize, 0);
         }
     }
 }
