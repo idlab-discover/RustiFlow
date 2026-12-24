@@ -69,6 +69,11 @@ See the [feature definitions and compatibility notes](docs/unsw-nb15.md).
 | `csv` | Defaults to `output.csv` with the same overwrite rules as Parquet. Add `--header` for a header row. |
 | `print` | Console output. `--header` applies. |
 
+On success RustiFlow flushes and syncs regular output files after all encoders
+finish. This includes the Parquet footer. It does not publish by atomic rename
+or sync the parent directory. Check the exit status before using an output.
+Failures can leave readable partial files. Pipes and stdout are only flushed.
+
 Parquet embeds the feature names and types, even for empty captures. Fields
 shown as UTC dates in CSV are UTC microsecond timestamps in Parquet. Sorted
 offline exports are deterministic across runs and thread counts.
