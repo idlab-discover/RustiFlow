@@ -129,9 +129,15 @@ def ordering_summary(log, queues, window_ns):
 
 
 def striding_summary(log, queues, layout):
-    observed = re.findall(r"Verbs striding queues=(\d+) strides=(\d+) bytes=(\d+)\b", log)
+    observed = re.findall(r"Verbs striding queues=(\d+) strides=(\d+) bytes=(\d+)"
+                          r"(?: interface=(\S+))?$", log, re.M)
     strides, width = layout.split("x")
-    if observed != [(str(queues), strides, width)]:
+    if isinstance(queues, int):
+        valid = len(observed) == 1 and observed[0][:3] == (str(queues), strides, width)
+    else:
+        valid = (len({name for name, _ in queues}) == len(queues) and
+                 observed == [(str(n), strides, width, name) for name, n in queues])
+    if not observed or len(observed) != log.count("Verbs striding ") or not valid:
         raise RuntimeError("unverified striding queue configuration")
     return dict(strides=int(strides), stride_bytes=int(width))
 

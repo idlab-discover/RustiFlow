@@ -150,6 +150,7 @@ pub(super) fn open(interface: &str, count: usize) -> anyhow::Result<(Receiver, V
     let counter = port.join("hw_counters/out_of_buffer");
     let name = CString::new(name)?;
     let clock = Arc::new(Clock::open(
+        interface,
         &info.clock.context("expected one hardware clock")?,
     )?);
     let link = Link::read(&net)?;
@@ -168,7 +169,9 @@ pub(super) fn open(interface: &str, count: usize) -> anyhow::Result<(Receiver, V
             .context("opening hardware receive queues")?,
     ));
     if width != 0 {
-        log::info!("Verbs striding queues={count} strides={depth} bytes={width}");
+        log::info!(
+            "Verbs striding queues={count} strides={depth} bytes={width} interface={interface}"
+        );
     }
     let queues = (0..count as u32)
         .map(|index| Queue {
@@ -231,8 +234,9 @@ impl Port for Receiver {
 impl Queue {
     // Construct the buffer on its owner thread. Pending descriptors borrow
     // registered memory and never cross a thread boundary.
-    pub(super) fn into_poller(self) -> Poller {
+    pub(super) fn into_poller(self, worker: usize) -> Poller {
         Poller {
+            worker,
             pending: Pending::new(self.window_ns),
             queue: self,
         }
@@ -240,6 +244,7 @@ impl Queue {
 }
 
 pub(super) struct Poller {
+    worker: usize,
     queue: Queue,
     pending: Pending,
 }
@@ -315,7 +320,7 @@ impl Drop for Poller {
         if self.queue.window_ns != 0 {
             log::info!(
                 "Verbs ordering queue={} window_ns={} late={} forced={} remaining={}",
-                self.queue.index,
+                self.worker,
                 self.queue.window_ns,
                 stats.late,
                 stats.forced,

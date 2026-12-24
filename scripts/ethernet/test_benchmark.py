@@ -312,6 +312,22 @@ class BenchmarkTest(unittest.TestCase):
             with self.subTest(log=log), self.assertRaises(RuntimeError):
                 striding_summary(log, 2, "131072x64")
 
+    def test_striding_verifies_each_input_in_capture_order(self):
+        def reported(name, queues):
+            return f"Verbs striding queues={queues} strides=65536 bytes=64 interface={name}\n"
+
+        a, b = reported("a", 3), reported("b", 2)
+        inputs = [("a", 3), ("b", 2)]
+        self.assertEqual(striding_summary(a + b, inputs, "65536x64"),
+                         dict(strides=65536, stride_bytes=64))
+        self.assertEqual(striding_summary(a, 3, "65536x64"),
+                         dict(strides=65536, stride_bytes=64))
+        for log in [a, b + a, a + b + b, a + reported("a", 2), a + reported("b", 3),
+                    a + b.replace("64 ", "256 "), a + b.replace(" interface=b", ""),
+                    a + b + "Verbs striding queues=broken"]:
+            with self.subTest(log=log), self.assertRaises(RuntimeError):
+                striding_summary(log, inputs, "65536x64")
+
     def test_multi_packet_transmit_requires_verbs_sender_only(self):
         from contextlib import redirect_stderr
         import io

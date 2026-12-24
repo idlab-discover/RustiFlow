@@ -38,7 +38,7 @@ async fn process<T: Flow>(
     let mut age_bounds = std::env::var_os("RUSTIFLOW_REALTIME_STATS")
         .filter(|value| value == "bounded")
         .map(|_| age::AgeBounds::default());
-    let mut poller = queue.into_poller();
+    let mut poller = queue.into_poller(index);
     let mut packets = Vec::<PacketFeatures>::with_capacity(device::BATCH);
     let mut canonicalizer = BatchCanonicalizer::new(false);
     let mut totals = Totals::default();
