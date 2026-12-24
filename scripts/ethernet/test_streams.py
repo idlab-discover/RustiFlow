@@ -57,7 +57,7 @@ class StreamsTest(unittest.TestCase):
 
     def test_identity_receiver(self):
         rows = self.run_mlx5_test("test_identity").splitlines()
-        good, control, gaps, integrity = map(json.loads, rows)
+        good, control, gaps, integrity, ordering = map(json.loads, rows)
 
         def fields(row, names):
             return [row[k] for k in names.split()]
@@ -75,6 +75,11 @@ class StreamsTest(unittest.TestCase):
                                           "bad_transport_checksums bad_tags bad_payloads out_of_range "
                                           "missing_data packet_count_mismatches payload_byte_mismatches"),
                          [False, 1, 2, 4, 1, 2, 1, 1, 1, 0, 0, 0])
+        self.assertEqual(fields(ordering, "matched missing_data packet_count_mismatches reordered"),
+                         [False, 0, 0, 4])
+        self.assertEqual(ordering["ordering"], dict(
+            same_direction=2, opposite_direction=2, phc_earlier=1, phc_equal=1, phc_later=2,
+            max_earlier_ns=10, max_later_ns=60, max_ordinal_gap=1, phc_regressions_on_advance=1))
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "Linux C headers required")
     def test_tag_identifies_each_data_packet_and_covers_the_odd_tail(self):

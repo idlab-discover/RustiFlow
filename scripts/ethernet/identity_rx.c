@@ -13,12 +13,15 @@ enum { PORT_COUNT = 55535, MAX_TUPLES = 600000, POLL_BATCH = 64 };
 enum control { SYN, SYN_ACK, ACK_FWD, ACK_REV, FIN_FWD, FIN_REV, CONTROLS };
 enum metric {
     RECEIVED, BACKGROUND, UNEXPECTED, BAD_IP, BAD_TRANSPORT, BAD_TAG, BAD_PAYLOAD,
-    OUT_OF_RANGE, DUPLICATE, DIRECTION_CONFLICT, REORDERED, DATA, CONTROL, METRICS
+    OUT_OF_RANGE, DUPLICATE, DIRECTION_CONFLICT, REORDERED, SAME_DIRECTION,
+    PHC_EARLIER, PHC_TIED, PHC_LATER, PHC_REGRESSION, DATA, CONTROL, METRICS
 };
 
 struct tuple {
     atomic_bool busy;
+    uint8_t high_direction;
     uint32_t queues, end;
+    uint64_t high_ns;
     uint64_t packets[2], payload[2], control[CONTROLS];
 };
 
@@ -30,6 +33,7 @@ struct poller {
     unsigned queue, cpu;
     pthread_t thread;
     uint64_t counts[METRICS];
+    uint64_t max_earlier, max_later, max_gap;
 } __attribute__((aligned(128)));
 
 static struct receiver *rx;
@@ -83,8 +87,37 @@ static int is_control(unsigned id, unsigned ordinal) {
     return step < 3 || step >= session - 4;
 }
 
+static void maximum(uint64_t *value, uint64_t candidate) {
+    if (*value < candidate) *value = candidate;
+}
+
+static void observe_order(struct poller *q, struct tuple *t, unsigned reverse,
+                          unsigned ordinal, uint64_t ns) {
+    if (ordinal >= t->end) {
+        if (t->end && ns < t->high_ns) q->counts[PHC_REGRESSION]++;
+        t->end = ordinal + 1;
+        t->high_ns = ns;
+        t->high_direction = reverse;
+        return;
+    }
+    // Compare the first copy of a late ordinal to the highest ordinal so far.
+    // Timestamp sorting can recover this pair only with a strictly earlier time.
+    q->counts[REORDERED]++;
+    q->counts[SAME_DIRECTION] += reverse == t->high_direction;
+    maximum(&q->max_gap, t->end - 1 - ordinal);
+    if (ns < t->high_ns) {
+        q->counts[PHC_EARLIER]++;
+        maximum(&q->max_earlier, t->high_ns - ns);
+    } else if (ns > t->high_ns) {
+        q->counts[PHC_LATER]++;
+        maximum(&q->max_later, ns - t->high_ns);
+    } else {
+        q->counts[PHC_TIED]++;
+    }
+}
+
 static void record(struct poller *q, unsigned id, unsigned reverse, unsigned len,
-                   unsigned ordinal, enum control control) {
+                   unsigned ordinal, enum control control, uint64_t ns) {
     struct tuple *t = &tuples[id];
     while (atomic_exchange_explicit(&t->busy, 1, memory_order_acquire)) {}
     t->queues |= 1u << q->queue;
@@ -98,10 +131,8 @@ static void record(struct poller *q, unsigned id, unsigned reverse, unsigned len
         if (mask) {
             q->counts[DUPLICATE]++;
             if (!(mask & (1u << reverse))) q->counts[DIRECTION_CONFLICT]++;
-        } else if (ordinal < t->end) {
-            q->counts[REORDERED]++;
         } else {
-            t->end = ordinal + 1;
+            observe_order(q, t, reverse, ordinal, ns);
         }
         *byte |= 1u << (shift + reverse);
     } else {
@@ -111,7 +142,7 @@ static void record(struct poller *q, unsigned id, unsigned reverse, unsigned len
     atomic_store_explicit(&t->busy, 0, memory_order_release);
 }
 
-static void inspect(struct poller *q, const uint8_t *frame, unsigned len) {
+static void inspect(struct poller *q, const uint8_t *frame, unsigned len, uint64_t ns) {
     uint64_t *c = q->counts;
     c[RECEIVED]++;
     if (len < 14) goto unexpected;
@@ -168,7 +199,7 @@ static void inspect(struct poller *q, const uint8_t *frame, unsigned len) {
         case 0x11: kind = reverse ? FIN_REV : FIN_FWD; break;
         default: goto unexpected;
         }
-        record(q, id, reverse, 0, 0, kind);
+        record(q, id, reverse, 0, 0, kind, ns);
         return;
     }
     if (payload < 8 || (tcp && segment[13] != 0x10)) goto unexpected;
@@ -186,7 +217,7 @@ static void inspect(struct poller *q, const uint8_t *frame, unsigned len) {
     }
     if (is_control(id, ordinal)) goto unexpected;
     if (!valid_body(body, payload, tag)) c[BAD_PAYLOAD]++;
-    record(q, id, reverse, payload, ordinal, CONTROLS);
+    record(q, id, reverse, payload, ordinal, CONTROLS, ns);
     return;
 background:
     c[BACKGROUND]++;
@@ -218,8 +249,13 @@ static int summarize(FILE *out) {
     uint64_t c[METRICS] = {0}, sent = 0, prefix = 0, interior = 0, suffix = 0, absent = 0;
     uint64_t missing_controls = 0, extra_controls = 0, extra_data = 0;
     unsigned split = 0, both = 0, wrong_counts = 0, wrong_bytes = 0;
-    for (unsigned i = 0; i < nqueues; i++)
+    uint64_t earlier = 0, later = 0, gap_max = 0;
+    for (unsigned i = 0; i < nqueues; i++) {
         for (unsigned m = 0; m < METRICS; m++) c[m] += pollers[i].counts[m];
+        maximum(&earlier, pollers[i].max_earlier);
+        maximum(&later, pollers[i].max_later);
+        maximum(&gap_max, pollers[i].max_gap);
+    }
     fprintf(out, "{\"queue_by_flow\":[");
     for (unsigned id = 0; id < flows; id++) {
         struct tuple *t = &tuples[id];
@@ -273,7 +309,13 @@ static int summarize(FILE *out) {
     fprintf(out, "],\"queue_frames\":[");
     for (unsigned i = 0; i < nqueues; i++)
         fprintf(out, "%s%" PRIu64, i ? "," : "", pollers[i].counts[RECEIVED]);
-    fprintf(out, "],\"matched\":%s,\"completed_tx\":%" PRIu64 ",\"received\":%" PRIu64
+    fprintf(out, "],\"ordering\":{\"same_direction\":%" PRIu64 ",\"opposite_direction\":%" PRIu64
+            ",\"phc_earlier\":%" PRIu64 ",\"phc_equal\":%" PRIu64 ",\"phc_later\":%" PRIu64
+            ",\"max_earlier_ns\":%" PRIu64 ",\"max_later_ns\":%" PRIu64 ",\"max_ordinal_gap\":%" PRIu64
+            ",\"phc_regressions_on_advance\":%" PRIu64 "}",
+            c[SAME_DIRECTION], c[REORDERED] - c[SAME_DIRECTION], c[PHC_EARLIER], c[PHC_TIED],
+            c[PHC_LATER], earlier, later, gap_max, c[PHC_REGRESSION]);
+    fprintf(out, ",\"matched\":%s,\"completed_tx\":%" PRIu64 ",\"received\":%" PRIu64
             ",\"background\":%" PRIu64 ",\"unexpected\":%" PRIu64 ",\"data\":%" PRIu64
             ",\"controls\":%" PRIu64 ",\"bad_ip_checksums\":%" PRIu64
             ",\"bad_transport_checksums\":%" PRIu64 ",\"bad_tags\":%" PRIu64
@@ -323,7 +365,7 @@ static void *poll_frames(void *arg) {
             errno = -n;
             fail("poll RX");
         }
-        for (int i = 0; i < n; i++) inspect(q, frames[i].bytes, frames[i].len);
+        for (int i = 0; i < n; i++) inspect(q, frames[i].bytes, frames[i].len, frames[i].ns);
         if (n && (errno = rf_repost(rx, q->queue, frames, n))) fail("repost RX");
         uint64_t stop = atomic_load(&detached);
         if (!stop) continue;

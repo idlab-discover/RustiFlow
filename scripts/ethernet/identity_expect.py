@@ -17,6 +17,9 @@ Feed the converted text to the open receiver's stdin. It waits up to 360 s,
 allows 250 ms for flight, detaches and drains. A mismatch emits JSON and exits 4.
 Queue IDs are indexed by tuple, with -1 for unseen and -2 for split flows.
 Reordering counts first observations below the largest data ordinal seen.
+For each such pair, ordering compares directions and NIC timestamps.
+An earlier timestamp on the late packet recovers that pair under timestamp
+sorting. A tie cannot resolve it. A later timestamp preserves the inversion.
 Controls have no tags. Their counts are checked by flags and direction only.
 """
 import json
