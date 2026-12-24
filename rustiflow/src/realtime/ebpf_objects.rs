@@ -1,26 +1,16 @@
-//! Locates the eBPF object files that realtime capture loads at runtime.
-//!
-//! A release install keeps the objects beside the executable's prefix in
-//! `<prefix>/lib/rustiflow/`, while development builds leave them in Cargo's
-//! target directory. Both layouts must work without rebuilding the binary.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::bail;
 
 pub(super) const INGRESS_EXPERIMENT_OBJECT: &str = "rustiflow-ebpf-ingress-experiment";
 
-/// Overrides every other location. When set, only this directory is searched,
-/// so a typo fails loudly instead of silently loading a different build.
+/// Search only this directory when set, even if the embedded object exists.
 pub const EBPF_DIR_ENV: &str = "RUSTIFLOW_EBPF_DIR";
 
-/// Where the release bundle installs the objects, relative to the prefix.
 const INSTALLED_SUBDIR: &str = "lib/rustiflow";
 
-/// eBPF target the userspace loader expects; the only supported one today.
 const EBPF_TARGET: &str = "bpfel-unknown-none";
 
-/// An explicit object directory always wins, even when it is invalid.
 #[cfg(embedded_ebpf)]
 pub(super) fn embedded(program: &str) -> Option<&'static [u8]> {
     if std::env::var_os(EBPF_DIR_ENV).is_some() {
@@ -39,8 +29,7 @@ pub(super) fn embedded(program: &str) -> Option<&'static [u8]> {
     }
 }
 
-/// Resolves `program_name` to an existing object file from the current
-/// process environment, or reports every directory that was searched.
+/// Prefer installed objects over Cargo builds. Report all searched paths on failure.
 pub fn ebpf_object_path(program_name: &str) -> Result<PathBuf, anyhow::Error> {
     let search_dirs = ebpf_search_dirs(
         std::env::var_os(EBPF_DIR_ENV).map(PathBuf::from),
@@ -82,8 +71,6 @@ pub fn ebpf_object_path(program_name: &str) -> Result<PathBuf, anyhow::Error> {
     )
 }
 
-/// Directories to search, in priority order: the explicit override alone, or
-/// else the installed layout followed by the development target directory.
 fn ebpf_search_dirs(
     override_dir: Option<PathBuf>,
     executable: Option<&Path>,
@@ -107,7 +94,6 @@ fn ebpf_search_dirs(
     installed.into_iter().chain([development]).collect()
 }
 
-/// Cargo's target directory for `cargo xtask run` and other source-tree runs.
 fn development_target_dir() -> PathBuf {
     std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)

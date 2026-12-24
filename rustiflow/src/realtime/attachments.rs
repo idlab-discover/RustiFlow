@@ -52,7 +52,7 @@ type Sources = Vec<(usize, String, RingBuf<MapData>)>;
 
 #[derive(Default)]
 pub(super) struct Capture {
-    // Owning the loaded objects keeps their attachments alive for this capture.
+    // Dropping an object detaches its programs.
     programs: Vec<Ebpf>,
     logger_tasks: JoinSet<()>,
     ipv4: Sources,
@@ -114,7 +114,6 @@ impl Capture {
         attach_tc(&mut ipv4, interface, "IPv4", attach_type)?;
         let mut ipv6 = load_object("rustiflow-ebpf-ipv6", overrides)?;
         attach_tc(&mut ipv6, interface, "IPv6", attach_type)?;
-        // Preserve the order in which the original pipeline starts its source tasks.
         self.ipv4
             .splice(0..0, take_sources(&mut ipv4, "EVENTS_IPV4", label4)?);
         self.ipv6
@@ -134,7 +133,7 @@ impl Capture {
         )
     }
 
-    /// Stops the producers while the rings and counter maps remain open.
+    /// Stop producers before draining rings and reading counters.
     pub(super) fn detach(&mut self) -> anyhow::Result<()> {
         let mut failure = None;
         for bpf in &mut self.programs {
@@ -278,7 +277,6 @@ fn take_sources(bpf: &mut Ebpf, base_name: &str, label: &str) -> anyhow::Result<
         .collect()
 }
 
-/// Forwards `aya-log` records from the eBPF program to the userspace logger.
 fn spawn_ebpf_logger(bpf: &mut Ebpf, tasks: &mut JoinSet<()>) {
     let logger = match EbpfLogger::init(bpf) {
         Ok(logger) => logger,
@@ -287,8 +285,7 @@ fn spawn_ebpf_logger(bpf: &mut Ebpf, tasks: &mut JoinSet<()>) {
             return;
         }
     };
-    // SAFETY: the logger owns its ring buffer map file descriptor and reports
-    // that same descriptor from `as_raw_fd` until it is dropped with the `AsyncFd`.
+    // SAFETY: the logger owns the same map fd throughout its AsyncFd lifetime.
     let mut logger = match unsafe { AsyncFd::register(logger) } {
         Ok(logger) => logger,
         Err(e) => {
