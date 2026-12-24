@@ -169,6 +169,27 @@ mod tests {
     }
 
     #[test]
+    fn short_syn_uses_only_declared_tcp_data_for_the_ack_bound() {
+        let mut payload = [0; 8 + 32 + 8];
+        payload[0] = ip_protocol::TCP;
+        payload[20] = 0x80;
+        payload[21] = crate::packet_features::SYN_FLAG;
+        let v4 = build_ipv4_packet(ip_protocol::TCP, 0, &payload[8..]);
+        let v6 = build_ipv6_packet(ip_protocol::HOPOPT, &payload);
+        for captured in [0, 3] {
+            for packet in [
+                PacketFeatures::from_ipv4_packet(&v4[..52 + captured], 0, false).unwrap(),
+                PacketFeatures::from_ipv6_packet(&v6[..80 + captured], 0, false).unwrap(),
+            ] {
+                assert_eq!(
+                    (packet.data_length, packet.uncaptured_syn_bytes),
+                    (captured as u16, 8 - captured as u16)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn ipv6_fragment_extension_is_skipped_before_udp_parse() {
         let mut payload = vec![0_u8; 8 + 8];
         payload[0] = ip_protocol::UDP;

@@ -29,6 +29,23 @@ mod tests {
         }
     }
 
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn handshake_state_fits_the_existing_flow_and_packet_layouts() {
+        let flow_bytes = if cfg!(all(
+            feature = "deferred-biflow",
+            not(feature = "dense-biflow")
+        )) {
+            72
+        } else {
+            120
+        };
+        assert_eq!(
+            (size_of::<BasicFlow>(), size_of::<PacketFeatures>()),
+            (flow_bytes, 88)
+        );
+    }
+
     #[test]
     fn generated_flow_ids_use_the_forward_tuple_and_preserve_explicit_labels() {
         let client = "2001:db8::2".parse().unwrap();
@@ -187,6 +204,7 @@ mod tests {
         let mut syn_ack = build_packet(ip_destination, 443, ip_source, 50001, 1_000_200);
         syn_ack.flags = SYN_FLAG | ACK_FLAG;
         syn_ack.sequence_number = 700;
+        syn_ack.sequence_number_ack = 1;
         assert!(!flow.update_flow(&syn_ack, false));
         assert!(!flow.tcp_handshake_completed);
 
@@ -250,6 +268,7 @@ mod tests {
         let mut syn_ack = build_packet(ip_destination, 22, ip_source, 50003, 1_000_200);
         syn_ack.flags = SYN_FLAG | ACK_FLAG;
         syn_ack.sequence_number = 900;
+        syn_ack.sequence_number_ack = 1;
         assert!(!flow.update_flow(&syn_ack, false));
 
         let mut ack = build_packet(ip_source, 50003, ip_destination, 22, 1_000_300);
@@ -405,6 +424,7 @@ mod tests {
         let mut syn_ack = build_packet(ip_destination, 443, ip_source, 50013, 1_000_200);
         syn_ack.flags = SYN_FLAG | ACK_FLAG;
         syn_ack.sequence_number = 700;
+        syn_ack.sequence_number_ack = 1;
         assert!(!flow.update_flow(&syn_ack, false));
 
         let mut ack = build_packet(ip_source, 50013, ip_destination, 443, 1_000_300);

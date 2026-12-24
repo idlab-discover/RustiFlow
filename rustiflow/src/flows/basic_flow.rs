@@ -66,15 +66,81 @@ use Observation::{
     HighestBackward, HighestForward,
 };
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum SynPair {
+    #[default]
+    Unseen,
+    Syn,
+    SynAck,
+    Matched,
+}
+
 #[derive(Clone, Default)]
 struct TcpSerials {
     value: [u32; Observation::FinBackward as usize + 1],
     present: u8,
+    syn_pair: SynPair,
+    // A SYN allows any ACK in its interval. Before it arrives, retain only
+    // observed SYN-ACK endpoints, never the gap between conflicting replies.
+    syn_span: u16,
+    syn_first: u32,
 }
 
 const _: () = assert!((Observation::FinBackward as u32) < u8::BITS);
 
 impl TcpSerials {
+    fn observe_syn(&mut self, packet: &PacketFeatures) {
+        let first = packet.sequence_number.wrapping_add(1);
+        let bytes = packet
+            .data_length
+            .saturating_add(packet.uncaptured_syn_bytes);
+        let covers = |ack: u32| ack.wrapping_sub(first) <= u32::from(bytes);
+        match self.syn_pair {
+            SynPair::Matched => {}
+            SynPair::Syn if self.syn_first == first => {
+                self.syn_span = self.syn_span.max(bytes);
+            }
+            SynPair::SynAck
+                if covers(self.syn_first)
+                    || covers(self.syn_first.wrapping_add(u32::from(self.syn_span))) =>
+            {
+                self.syn_pair = SynPair::Matched;
+            }
+            SynPair::Unseen | SynPair::Syn | SynPair::SynAck => {
+                self.syn_pair = SynPair::Syn;
+                self.syn_first = first;
+                self.syn_span = bytes;
+            }
+        }
+    }
+
+    fn observe_syn_ack(&mut self, packet: &PacketFeatures) {
+        let ack = packet.sequence_number_ack;
+        let expected = packet.sequence_number.wrapping_add(1);
+        match self.syn_pair {
+            SynPair::Matched => return,
+            SynPair::Syn if ack.wrapping_sub(self.syn_first) > u32::from(self.syn_span) => return,
+            SynPair::Syn => self.syn_pair = SynPair::Matched,
+            SynPair::SynAck if self.get(ExpectedHandshake) == Some(expected) => {
+                if ack == self.syn_first {
+                    return;
+                }
+                let delta = ack.wrapping_sub(self.syn_first) as i32;
+                // If one SYN could not cover both ACKs, retain the latest.
+                self.syn_span = u16::try_from(delta.unsigned_abs()).unwrap_or(0);
+                if delta < 0 || self.syn_span == 0 {
+                    self.syn_first = ack;
+                }
+            }
+            SynPair::Unseen | SynPair::SynAck => {
+                self.syn_pair = SynPair::SynAck;
+                self.syn_first = ack;
+                self.syn_span = 0;
+            }
+        }
+        self.set(ExpectedHandshake, expected);
+    }
+
     fn get(&self, which: Observation) -> Option<u32> {
         (self.present & (1 << which as u8) != 0).then_some(self.value[which as usize])
     }
@@ -100,13 +166,10 @@ pub struct BasicFlow {
     pub flow_expire_cause: FlowExpireCause,
     pub(crate) state_fwd: FlowState,
     pub(crate) state_bwd: FlowState,
-    saw_syn_fwd: bool,
     pub tcp_handshake_completed: bool,
     pub tcp_reset_before_handshake: bool,
     pub tcp_reset_after_handshake: bool,
     pub tcp_close_style: TcpCloseStyle,
-    saw_fin_fwd: bool,
-    saw_fin_bwd: bool,
     acks: TcpSerials,
 
     #[cfg(all(feature = "deferred-biflow", not(feature = "dense-biflow")))]
@@ -168,16 +231,15 @@ impl BasicFlow {
         }
 
         if forward && packet.has_flag(SYN_FLAG) && !packet.has_flag(ACK_FLAG) {
-            self.saw_syn_fwd = true;
+            self.acks.observe_syn(packet);
         }
         if !forward && packet.has_flag(SYN_FLAG) && packet.has_flag(ACK_FLAG) {
-            self.acks
-                .set(ExpectedHandshake, packet.sequence_number.wrapping_add(1));
+            self.acks.observe_syn_ack(packet);
         }
         if forward && packet.has_flag(ACK_FLAG) && !packet.has_flag(SYN_FLAG) {
             self.acks.set(HandshakeAck, packet.sequence_number_ack);
         }
-        self.tcp_handshake_completed = self.saw_syn_fwd
+        self.tcp_handshake_completed = self.acks.syn_pair == SynPair::Matched
             && acknowledges(
                 self.acks.get(HandshakeAck),
                 self.acks.get(ExpectedHandshake),
@@ -185,11 +247,13 @@ impl BasicFlow {
     }
 
     fn update_tcp_close_style(&mut self, cause: FlowExpireCause) {
+        let saw_fin_fwd = self.acks.get(ExpectedBackward).is_some();
+        let saw_fin_bwd = self.acks.get(ExpectedForward).is_some();
         self.tcp_close_style = if !self.is_tcp() {
             TcpCloseStyle::NotApplicable
         } else if cause == FlowExpireCause::TcpReset {
             TcpCloseStyle::Reset
-        } else if self.saw_fin_fwd && self.saw_fin_bwd {
+        } else if saw_fin_fwd && saw_fin_bwd {
             if self.state_fwd == FlowState::FinAcked && self.state_bwd == FlowState::FinAcked {
                 if self.acks.get(FinForward).is_some()
                     && self.acks.get(FinBackward).is_some()
@@ -203,7 +267,7 @@ impl BasicFlow {
             } else {
                 TcpCloseStyle::BidirectionalFin
             }
-        } else if self.saw_fin_fwd || self.saw_fin_bwd {
+        } else if saw_fin_fwd || saw_fin_bwd {
             TcpCloseStyle::HalfClose
         } else {
             TcpCloseStyle::None
@@ -232,13 +296,11 @@ impl BasicFlow {
                 .wrapping_add(u32::from(packet.data_length))
                 .wrapping_add(1);
             if forward {
-                self.saw_fin_fwd = true;
                 self.acks.keep_first(ExpectedBackward, expected);
                 if packet.has_flag(ACK_FLAG) {
                     self.acks.keep_first(FinForward, packet.sequence_number_ack);
                 }
             } else {
-                self.saw_fin_bwd = true;
                 self.acks.keep_first(ExpectedForward, expected);
                 if packet.has_flag(ACK_FLAG) {
                     self.acks
@@ -247,7 +309,7 @@ impl BasicFlow {
             }
         }
         // ACKs may precede FINs.
-        if self.saw_fin_fwd {
+        if self.acks.get(ExpectedBackward).is_some() {
             self.state_fwd = if acknowledges(
                 self.acks.get(HighestBackward),
                 self.acks.get(ExpectedBackward),
@@ -257,7 +319,7 @@ impl BasicFlow {
                 FlowState::FinSent
             };
         }
-        if self.saw_fin_bwd {
+        if self.acks.get(ExpectedForward).is_some() {
             self.state_bwd = if acknowledges(
                 self.acks.get(HighestForward),
                 self.acks.get(ExpectedForward),
@@ -339,13 +401,10 @@ impl Flow for BasicFlow {
             flow_expire_cause: FlowExpireCause::None,
             state_fwd: FlowState::Established,
             state_bwd: FlowState::Established,
-            saw_syn_fwd: false,
             tcp_handshake_completed: false,
             tcp_reset_before_handshake: false,
             tcp_reset_after_handshake: false,
             tcp_close_style: TcpCloseStyle::None,
-            saw_fin_fwd: false,
-            saw_fin_bwd: false,
             acks: TcpSerials::default(),
         }
     }
@@ -498,11 +557,9 @@ impl Expiry {
 impl BasicFlow {
     /// Cache ACKs only when they cannot complete a handshake or teardown.
     pub(in crate::flows) fn cache_acks(&self, highest: &mut [u32; 2]) -> u8 {
-        if self.saw_fin_fwd
-            || self.saw_fin_bwd
-            || (!self.tcp_handshake_completed
-                && self.saw_syn_fwd
-                && self.acks.get(ExpectedHandshake).is_some())
+        if self.acks.get(ExpectedBackward).is_some()
+            || self.acks.get(ExpectedForward).is_some()
+            || (!self.tcp_handshake_completed && self.acks.syn_pair == SynPair::Matched)
         {
             return 0;
         }

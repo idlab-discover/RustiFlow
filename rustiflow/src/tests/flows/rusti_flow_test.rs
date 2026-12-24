@@ -415,6 +415,7 @@ mod tests {
         let mut syn_ack = packet(destination_ip, 443, source_ip, 44444, 1_000_200);
         syn_ack.flags = SYN_FLAG | ACK_FLAG;
         syn_ack.sequence_number = 700;
+        syn_ack.sequence_number_ack = 1;
         assert!(!flow.update_flow(&syn_ack, false));
 
         let mut ack = packet(source_ip, 44444, destination_ip, 443, 1_000_300);

@@ -43,6 +43,7 @@ impl Default for PacketFeatures {
             icmp_code: None,
             flags: 0,
             ttl: 0,
+            uncaptured_syn_bytes: 0,
             tcp_payload: None,
         }
     }
@@ -56,6 +57,8 @@ pub struct PacketFeatures {
     pub protocol: u8,
     pub timestamp_us: i64,
     pub data_length: u16,
+    /// Sequence space declared by an unfragmented SYN beyond the captured bytes.
+    pub(crate) uncaptured_syn_bytes: u16,
     pub header_length: u8,
     pub length: u16,
     pub window_size: u16,
@@ -100,6 +103,7 @@ impl PacketFeatures {
             },
             flags: event.combined_flags,
             ttl: event.ttl,
+            uncaptured_syn_bytes: 0,
             tcp_payload: None,
         }
     }
@@ -132,6 +136,7 @@ impl PacketFeatures {
             },
             flags: event.combined_flags,
             ttl: event.ttl,
+            uncaptured_syn_bytes: 0,
             tcp_payload: None,
         }
     }
@@ -150,7 +155,7 @@ impl PacketFeatures {
 
         let header_length = header.header_length();
         let length = header.total_length.get();
-        let transport_length = if capture_tcp_payload && !header.more_fragments() {
+        let transport_length = if !header.more_fragments() {
             usize::from(length).checked_sub(header_length)
         } else {
             None
@@ -175,6 +180,7 @@ impl PacketFeatures {
             },
             payload,
             transport_length,
+            capture_tcp_payload,
         )
     }
 
@@ -190,7 +196,7 @@ impl PacketFeatures {
         let ip_payload = &rest[..rest.len().min(usize::from(declared_length))];
         let (protocol, payload, fragmented) =
             skip_ipv6_extension_headers(header.next_header, ip_payload)?;
-        let transport_length = if capture_tcp_payload && !fragmented {
+        let transport_length = if !fragmented {
             usize::from(declared_length).checked_sub(ip_payload.len() - payload.len())
         } else {
             None
@@ -207,6 +213,7 @@ impl PacketFeatures {
             },
             payload,
             transport_length,
+            capture_tcp_payload,
         )
     }
 
@@ -259,6 +266,7 @@ fn extract_packet_features_transport(
     mut features: PacketFeatures,
     packet: &[u8],
     declared_transport_length: Option<usize>,
+    capture_tcp_payload: bool,
 ) -> Option<PacketFeatures> {
     match features.protocol {
         ip_protocol::TCP => {
@@ -273,9 +281,16 @@ fn extract_packet_features_transport(
             features.window_size = tcp.window.get();
             features.sequence_number = tcp.sequence_number.get();
             features.sequence_number_ack = tcp.acknowledgement_number.get();
-            if let Some(end) = declared_transport_length {
+            if let Some(end) = declared_transport_length
+                .filter(|_| capture_tcp_payload || features.has_flag(SYN_FLAG))
+            {
                 let start = usize::from(features.header_length);
                 if let Some(length) = end.checked_sub(start).filter(|_| start >= 20) {
+                    if !capture_tcp_payload {
+                        features.uncaptured_syn_bytes =
+                            (length as u16).saturating_sub(features.data_length);
+                        return Some(features);
+                    }
                     features.data_length = length as u16;
                     if length <= 16 * 1024
                         && crate::flows::features::application::ApplicationProtocol::from_ports(

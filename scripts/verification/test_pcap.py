@@ -47,6 +47,7 @@ def mixed():
         peer_fin,
         final,
     )
+    mismatched = (syn, replace(synack, ack=client), ack, Packet(275, BWD, "R", 11))
     rejected = (syn, synack, replace(ack, flags="RA"))
     aborted = opening + (request, reply, fin, peer_fin, replace(final, flags="RA"))
     half = opening + (request, reply, fin)
@@ -74,6 +75,7 @@ def mixed():
         Flow(4, TCP, 53001, reordered, NORMAL, handshake=True, close="four_way_fin"),
         Flow(4, TCP, 53001, (replace(fin, us=998),), close="half_close"),
         Flow(6, TCP, 53001, rejected, RESET, close="reset"),
+        Flow(4, TCP, 53004, mismatched, RESET, close="reset"),
         Flow(6, TCP, 53002, aborted, RESET, handshake=True, close="reset"),
         Flow(4, TCP, 53002, half, handshake=True, close="half_close"),
         Flow(4, TCP, 53003, simultaneous, NORMAL, handshake=True, close="simultaneous_fin"),

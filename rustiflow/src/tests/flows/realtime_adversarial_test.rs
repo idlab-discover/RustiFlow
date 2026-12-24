@@ -8,7 +8,7 @@ mod tests {
     use crate::{
         flow_table::FlowTable,
         flows::{basic_flow::TcpCloseStyle, rusti_flow::RustiFlow, util::FlowExpireCause},
-        packet_features::{PacketFeatures, ACK_FLAG, FIN_FLAG, PSH_FLAG, SYN_FLAG},
+        packet_features::{PacketFeatures, ACK_FLAG, FIN_FLAG, PSH_FLAG, RST_FLAG, SYN_FLAG},
     };
 
     const REALTIME_OFFSET_US: i64 = 1_700_000_000_000_000;
@@ -30,7 +30,7 @@ mod tests {
     }
     use Direction::{ClientToServer, ServerToClient};
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug)]
     struct Segment {
         timestamp_us: i64,
         direction: Direction,
@@ -187,12 +187,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn handshake_needs_a_peer_ack_within_the_syn_sequence_space() {
+        for family in FAMILIES {
+            for client in [0_u32, u32::MAX, u32::MAX - 8] {
+                for (bytes, acknowledged) in [
+                    (0, 0),
+                    (0, 1),
+                    (0, 2),
+                    (8, 0),
+                    (8, 1),
+                    (8, 5),
+                    (8, 9),
+                    (8, 10),
+                ] {
+                    let mut packets = clean_connection(client, u32::MAX);
+                    packets.truncate(3);
+                    packets[0].data_length = bytes;
+                    packets[1].sequence_number_ack = client.wrapping_add(acknowledged);
+                    packets[2].sequence_number = client.wrapping_add(1 + u32::from(bytes));
+                    let expected = (1..=1 + u32::from(bytes)).contains(&acknowledged);
+                    for mut arrivals in direction_interleavings(&packets) {
+                        arrivals.push(segment(300, ServerToClient, RST_FLAG, 0, 0, 0));
+                        let flows = run(family, &arrivals).await;
+                        assert_eq!(flows.len(), 1);
+                        let basic = &flows[0].basic_flow;
+                        assert_eq!(
+                            (
+                                basic.tcp_handshake_completed,
+                                basic.tcp_reset_before_handshake,
+                                basic.tcp_reset_after_handshake,
+                            ),
+                            (expected, !expected, expected),
+                            "{arrivals:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn retransmissions_preserve_syn_data_and_allow_a_corrected_syn_ack() {
+        let mut packets = clean_connection(u32::MAX - 8, 300);
+        packets.truncate(3);
+        packets[0].data_length = 8;
+        packets[1].sequence_number_ack = 0;
+        packets[2].sequence_number = 0;
+        let retry = Segment {
+            timestamp_us: 50,
+            data_length: 0,
+            ..packets[0]
+        };
+        let stale = Segment {
+            timestamp_us: 75,
+            sequence_number_ack: u32::MAX - 8,
+            ..packets[1]
+        };
+        let future = Segment {
+            sequence_number_ack: 1,
+            ..stale
+        };
+        for family in FAMILIES {
+            for extra in [retry, stale, future] {
+                let mut trace = packets.clone();
+                trace.insert(1, extra);
+                for order in direction_interleavings(&trace) {
+                    let flows = run(family, &order).await;
+                    assert_eq!(flows.len(), 1);
+                    assert!(flows[0].basic_flow.tcp_handshake_completed, "{order:?}");
+                }
+            }
+            for order in direction_interleavings(&[packets[0], stale, future, packets[2]]) {
+                let flows = run(family, &order).await;
+                assert_eq!(flows.len(), 1);
+                assert!(!flows[0].basic_flow.tcp_handshake_completed, "{order:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn reset_ack_cannot_complete_a_handshake_or_graceful_close() {
         for family in FAMILIES {
             for (count, established) in [(3, false), (9, true)] {
                 let mut segments = clean_connection(100, 200);
                 segments.truncate(count);
-                segments[count - 1].flags |= crate::packet_features::RST_FLAG;
+                segments[count - 1].flags |= RST_FLAG;
                 let flows = run(family, &segments).await;
                 assert_eq!(flows.len(), 1);
                 let flow = &flows[0];
@@ -221,7 +300,7 @@ mod tests {
 
     #[tokio::test]
     async fn repeated_keys_match_scalar_updates_across_exports_and_key_reuse() {
-        use crate::{flow_table::BatchCanonicalizer, packet_features::RST_FLAG, Flow};
+        use crate::{flow_table::BatchCanonicalizer, Flow};
         use std::num::NonZeroU64;
 
         async fn rows<T: Flow>(packets: &[PacketFeatures], batch: Option<usize>) -> Vec<String> {
