@@ -1,5 +1,3 @@
-//! Installs an already staged release bundle; it never builds.
-
 use std::{path::PathBuf, process::Command};
 
 use anyhow::{bail, Context as _};

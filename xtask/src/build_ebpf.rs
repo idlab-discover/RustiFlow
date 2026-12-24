@@ -48,10 +48,7 @@ pub fn build_ebpf(opts: Options, target: String) -> Result<(), anyhow::Error> {
         args.push("--release")
     }
 
-    // Command::new creates a child process which inherits all env variables. This means env
-    // vars set by the cargo xtask command are also inherited. RUSTUP_TOOLCHAIN is removed
-    // so the rust-toolchain.toml file in the -ebpf folder is honored.
-
+    // Honor each eBPF crate's nightly pin.
     let status = Command::new("cargo")
         .current_dir(&dir)
         .env_remove("RUSTUP_TOOLCHAIN")

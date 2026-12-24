@@ -1,23 +1,3 @@
-//! Produces the canonical release bundle that every production consumer
-//! (installer, container images, Debian package, release assets) installs.
-//!
-//! Layout of `<out-dir>/rustiflow-<version>-x86_64-linux/`:
-//!
-//! ```text
-//! bin/rustiflow
-//! lib/rustiflow/rustiflow-ebpf-ipv4
-//! lib/rustiflow/rustiflow-ebpf-ipv6
-//! share/rustiflow/rustiflow@.service.in
-//! share/rustiflow/config.toml.example
-//! share/rustiflow/environment.example
-//! share/doc/rustiflow/{LICENSE,README.md}
-//! install.sh
-//! MANIFEST
-//! SHA256SUMS
-//! ```
-//!
-//! plus a reproducible `<bundle>.tar.gz` and its `.sha256` beside it.
-
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -29,14 +9,12 @@ use clap::Parser;
 
 use crate::build_ebpf::{build_ebpf, Architecture, Options as BuildOptions};
 
-/// The only host the release bundle supports; see the README platform notes.
 const SUPPORTED_OS: &str = "linux";
 const SUPPORTED_ARCH: &str = "x86_64";
 const PLATFORM: &str = "x86_64-linux";
 const USERSPACE_TARGET: &str = "x86_64-unknown-linux-gnu";
 const EBPF_TARGET: Architecture = Architecture::BpfEl;
 const EBPF_PROGRAMS: [&str; 2] = ["ebpf-ipv4", "ebpf-ipv6"];
-/// Haswell (2013) and newer, and every AMD Zen: AVX2, BMI2, FMA, MOVBE.
 const DEFAULT_TARGET_CPU: &str = "x86-64-v3";
 
 #[derive(Debug, Parser)]
@@ -51,7 +29,6 @@ pub struct Options {
     pub target_cpu: String,
 }
 
-/// Builds every release artifact and stages the bundle; returns its directory.
 pub fn dist(opts: Options) -> Result<PathBuf, anyhow::Error> {
     check_supported_host(std::env::consts::OS, std::env::consts::ARCH)?;
     let version = release_version()?;
@@ -68,7 +45,7 @@ pub fn dist(opts: Options) -> Result<PathBuf, anyhow::Error> {
         )
         .with_context(|| format!("Error while building the {program} program"))?;
     }
-    // Replaces any caller RUSTFLAGS so the bundle depends only on its options.
+    // Replace caller RUSTFLAGS for reproducibility.
     run(Command::new("cargo")
         .args(["build", "--locked", "--release", "-p", "rustiflow"])
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
@@ -95,12 +72,10 @@ pub fn dist(opts: Options) -> Result<PathBuf, anyhow::Error> {
     Ok(bundle)
 }
 
-/// Directory and tarball stem for one release of the supported platform.
 pub fn bundle_name(version: &str) -> String {
     format!("rustiflow-{version}-{PLATFORM}")
 }
 
-/// The userspace crate version, which is also what `rustiflow --version` reports.
 pub fn release_version() -> Result<String, anyhow::Error> {
     let manifest = fs::read_to_string("rustiflow/Cargo.toml")
         .context("failed to read rustiflow/Cargo.toml; run xtask from the workspace root")?;
@@ -112,8 +87,6 @@ pub fn release_version() -> Result<String, anyhow::Error> {
         .context("rustiflow/Cargo.toml has no package version")
 }
 
-/// Resolves `native` to the host CPU model, so MANIFEST names what the binary
-/// actually requires.
 fn resolve_target_cpu(target_cpu: &str) -> Result<String, anyhow::Error> {
     if target_cpu != "native" {
         return Ok(target_cpu.to_owned());
@@ -127,7 +100,6 @@ fn resolve_target_cpu(target_cpu: &str) -> Result<String, anyhow::Error> {
     parse_native_cpu(&cpus).context("rustc did not report the native CPU")
 }
 
-/// Extracts `znver3` from rustc's `native - ... (currently znver3).` line.
 fn parse_native_cpu(target_cpus: &str) -> Option<String> {
     let line = target_cpus
         .lines()
@@ -146,8 +118,6 @@ fn check_supported_host(os: &str, arch: &str) -> Result<(), anyhow::Error> {
     Ok(())
 }
 
-/// Where a release came from, recorded in MANIFEST so the binary, eBPF
-/// objects, and any image or package built from them identify one release.
 struct Provenance {
     target_cpu: String,
     commit: String,
@@ -156,8 +126,7 @@ struct Provenance {
 }
 
 impl Provenance {
-    /// Reads Git when available; container builds without `.git` pass
-    /// `RUSTIFLOW_COMMIT` and `SOURCE_DATE_EPOCH` instead.
+    /// Containers without `.git` supply RUSTIFLOW_COMMIT and SOURCE_DATE_EPOCH.
     fn detect(version: &str, target_cpu: String) -> Result<Self, anyhow::Error> {
         let git_commit = capture(Command::new("git").args(["rev-parse", "HEAD"])).ok();
 
@@ -188,7 +157,6 @@ impl Provenance {
             },
             None => "unknown",
         };
-        // An empty value counts as unset, as with an unset Docker build argument.
         let source_date_epoch = match std::env::var("SOURCE_DATE_EPOCH")
             .ok()
             .filter(|epoch| !epoch.is_empty())
@@ -244,7 +212,6 @@ impl Provenance {
     }
 }
 
-/// Copies build outputs and packaging assets into the bundle with fixed modes.
 fn stage(bundle: &Path) -> Result<(), anyhow::Error> {
     let ebpf_ipv4 = format!("target/{EBPF_TARGET}/release/rustiflow-ebpf-ipv4");
     let ebpf_ipv6 = format!("target/{EBPF_TARGET}/release/rustiflow-ebpf-ipv6");
@@ -300,7 +267,6 @@ fn stage(bundle: &Path) -> Result<(), anyhow::Error> {
     Ok(())
 }
 
-/// Writes `SHA256SUMS` over every bundle file, verifiable with `sha256sum -c`.
 fn write_checksums(bundle: &Path) -> Result<(), anyhow::Error> {
     let mut files = Vec::new();
     collect_files(bundle, bundle, &mut files)?;
@@ -327,8 +293,6 @@ fn collect_files(root: &Path, dir: &Path, files: &mut Vec<String>) -> Result<(),
     Ok(())
 }
 
-/// Packs the bundle with normalized order, owners, and timestamps so the same
-/// inputs always give the same tarball bytes.
 fn write_tarball(out_dir: &Path, name: &str, epoch: u64) -> Result<PathBuf, anyhow::Error> {
     let file_name = format!("{name}.tar.gz");
     let tarball = out_dir.join(&file_name);
@@ -392,7 +356,6 @@ fn run(command: &mut Command) -> Result<(), anyhow::Error> {
     Ok(())
 }
 
-/// Runs a command and returns its trimmed stdout, failing on a nonzero exit.
 fn capture(command: &mut Command) -> Result<String, anyhow::Error> {
     let output = command
         .stderr(Stdio::null())

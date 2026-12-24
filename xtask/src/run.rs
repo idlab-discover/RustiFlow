@@ -21,7 +21,6 @@ pub struct Options {
     pub run_args: Vec<String>,
 }
 
-/// Build the project
 fn build(opts: &Options) -> Result<(), anyhow::Error> {
     let mut args = vec!["build", "--locked"];
     if opts.release {
@@ -35,7 +34,6 @@ fn build(opts: &Options) -> Result<(), anyhow::Error> {
     Ok(())
 }
 
-/// Build and run the project
 pub fn run(opts: Options) -> Result<(), anyhow::Error> {
     match opts.bpf_target {
         Architecture::BpfEl => {}
@@ -45,7 +43,6 @@ pub fn run(opts: Options) -> Result<(), anyhow::Error> {
         ),
     }
 
-    // build our ebpf program followed by our application
     build_ebpf(
         BuildOptions {
             target: opts.bpf_target,
@@ -66,14 +63,11 @@ pub fn run(opts: Options) -> Result<(), anyhow::Error> {
     .context("Error while building the eBPF Ipv6 program")?;
     build(&opts).context("Error while building userspace application")?;
 
-    // profile we are building (release or debug)
     let profile = if opts.release { "release" } else { "debug" };
     let bin_path = format!("target/{profile}/rustiflow");
 
-    // Determine if 'realtime' is one of the arguments in run_args
     let use_sudo = opts.run_args.iter().any(|arg| arg == "realtime") || opts.run_args.is_empty();
 
-    // configure args
     let runner = if use_sudo {
         opts.runner.trim().split_terminator(' ').collect()
     } else {
@@ -81,9 +75,8 @@ pub fn run(opts: Options) -> Result<(), anyhow::Error> {
     };
     let mut args = runner;
     args.push(bin_path.as_str());
-    args.extend(opts.run_args.iter().map(String::as_str)); // directly extend with run_args
+    args.extend(opts.run_args.iter().map(String::as_str));
 
-    // run the command
     let status = Command::new(args.first().expect("No first argument"))
         .args(args.iter().skip(1))
         .status()
