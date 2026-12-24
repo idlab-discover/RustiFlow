@@ -1,11 +1,29 @@
-use aya_ebpf::{maps::RingBuf, programs::TcContext, EbpfContext};
+use aya_ebpf::{bindings::__sk_buff, maps::RingBuf, programs::TcContext, EbpfContext};
 use zerocopy::{FromBytes, IntoBytes};
 
 pub(crate) trait PacketContext: EbpfContext {
     fn load_header<T: FromBytes + IntoBytes + Copy>(&self, offset: usize) -> Result<T, ()>;
+
+    // XDP has no skb.
+    fn record_segments(&self, _family: u32) {}
 }
 
 impl PacketContext for TcContext {
+    #[inline(always)]
+    fn record_segments(&self, family: u32) {
+        // SAFETY: TC supplies a live __sk_buff for this invocation.
+        let segments = unsafe { (*self.as_ptr().cast::<__sk_buff>()).gso_segs };
+        if segments > 1 {
+            if let Some(slot) = crate::counters::SKB_GROUPS.get_ptr_mut(family) {
+                // SAFETY: only this CPU updates its pair of counters.
+                unsafe {
+                    (*slot)[0] += 1;
+                    (*slot)[1] += u64::from(segments - 1);
+                }
+            }
+        }
+    }
+
     #[inline(always)]
     fn load_header<T: FromBytes + IntoBytes + Copy>(&self, offset: usize) -> Result<T, ()> {
         // The verifier needs bounded offsets. Helpers handle nonlinear skbs.

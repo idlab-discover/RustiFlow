@@ -12,7 +12,7 @@ use aya::{
 };
 use aya_log::EbpfLogger;
 use common::REALTIME_EVENT_QUEUE_COUNT;
-use log::{debug, error, info};
+use log::{debug, error, info, warn};
 use tokio::{io::unix::AsyncFd, task::JoinSet};
 
 use super::{
@@ -76,21 +76,25 @@ impl Capture {
             }
             Ingress::Experiment(hook) => {
                 let mut bpf = load_object(INGRESS_EXPERIMENT_OBJECT, &overrides)?;
-                match hook {
-                    ExperimentHook::SingleTc => attach_tc(
-                        &mut bpf,
-                        &interface_name,
-                        "dual-stack",
-                        TcAttachType::Ingress,
-                    )?,
-                    ExperimentHook::Xdp(mode) => attach_xdp(&mut bpf, &interface_name, mode)?,
-                }
+                let labels = &["ingress-ipv4", "ingress-ipv6"];
+                let counters = match hook {
+                    ExperimentHook::SingleTc => {
+                        attach_tc(
+                            &mut bpf,
+                            &interface_name,
+                            "dual-stack",
+                            TcAttachType::Ingress,
+                        )?;
+                        RealtimeEbpfCounters::take_tc(&mut bpf, labels)?
+                    }
+                    ExperimentHook::Xdp(mode) => {
+                        attach_xdp(&mut bpf, &interface_name, mode)?;
+                        RealtimeEbpfCounters::take(&mut bpf, labels)?
+                    }
+                };
                 capture.ipv4 = take_sources(&mut bpf, "EVENTS_IPV4", "ingress-ipv4")?;
                 capture.ipv6 = take_sources(&mut bpf, "EVENTS_IPV6", "ingress-ipv6")?;
-                capture.counters.push(RealtimeEbpfCounters::take(
-                    &mut bpf,
-                    &["ingress-ipv4", "ingress-ipv6"],
-                )?);
+                capture.counters.push(counters);
                 capture.programs.push(bpf);
             }
         }
@@ -119,9 +123,9 @@ impl Capture {
         self.ipv6
             .splice(0..0, take_sources(&mut ipv6, "EVENTS_IPV6", label6)?);
         self.counters
-            .push(RealtimeEbpfCounters::take(&mut ipv4, &[label4])?);
+            .push(RealtimeEbpfCounters::take_tc(&mut ipv4, &[label4])?);
         self.counters
-            .push(RealtimeEbpfCounters::take(&mut ipv6, &[label6])?);
+            .push(RealtimeEbpfCounters::take_tc(&mut ipv6, &[label6])?);
         self.programs.extend([ipv4, ipv6]);
         Ok(())
     }
@@ -212,6 +216,7 @@ struct RealtimeEbpfCounters {
     labels: Vec<&'static str>,
     dropped_packets: PerCpuArray<MapData, u64>,
     submitted_events: PerCpuArray<MapData, u64>,
+    skb_groups: Option<PerCpuArray<MapData, [u64; 2]>>,
 }
 
 #[derive(Default)]
@@ -233,7 +238,19 @@ impl RealtimeEbpfCounters {
             labels: labels.to_vec(),
             dropped_packets: take_counter("DROPPED_PACKETS")?,
             submitted_events: take_counter("SUBMITTED_EVENTS")?,
+            skb_groups: None,
         })
+    }
+
+    fn take_tc(bpf: &mut Ebpf, labels: &[&'static str]) -> anyhow::Result<Self> {
+        let mut counters = Self::take(bpf, labels)?;
+        if let Some(map) = bpf.take_map("SKB_GROUPS") {
+            counters.skb_groups =
+                Some(PerCpuArray::try_from(map).context("invalid SKB_GROUPS map")?);
+        } else {
+            warn!("TC segment counts unavailable for {labels:?}. Update the eBPF objects to detect grouped packets.");
+        }
+        Ok(counters)
     }
 
     fn log_totals(&self, totals: &mut CaptureTotals) -> anyhow::Result<()> {
@@ -247,9 +264,38 @@ impl RealtimeEbpfCounters {
             info!(
                 "eBPF counters {label}: matched_packets={matched}, submitted_events={submitted}, dropped_packets={dropped}"
             );
+            if let Some(groups) = &self.skb_groups {
+                let values = groups
+                    .get(&index, 0)
+                    .with_context(|| format!("reading TC segment counts for {label}"))?;
+                let [grouped, extra] = segment_totals(&values, matched)?;
+                info!("TC segments {label} grouped_skbs={grouped} extra_segments={extra}");
+                if grouped > 0 {
+                    warn!("{label} observed {extra} extra segments in {grouped} grouped packets. Packet counts and features reflect TC events. Use a pre-aggregation capture point for wire packets.");
+                }
+            }
         }
         Ok(())
     }
+}
+
+fn segment_totals(values: &[[u64; 2]], matched: u64) -> anyhow::Result<[u64; 2]> {
+    let mut groups = 0u64;
+    let mut extra = 0u64;
+    for &[count, segments] in values {
+        ensure!(
+            count <= segments && (count == 0) == (segments == 0),
+            "invalid TC segment counts"
+        );
+        groups = groups
+            .checked_add(count)
+            .context("TC group count overflow")?;
+        extra = extra
+            .checked_add(segments)
+            .context("TC segment count overflow")?;
+    }
+    ensure!(groups <= matched, "more TC groups than matched events");
+    Ok([groups, extra])
 }
 
 fn read_per_cpu_counter(
@@ -346,4 +392,20 @@ fn attach_tc(
     info!("Attached {family} tc classifier to {attach_label} on {interface}");
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grouped_events_and_extra_segments_are_distinct() {
+        assert_eq!(segment_totals(&[[0, 0]], 42).unwrap(), [0, 0]);
+        let cpus = [[7, 11], [0, 0], [3, 5]];
+        assert_eq!(segment_totals(&cpus, 10).unwrap(), [10, 16]);
+        assert!(segment_totals(&cpus, 9).is_err());
+        assert!(segment_totals(&[[0, 1], [1, 0]], 2).is_err());
+        assert!(segment_totals(&[[2, 1]], 2).is_err());
+        assert!(segment_totals(&[[1, u64::MAX], [1, 1]], 2).is_err());
+    }
 }

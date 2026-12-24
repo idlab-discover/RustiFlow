@@ -148,6 +148,7 @@ fn process_transport_packet<T: NetworkHeader + FromBytes + IntoBytes + Copy>(
     let packet_log = packet_info.to_packet_log(&hdr);
     let queue_index = queue_index_ipv4(packet_info, &hdr);
 
+    ctx.record_segments(IPV4_COUNTER_INDEX);
     submit_ipv4_event(packet_log, queue_index);
 
     Ok(())

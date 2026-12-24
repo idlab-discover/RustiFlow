@@ -182,6 +182,7 @@ fn process_transport_packet<T: NetworkHeader + FromBytes + IntoBytes + Copy>(
     let packet_log = packet_info.to_packet_log(&hdr);
     let queue_index = queue_index_ipv6(packet_info, &hdr);
 
+    ctx.record_segments(IPV6_COUNTER_INDEX);
     submit_ipv6_event(packet_log, queue_index);
 
     Ok(())

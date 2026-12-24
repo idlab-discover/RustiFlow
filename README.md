@@ -79,6 +79,10 @@ Linux TC/eBPF observes ingress and egress by default. Use root or
 `--promiscuous` with `CAP_NET_RAW`. The packet socket releases membership
 at exit. Ctrl-C detaches hooks, drains queues and finalizes files.
 
+TC counts kernel events. When GRO or GSO groups several segments into
+one event, RustiFlow reports the extra segments at shutdown. Their
+individual timestamps and packet features cannot be recovered.
+
 **[Direct verbs](docs/profiling/verbs.md) diverts traffic away from the kernel.
 Use only isolated test interfaces.** Build with `--features verbs-ingress`.
 Select `RUSTIFLOW_EXPERIMENT_INGRESS=verbs`, `--ingress-only` and
