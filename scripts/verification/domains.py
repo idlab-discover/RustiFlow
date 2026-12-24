@@ -61,6 +61,14 @@ def traces():
     flows = sessions()
     yield "asymmetric", flows, observations(flows, lambda p, _i: int(p.direction == BWD))
     yield "striped", flows, observations(flows, lambda _p, i: i % 2)
+    # Span two 64-entry polls. Vary final ACK times to distinguish even clean rows.
+    tcp = flows[0]
+    *start, ack = tcp.packets
+    concurrent = tuple(
+        replace(tcp, port=52000 + i, packets=(*start, replace(ack, us=ack.us + i)))
+        for i in range(129)
+    )
+    yield "backlogged", concurrent, observations(concurrent, lambda p, _i: int(p.direction == BWD))
     mirrored = tuple(
         replace(f, packets=tuple(p for p in f.packets for _ in range(2)))
         for f in flows

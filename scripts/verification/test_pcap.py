@@ -214,6 +214,7 @@ class PcapOracle(unittest.TestCase):
                 "independent-1": (0, 0, 23, 15),
                 "asymmetric": (23, 0, 0, 13),
                 "striped": (14, 5, 9, 8),
+                "backlogged": (774, 0, 0, 516),
                 "mirrored": (10, 4, 10, 4),
             },
         )
