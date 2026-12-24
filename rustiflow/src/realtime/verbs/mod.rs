@@ -4,11 +4,13 @@ mod affinity;
 mod age;
 mod clock;
 mod device;
+mod steering;
 
 use crate::{args::OutputConfig, output::spawn_output_writer};
 use anyhow::{ensure, Context};
 use log::info;
 use std::sync::Arc;
+use steering::{Port, Steering};
 use tokio::{sync::watch, task::JoinSet};
 
 use super::{
@@ -107,6 +109,7 @@ async fn run_queues<T: Flow>(
     settings: FlowTableSettings,
     exporter: impl FlowSink<T>,
 ) -> anyhow::Result<u64> {
+    let stopping = super::stop_signals()?;
     let threads = queues.len();
     let latency = std::env::var_os("RUSTIFLOW_REALTIME_STATS")
         .map(|_| Arc::new(CaptureLatency::new(threads, queues[0].clock.offset_us)));
@@ -137,27 +140,34 @@ async fn run_queues<T: Flow>(
     }
     drop(ready);
     drop(running);
-    for _ in 0..threads {
-        if started.recv().await.is_none() {
-            return Err(worker_exit(&mut tasks).await);
+    let mut initial = 0;
+    let mut before = 0;
+    let mut shutdown = Shutdown::Abort;
+    let result = async {
+        for _ in 0..threads {
+            if started.recv().await.is_none() {
+                return Err(worker_exit(&mut tasks).await);
+            }
         }
+        initial = receiver.misses()?;
+        let mut active = Steering::start(std::slice::from_mut(&mut receiver))?;
+        info!("Waiting for Ctrl-C...");
+        let result = tokio::select! {
+            stop = stopping => stop,
+            () = exporter.closed() => Err(anyhow::anyhow!("output writer stopped")),
+            error = worker_exit(&mut tasks) => Err(error),
+            status = active.monitor() => status,
+        };
+        before = latency.as_ref().map_or(0, |stats| stats.completed());
+        let detached = active.stop();
+        if detached.is_ok() {
+            shutdown = Shutdown::Drain;
+        }
+        result.and(detached)
     }
-    let initial = receiver.misses()?;
-    receiver.attach()?;
-    info!("Waiting for Ctrl-C...");
-    let result = tokio::select! {
-        stop = super::wait_for_stop() => stop,
-        () = exporter.closed() => Err(anyhow::anyhow!("output writer stopped")),
-        error = worker_exit(&mut tasks) => Err(error),
-    };
+    .await;
     drop(exporter);
-    let before = latency.as_ref().map_or(0, |stats| stats.completed());
-    let detached = receiver.detach();
-    stop.send_replace(if detached.is_ok() {
-        Shutdown::Drain
-    } else {
-        Shutdown::Abort
-    });
+    stop.send_replace(shutdown);
     let mut received = 0;
     let mut processed = 0;
     let mut failure = None;
@@ -176,7 +186,7 @@ async fn run_queues<T: Flow>(
         }
     }
     result?;
-    detached?;
+    receiver.check()?;
     if let Some(error) = failure {
         return Err(error);
     }

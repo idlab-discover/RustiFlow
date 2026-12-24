@@ -22,7 +22,9 @@ sudo -n env RUSTIFLOW_REALTIME_STATS=bounded \
 
 The legacy `RUSTIFLOW_EXPERIMENT_INGRESS=verbs` selection still requires
 `--ingress-only`. Clear this variable before selecting `--backend tc`.
-Conflicting selections fail before output opens.
+Conflicting selections fail before output opens. After startup, a periodic
+check of the carrier transition count, interface index, MTU and MAC fails
+the run if any change. Restart capture after a link failure.
 
 Each queue busy-polls one of the first allowed logical CPUs. Choose
 affinity with `taskset`. Each registers 32768 buffers of MTU + 18 rounded

@@ -45,7 +45,7 @@ use ring_sources::{
 };
 use tokio::sync::watch;
 use tokio::{
-    signal,
+    signal::unix::{signal, SignalKind},
     sync::mpsc::{self, Receiver, Sender},
     task::JoinSet,
     time::MissedTickBehavior,
@@ -392,16 +392,25 @@ impl SourceBatcher {
     }
 }
 
-async fn wait_for_stop() -> anyhow::Result<()> {
-    let interrupt = signal::ctrl_c();
-    #[cfg(feature = "gpu-fold")]
-    let interrupt = tokio::select! {
-        result = interrupt => result,
-        () = crate::gpu::failure() => anyhow::bail!("GPU worker unavailable"),
-    };
-    #[cfg(not(feature = "gpu-fold"))]
-    let interrupt = interrupt.await;
-    interrupt.context("waiting for Ctrl-C")
+fn stop_signals() -> anyhow::Result<impl std::future::Future<Output = anyhow::Result<()>>> {
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        let stopping = async {
+            tokio::select! {
+                signal = interrupt.recv() => signal,
+                signal = terminate.recv() => signal,
+            }
+            .context("stop signal stream closed")
+        };
+        #[cfg(feature = "gpu-fold")]
+        return tokio::select! {
+            result = stopping => result,
+            () = crate::gpu::failure() => anyhow::bail!("GPU worker unavailable"),
+        };
+        #[cfg(not(feature = "gpu-fold"))]
+        stopping.await
+    })
 }
 
 enum Source {
@@ -515,6 +524,7 @@ async fn run_kernel<T: Flow>(
         PromiscuousMode::Disabled => None,
     };
 
+    let stopping = stop_signals()?;
     let mut capture = Capture::attach(interface, args.ingress_only, ingress)?;
     let (event_sources_v4, event_sources_v6) = capture.take_sources();
 
@@ -588,7 +598,7 @@ async fn run_kernel<T: Flow>(
     }
 
     let capture_result = tokio::select! {
-        stop = wait_for_stop() => stop,
+        stop = stopping => stop,
         () = exporter.closed() => Err(anyhow::anyhow!("output writer stopped")),
         result = handle_set.join_next(), if !handle_set.is_empty() => {
             Err(unexpected_source_exit(result))

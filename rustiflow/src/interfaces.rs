@@ -17,7 +17,7 @@ struct Inventory {
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub(crate) struct Interface {
     name: String,
-    index: u32,
+    pub(crate) index: u32,
     state: String,
     pub(crate) mtu: u32,
     speed_mbps: Option<u32>,

@@ -83,7 +83,8 @@ A matching RDMA port and clock do not guarantee direct queue support.
 Linux TC/eBPF observes ingress and egress by default. Use root or
 `CAP_BPF`, `CAP_NET_ADMIN` and `CAP_PERFMON`. For mirrored traffic add
 `--promiscuous` with `CAP_NET_RAW`. The packet socket releases membership
-at exit. Ctrl-C detaches hooks, drains queues and finalizes files.
+at exit. After startup, Ctrl-C or SIGTERM detaches hooks, drains queues
+and finalizes files.
 
 TC counts kernel events. When GRO or GSO groups several segments into
 one event, RustiFlow reports the extra segments at shutdown. Their

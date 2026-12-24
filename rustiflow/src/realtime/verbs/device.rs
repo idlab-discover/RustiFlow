@@ -3,13 +3,13 @@ mod pending;
 use std::{
     ffi::{c_char, c_int, c_void, CString},
     fs, io,
-    path::Path,
+    path::{Path, PathBuf},
     ptr::NonNull,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use super::clock::Clock;
+use super::{clock::Clock, steering::Port};
 use crate::packet_features::PacketFeatures;
 use anyhow::{ensure, Context};
 use pending::Pending;
@@ -52,8 +52,46 @@ impl Drop for Device {
 
 pub(super) struct Receiver {
     device: Arc<Device>,
+    net: PathBuf,
+    link: Link,
+    counter: PathBuf,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Link {
+    index: u32,
+    mtu: u32,
     mac: [u8; 6],
-    counter: std::path::PathBuf,
+    changes: u64,
+}
+
+impl Link {
+    fn read(net: &Path) -> anyhow::Result<Self> {
+        let read = |file: &str| {
+            fs::read_to_string(net.join(file))
+                .with_context(|| format!("reading {file} on {}", net.display()))
+        };
+        ensure!(
+            read("carrier")?.trim() == "1",
+            "no carrier on {}",
+            net.display()
+        );
+        let address = read("address")?;
+        let mut mac = [0; 6];
+        let mut bytes = address.trim().split(':');
+        for byte in &mut mac {
+            let part = bytes.next().context("missing MAC byte")?;
+            ensure!(part.len() == 2, "expected Ethernet address");
+            *byte = u8::from_str_radix(part, 16)?;
+        }
+        ensure!(bytes.next().is_none(), "expected Ethernet address");
+        Ok(Self {
+            index: read("ifindex")?.trim().parse()?,
+            mtu: read("mtu")?.trim().parse()?,
+            mac,
+            changes: read("carrier_changes")?.trim().parse()?,
+        })
+    }
 }
 
 pub(super) struct Queue {
@@ -114,16 +152,12 @@ pub(super) fn open(interface: &str, count: usize) -> anyhow::Result<(Receiver, V
     let clock = Arc::new(Clock::open(
         &info.clock.context("expected one hardware clock")?,
     )?);
-    let address = fs::read_to_string(net.join("address"))?;
+    let link = Link::read(&net)?;
+    let mtu = link.mtu;
     ensure!(
-        address.trim().len() == 17 && address.trim().split(':').count() == 6,
-        "expected Ethernet address"
+        link.index == info.index && mtu == info.mtu,
+        "interface changed during discovery"
     );
-    let mut mac = [0; 6];
-    for (dest, part) in mac.iter_mut().zip(address.trim().split(':')) {
-        *dest = u8::from_str_radix(part, 16)?;
-    }
-    let mtu = info.mtu;
     ensure!(mtu <= 16000, "unsupported MTU");
     let stride = (mtu + 18).next_multiple_of(256);
     // SAFETY: name is NUL terminated. The returned pointer is uniquely owned.
@@ -147,7 +181,8 @@ pub(super) fn open(interface: &str, count: usize) -> anyhow::Result<(Receiver, V
     Ok((
         Receiver {
             device,
-            mac,
+            net,
+            link,
             counter,
         },
         queues,
@@ -169,14 +204,25 @@ impl Receiver {
             .trim()
             .parse()?)
     }
+}
 
-    pub(super) fn attach(&mut self) -> anyhow::Result<()> {
+impl Port for Receiver {
+    fn check(&self) -> anyhow::Result<()> {
+        ensure!(
+            Link::read(&self.net)? == self.link,
+            "interface or carrier changed on {}",
+            self.net.display()
+        );
+        Ok(())
+    }
+
+    fn attach(&mut self) -> anyhow::Result<()> {
         // SAFETY: only this controller registers the rule, mac has six bytes.
-        check(unsafe { rf_attach(self.device.0.as_ptr(), self.mac.as_ptr()) })
+        check(unsafe { rf_attach(self.device.0.as_ptr(), self.link.mac.as_ptr()) })
             .context("installing hardware steering")
     }
 
-    pub(super) fn detach(&mut self) -> anyhow::Result<()> {
+    fn detach(&mut self) -> anyhow::Result<()> {
         // SAFETY: exclusive controller, queues and backing memory remain alive.
         check(unsafe { rf_detach(self.device.0.as_ptr()) }).context("removing hardware steering")
     }
@@ -282,6 +328,41 @@ impl Drop for Poller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_link_flaps_without_waiting_for_a_completion() {
+        let root = tempfile::tempdir().unwrap();
+        let write = |key, value| fs::write(root.path().join(key), value).unwrap();
+        for (key, value) in [
+            ("ifindex", "7"),
+            ("carrier", "1"),
+            ("carrier_changes", "8"),
+            ("mtu", "1500"),
+            ("address", "02:00:00:00:00:ff"),
+        ] {
+            write(key, value);
+        }
+        let link = Link::read(root.path()).unwrap();
+        assert_eq!(
+            link,
+            Link {
+                index: 7,
+                mtu: 1500,
+                changes: 8,
+                mac: [2, 0, 0, 0, 0, 255]
+            }
+        );
+        write("carrier", "0");
+        assert!(Link::read(root.path()).is_err());
+        write("carrier", "1");
+        write("carrier_changes", "10");
+        assert_ne!(Link::read(root.path()).unwrap(), link);
+        write("carrier_changes", "8");
+        write("ifindex", "9");
+        assert_ne!(Link::read(root.path()).unwrap(), link);
+        write("address", "01:02");
+        assert!(Link::read(root.path()).is_err());
+    }
 
     #[test]
     fn accepts_only_whole_power_of_two_striding_queues() {
