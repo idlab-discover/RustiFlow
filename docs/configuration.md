@@ -20,6 +20,20 @@ under `[config]` and `[output]`. Always select capture scope on the CLI.
 * `--threads` defaults to five workers offline or twelve for realtime and
   replay, capped by available logical CPUs.
 
+### File rotation
+
+`--rotate-mib 256` or `rotate_mib = 256` under `[output]` starts a numbered
+series such as `flows.000001.parquet`, `flows.000002.parquet`. Extensionless
+paths get a numeric suffix. Use a fresh base name on a filesystem supporting
+hard links. Existing members or `.partial` files block startup. The base path
+is untouched. Rotation is off by default and unavailable for stdout.
+
+Each file repeats the requested CSV header or Parquet schema. The positive
+MiB target is checked after a complete text chunk or row group, before the
+Parquet footer. RustiFlow syncs and closes each file before publishing its
+numbered name. A failed run can leave complete members and a `.partial` file.
+Check exit status and readback. Directory changes are not synced.
+
 ### Build and state
 
 Native Linux builds with `bpf-linker` embed standard TC objects. TC observes

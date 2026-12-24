@@ -9,6 +9,7 @@ expiration_check_interval = 60  # How often the flow table is scanned for expire
 [output]
 output = "Parquet"                   # Parquet (default), Csv, or Print
 # export_path = "flows.parquet"      # Explicit paths overwrite. Defaults protect output.parquet or output.csv
+# rotate_mib = 256                   # Numbered, create-only CSV or Parquet files
 header = true                        # Include headers for Csv or Print
 drop_contaminant_features = false    # Whether to drop contaminant features
 

@@ -94,6 +94,7 @@ async fn main() -> anyhow::Result<()> {
                 OutputConfig {
                     output: cli.output,
                     export_path: cli.export_path,
+                    rotate_mib: cli.rotate_mib,
                     header: cli.header,
                     drop_contaminant_features: cli.drop_contaminant_features,
                     packet_graph: cli.packet_graph,

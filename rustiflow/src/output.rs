@@ -1,5 +1,6 @@
 mod connection_order;
 mod parquet;
+mod rotation;
 
 use crate::{
     args::{ExportMethodType, OutputConfig},
@@ -12,6 +13,7 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use connection_order::Message;
 use log::error;
+use rotation::{Member, Rotation, Series};
 use std::{
     fs::File,
     io::{BufWriter, Write},
@@ -260,6 +262,35 @@ impl ExportDestination for std::io::Stdout {
     }
 }
 
+struct TextWriter {
+    output: BufWriter<Box<dyn ExportDestination>>,
+    bytes: u64,
+}
+
+impl TextWriter {
+    fn new(destination: Box<dyn ExportDestination>, header: Option<&str>) -> Result<Self> {
+        let mut output = BufWriter::new(destination);
+        if let Some(header) = header {
+            writeln!(output, "{header}")?;
+        }
+        Ok(Self {
+            output,
+            bytes: header.map_or(0, |h| h.len() as u64 + 1),
+        })
+    }
+}
+
+impl Member for TextWriter {
+    fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    fn finish(mut self) -> Result<()> {
+        self.output.flush()?;
+        self.output.get_ref().sync_output()
+    }
+}
+
 fn spawn_writer<T: Flow>(
     output: OutputConfig,
 ) -> Result<(FlowExporter<T>, JoinHandle<Result<()>>)> {
@@ -269,32 +300,52 @@ fn spawn_writer<T: Flow>(
     } else {
         T::get_features()
     };
-    let open = |default_path: &str| match output.export_path.as_deref() {
-        Some(path) => File::create(path).with_context(|| format!("creating output file {path}")),
-        None => File::create_new(default_path).with_context(|| {
-            format!("creating {default_path} (set --export-path to choose a destination)")
-        }),
-    };
-    let (destination, queue_capacity): (Box<dyn ExportDestination>, _) = match output.output {
-        ExportMethodType::Parquet => {
-            let capacity = queue_capacity("RUSTIFLOW_PARQUET_QUEUE_CAPACITY")?;
-            if let Some(capacity) = capacity {
-                log::info!("Parquet projection queue capacity={capacity} per shard");
+    let open = |default_path: &str| -> Result<_> {
+        if let Some(mib) = output.rotate_mib {
+            let path = output.export_path.as_deref().unwrap_or(default_path);
+            let limit = mib
+                .get()
+                .checked_mul(1 << 20)
+                .context("--rotate-mib exceeds the file size range")?;
+            let (file, rotation) = Rotation::open(path, limit)?;
+            return Ok((file, Some(rotation)));
+        }
+        let file = match output.export_path.as_deref() {
+            Some(path) => {
+                File::create(path).with_context(|| format!("creating output file {path}"))
             }
-            let file = open("output.parquet")?;
-            return parquet::spawn::<T>(file, &headers, clean, capacity);
-        }
-        ExportMethodType::Csv => {
-            // Validate before creating or truncating the destination file.
-            let capacity = text_queue_capacity()?;
-            (Box::new(open("output.csv")?), capacity)
-        }
-        ExportMethodType::Print => (Box::new(std::io::stdout()), text_queue_capacity()?),
+            None => File::create_new(default_path).with_context(|| {
+                format!("creating {default_path} (set --export-path to choose a destination)")
+            }),
+        }?;
+        Ok((file, None))
     };
-    let mut writer = BufWriter::new(destination);
-    if output.header {
-        writeln!(writer, "{headers}")?;
-    }
+    let (destination, rotation, queue_capacity): (Box<dyn ExportDestination>, _, _) =
+        match output.output {
+            ExportMethodType::Parquet => {
+                let capacity = queue_capacity("RUSTIFLOW_PARQUET_QUEUE_CAPACITY")?;
+                if let Some(capacity) = capacity {
+                    log::info!("Parquet projection queue capacity={capacity} per shard");
+                }
+                let (file, rotation) = open("output.parquet")?;
+                return parquet::spawn::<T>(file, rotation, &headers, clean, capacity);
+            }
+            ExportMethodType::Csv => {
+                // Validate before creating or truncating the destination file.
+                let capacity = text_queue_capacity()?;
+                let (file, rotation) = open("output.csv")?;
+                (Box::new(file), rotation, capacity)
+            }
+            ExportMethodType::Print => {
+                ensure!(
+                    output.rotate_mib.is_none(),
+                    "--rotate-mib requires CSV or Parquet file output"
+                );
+                (Box::new(std::io::stdout()), None, text_queue_capacity()?)
+            }
+        };
+    let header = output.header.then_some(headers);
+    let mut files = Series::new(TextWriter::new(destination, header.as_deref())?, rotation);
     let (chunks, mut receiver) = mpsc::channel::<String>(ENCODED_CHUNK_QUEUE_CAPACITY);
     let encoders = Arc::new(Mutex::new(Vec::<JoinHandle<()>>::new()));
     let tasks = Arc::clone(&encoders);
@@ -307,13 +358,18 @@ fn spawn_writer<T: Flow>(
                 continue;
             }
             let start = Instant::now();
-            writer.write_all(rows.as_bytes())?;
-            // Encoders hand off even their smallest chunks when idle. A
-            // partial write can otherwise sit here until the next session
-            // closes or the capture stops. Keep batching under load.
-            if !writer.buffer().is_empty() && receiver.is_empty() {
-                writer.flush()?;
-            }
+            files.write(
+                |file| TextWriter::new(Box::new(file), header.as_deref()),
+                |writer| {
+                    writer.output.write_all(rows.as_bytes())?;
+                    writer.bytes += rows.len() as u64;
+                    // Quiet shards must publish buffered rows even if no more arrive.
+                    if !writer.output.buffer().is_empty() && receiver.is_empty() {
+                        writer.output.flush()?;
+                    }
+                    Ok(())
+                },
+            )?;
             export_profile::record_write(start.elapsed());
         }
         // A cancelled or panicking encoder also closes its channel. Check every
@@ -323,8 +379,7 @@ fn spawn_writer<T: Flow>(
         for encoder in tasks {
             runtime.block_on(encoder).context("text encoder failed")?;
         }
-        writer.flush()?;
-        writer.get_ref().sync_output()
+        files.finish()
     });
     Ok((
         FlowExporter::Csv {
@@ -342,6 +397,34 @@ mod tests {
     use super::*;
     use crate::flows::basic_flow::BasicFlow;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn csv_rotation_counts_repeated_headers_and_has_no_empty_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = OutputConfig {
+            output: ExportMethodType::Csv,
+            export_path: Some(dir.path().join("flows").to_str().unwrap().to_owned()),
+            header: true,
+            rotate_mib: std::num::NonZeroU64::new(1),
+            ..OutputConfig::default()
+        };
+        let (exporter, task) = spawn_writer::<BasicFlow>(config).unwrap();
+        let FlowExporter::Csv { chunks, .. } = exporter else {
+            unreachable!()
+        };
+        let header = format!("{}\n", BasicFlow::get_features());
+        let rows = format!("{}\n", "x".repeat((1 << 20) - header.len() - 1));
+        for _ in 0..2 {
+            chunks.send(rows.clone()).await.unwrap();
+        }
+        drop(chunks);
+        task.await.unwrap().unwrap();
+        for name in ["flows.000001", "flows.000002"] {
+            let actual = std::fs::read_to_string(dir.path().join(name)).unwrap();
+            assert!(actual.strip_prefix(&header) == Some(&rows));
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
 
     #[cfg(unix)]
     #[test]

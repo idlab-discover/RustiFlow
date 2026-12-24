@@ -66,6 +66,10 @@ pub struct Cli {
     #[clap(long, group = "cli_group")]
     pub export_path: Option<String>,
 
+    /// Rotate CSV or Parquet into numbered files at a soft size target in MiB
+    #[clap(long, group = "cli_group")]
+    pub rotate_mib: Option<NonZeroU64>,
+
     /// Enable the realtime packet graph when exporting to a file
     #[clap(long = "packet-graph", alias = "performance-mode", group = "cli_group", action = clap::ArgAction::SetTrue)]
     pub packet_graph: bool,
@@ -189,6 +193,7 @@ pub struct ExportConfig {
 pub struct OutputConfig {
     pub output: ExportMethodType,
     pub export_path: Option<String>,
+    pub rotate_mib: Option<NonZeroU64>,
     #[serde(default, alias = "performance_mode")]
     pub packet_graph: bool,
     pub header: bool,
@@ -375,6 +380,7 @@ mod tests {
             vec!["--threads", "2"],
             vec!["-f", "basic"],
             vec!["--header"],
+            vec!["--rotate-mib", "1"],
         ] {
             let args = ["rustiflow", "-c", "config.toml"]
                 .into_iter()
