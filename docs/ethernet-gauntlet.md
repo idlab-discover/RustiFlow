@@ -128,7 +128,7 @@ length statistics vary within a flow. With `mixed-sessions`, short TCP
 control frames replace some data frames and raise the actual packet rate.
 The benchmark adjusts its expected mean and histogram using their counts.
 
-[CAIDA-derived mixes](backbone-packet-size-research.md) approximate frame sizes only. Tier 2 generates IPv4 UDP from 198.18.0.1 port 9 to 198.19.0.1 with randomized destination ports in the 10000–65535 range. Each frame occupies 20 additional byte-times for preamble and gap. Keep the same traffic settings, direction, offloads and capture configuration across builds.
+[CAIDA-derived mixes](profiling/README.md#variable-frame-sizes) approximate frame sizes only. Tier 2 generates IPv4 UDP from 198.18.0.1 port 9 to 198.19.0.1 with randomized destination ports in the 10000–65535 range. Each frame occupies 20 additional byte-times for preamble and gap. Keep the same traffic settings, direction, offloads and capture configuration across builds.
 
 ## Reproducing the 200 Gb/s ladder
 

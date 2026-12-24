@@ -29,7 +29,7 @@ rustiflow -c config.toml pcap trace.pcap                          # settings fro
 rustiflow                                                         # interactive TUI
 ```
 
-See the [configuration guide](docs/configuration.md) for deployment choices, advanced settings and measurements.
+See the [configuration guide](docs/configuration.md) for deployment choices and advanced settings.
 
 ## Feature sets
 
@@ -96,7 +96,7 @@ Commands:
 
 - `pcap <path>` reads a classic pcap or pcapng file.
 - `realtime <interface> [--ingress-only] [--promiscuous]` captures live traffic.
-- `replay-bench` benchmarks the realtime userspace pipeline; see [Replay benchmark](#replay-benchmark).
+- `replay-bench` measures the [realtime userspace pipeline](#benchmarking-and-profiling).
 
 ## Flow semantics
 
@@ -212,42 +212,13 @@ with one hardware timestamp per frame. For larger bursts,
 `RUSTIFLOW_VERBS_STRIDING=2097152x64` doubles the packet and completion
 storage per queue. Check available locked memory and measure packet age.
 
-### Tuning and experiments
+### Tuning
 
-The default RustiFlow exporter handles ordered two-way TCP and UDP and
-expands to general state as needed. For a dedicated high-cardinality
-one-way UDP workload, see the [layout measurements](docs/configuration.md#build-and-state).
-
-For many simultaneous two-way flows, try the experimental
-[deferred measurements](docs/profiling/experiments.md#deferred-measurements)
-with `cargo build --release --features deferred-biflow`. This batches up to
-16 observations per tuple and stores original endpoints separately. It
-changes when statistics are calculated and keeps the full CSV and Parquet
-schemas. TCP teardown and expiry stay immediate.
-
-For larger tables, `--features dense-biflow,staged-flow-lookup` puts the
-full lookup key and frequently updated state in a 128-byte entry on x86-64.
-See [dense bidirectional state](docs/profiling/experiments.md#dense-bidirectional-state)
-for memory costs, latency and how to enable staged lookup.
-
-For flows with gaps, retransmissions or sequence wrap, the experimental
-[`sparse-biflow`](docs/profiling/experiments.md#sparse-tcp-history) layout
-can retain the dense measurements alongside ordinary TCP range history.
-For changing advertised windows or TCP options, try
-[`variable-biflow`](docs/profiling/experiments.md#variable-tcp-windows-and-headers).
-It includes sparse sequence tracking and allocates extra statistics
-only for the measurements that vary.
-
-On Linux x86-64, the experimental [GPU fold worker](docs/profiling/experiments.md#gpu-fold-worker)
-can process ordered measurement batches from either layout. Build with
-`--features gpu-fold` and supply a positive `RUSTIFLOW_GPU_SLOTS` and an
-absolute `RUSTIFLOW_GPU_LIBRARY` path to enable it. Cargo needs no CUDA
-installation. Leave the feature out for a CPU-only build.
-
-The [runtime inventory](docs/configuration.md#runtime-inventory) covers
-queue limits, [event-ring sizing](docs/configuration.md#sizing-event-rings),
-profiling and [experimental backends](docs/profiling/experiments.md).
-Use `RUST_LOG=info` to see the selected TC objects and queue settings.
+See [build choices and limits](docs/configuration.md) and
+[experimental layouts and backends](docs/profiling/experiments.md).
+The default compact bidirectional layout supports both directions.
+For high-cardinality one-way UDP, compare
+`--no-default-features --features compact-flow` on a representative trace.
 
 ## Configuration file and TUI
 
@@ -403,67 +374,25 @@ logs.
 ### Large offline captures
 
 Linux x86-64 and AArch64 builds can add `--features io-uring-prefetch`
-for regular captures of at least 256 MiB. Benchmark [cold and warm reads](docs/profiling/throughput.md#offline-files)
+for regular captures of at least 256 MiB. Benchmark [cold and warm reads](docs/profiling/README.md#offline-files)
 on your storage. Failed hints fall back to ordinary reads.
 
-### Replay benchmark
+### Benchmarking and profiling
 
-`replay-bench` measures the realtime userspace pipeline without root, traffic,
-or eBPF. It drains synthetic eBPF events through the same per-source
-batching, dispatch, shard flow tables, and exporter as `realtime`:
+For a local CPU check, run the [userspace replay](docs/profiling/README.md#userspace-replay)
+without root. It includes flow updates and writer shutdown.
 
 ```bash
-cargo build --release
 ./target/release/rustiflow -f rustiflow --export-path /dev/null replay-bench --packets 50000000 --flows 100000
-# Replay: packets=50000000 threads=12 wall_s=3.251 mpps=15.378 cpu_s=43.531 cpu_ns_per_packet=870.6 cpus_busy=13.39
 ```
 
-Rates cover the first event through writer close, including final export.
-Generation is excluded. RustiFlow checks processed counts before reporting.
-Use many more packets than flows. The generator alternates TCP and UDP keys
-across balanced sources. See `replay-bench --help` for traffic settings and
-the [replay results](docs/profiling/throughput.md#userspace-replay) for comparisons.
+- **Tier 1** covers [offline, replay and veth](docs/profiling/README.md) and
+  [local physical links](docs/benchmark-history.md).
+- **Tier 2** uses [dedicated physical hosts](docs/ethernet-gauntlet.md).
+  Check both negotiated speeds. Compare capture off and live rates,
+  misses, drops and finalized packet counts. For multiple links see
+  [independent receivers](docs/ethernet-gauntlet.md#concurrent-independent-links).
 
-### Profiling
-
-`cargo build --profile profiling --features profiling` keeps symbols for `perf`
-and enables `RUSTIFLOW_PROFILE_FLAMEGRAPH=<file.svg>`. Other hooks are
-`RUSTIFLOW_PROFILE_RESOURCE_SUMMARY=1` and
-`RUSTIFLOW_PROFILE_EXPORT_BREAKDOWN=1`. The [profiling guide](docs/profiling/README.md)
-covers the workloads and scripts, and the
-[engineering notes](docs/engineering-notes.md) record design decisions and
-measurements.
-
-With the sibling `concap` repository and a Kubernetes cluster,
-`./scripts/concap_smoke.sh ../concap nmap-tcp-syn-version.yaml` runs a small
-end-to-end capture and reprocesses it with the local checkout.
-
-### Benchmarking
-
-For multiple dedicated links, use the [independent receiver benchmark](docs/ethernet-gauntlet.md#concurrent-independent-links).
-
-| Tier | Environment | Use |
-| --- | --- | --- |
-| 1 · Local | CPU-limited replay and veth, or home NICs up to 1 Gb/s | [Development and profiling](docs/profiling/README.md), [local campaigns](docs/benchmark-history.md) |
-| 2 · Reference | Separate Linux sender and receiver on an isolated physical link | [Realtime throughput and packet accounting](docs/ethernet-gauntlet.md) |
-
-For reference results, check both negotiated link speeds and measure Gb/s
-and Mpps with capture off and live. Report RX misses, ring drops where
-applicable and finalized versus sent packets. Label bursts and batched sends.
-
-Use `--verbs-session-packets` with `mixed-sessions` to vary TCP turnover
-on Tier 2. The default remains 1024 packets per connection. Use
-`--verbs-windows` to vary the advertised TCP window independently or
-`--verbs-tcp-options timestamp` to change the TCP header lengths.
-With direct receive, add `--csv-visibility-ms 5` to measure when
-completed rows become visible to a local reader.
-
-Use [`scripts/ethernet/ladder.py`](docs/ethernet-gauntlet.md#reproducing-the-200-gbs-ladder)
-to print the 200 Gb/s reference and validation commands.
-
-The [Tier 2 guide](docs/ethernet-gauntlet.md) covers paced pktgen,
-[long one-way trials with `--refresh-prime-at`](docs/ethernet-gauntlet.md#defaults-and-workload),
-[direct receive](docs/ethernet-gauntlet.md#optional-direct-receiver),
-[tagged sessions](docs/ethernet-gauntlet.md#tcp-connection-turnover) and
-[Parquet verification](docs/ethernet-gauntlet.md#parquet-readback).
-See the [matched trials](docs/engineering-notes.md) for results by workload.
+Build with `cargo build --profile profiling --features profiling` for
+`perf` symbols. Set `RUSTIFLOW_PROFILE_FLAMEGRAPH=profile.svg`,
+`RUSTIFLOW_PROFILE_RESOURCE_SUMMARY=1` or `RUSTIFLOW_PROFILE_EXPORT_BREAKDOWN=1`.
