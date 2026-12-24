@@ -32,8 +32,6 @@ fn exact_timestamps_near_relative_range_end() {
                 };
                 seq[d] = seq[d].wrapping_add(data.into());
                 assert_eq!(compact.update_flow(&p, fwd), reference.update_flow(&p, fwd));
-                // Offset u32::MAX is exact. A further microsecond must
-                // leave the compact layout, even if the next time regresses.
                 assert_eq!(matches!(compact, CompactFlow::Active(_)), i <= 4295);
                 if !(9..=4288).contains(&i) {
                     assert_equivalent(&reference, &compact);
@@ -185,8 +183,6 @@ fn activity_survives_controls_interleaved_with_tcp_data() {
 
 #[test]
 fn the_boundary_packet_reaches_the_restored_measurements_once() {
-    // Start with a qualifying bulk. A change in one condition is enough
-    // to leave the inline layout without losing the open bulk or its IATs.
     let udp = || PacketFeatures {
         protocol: ip_protocol::UDP,
         length: 142,
@@ -258,7 +254,6 @@ fn count_limit_replays_the_first_excess_packet_exactly_once() {
     let CompactFlow::Active(live) = &mut compact else {
         panic!()
     };
-    // A constant one-way length run with zero interarrival intervals.
     live.seed_count_limit();
     let mut reference = live.record();
     p.length = 1180;
@@ -275,8 +270,6 @@ fn count_limit_replays_the_first_excess_packet_exactly_once() {
 fn closing_or_expanding_at_each_batch_position_preserves_every_field() {
     use crate::packet_features::{ACK_FLAG, RST_FLAG};
 
-    // Exercise both sides of the 11-bit length limit and multiple full
-    // batches before changing the layout, ending TCP, or closing a snapshot.
     for protocol in [ip_protocol::UDP, ip_protocol::TCP] {
         let mut reference = flow::<RustiFlow>(protocol);
         let mut compact = flow::<CompactFlow>(protocol);
@@ -316,8 +309,6 @@ fn closing_or_expanding_at_each_batch_position_preserves_every_field() {
             b.close_flow(timestamp_us, FlowExpireCause::ExporterShutdown);
             assert_equivalent(&a, &b);
 
-            // The late or terminal packet must run exactly once after
-            // restoring all the older measurements in this direction.
             packet.timestamp_us = timestamp_us;
             packet.sequence_number = sequence[d];
             if protocol == ip_protocol::TCP {
@@ -500,7 +491,7 @@ fn cuda_ordered_folds_match_scalar_on_reuse_fallback_and_snapshots() {
         }
     }
     assert!(device_records > 100);
-    // Keep old generations alive until slots have been reused repeatedly.
+    // Delay reads through repeated slot reuse.
     for (a, b) in saved.into_iter().rev() {
         assert_equivalent(&a, &b);
         assert_equivalent(&a, &b.clone());

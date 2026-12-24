@@ -1,5 +1,3 @@
-//! Both compact layouts expose the same RustiFlow schema and expiration rules.
-//! Each layout owns its packet transitions and when to materialize a full record.
 #[cfg(feature = "compact-biflow")]
 mod biflow;
 #[cfg(feature = "compact-biflow")]
@@ -18,7 +16,6 @@ use crate::flows::features::{
     subflow_stats::SUBFLOW_TIMEOUT,
 };
 
-// A single uninterrupted period must satisfy all three measurements.
 fn uninterrupted(gap: i64, first: bool) -> bool {
     let limit = ACTIVE_IDLE_TIMEOUT_US
         .min(SUBFLOW_TIMEOUT)

@@ -3,8 +3,6 @@ use crate::packet_features::{ACK_FLAG, PSH_FLAG, SYN_FLAG};
 
 #[test]
 pub(super) fn vary_at_every_fold_position() {
-    // Includes first change before any full fold, live GPU or CPU
-    // prefixes and all nine tail lengths. Replay a clone separately.
     for at in 0..28 {
         for (vary_header, vary_window) in [(true, false), (false, true), (true, true)] {
             let mut reference = flow::<RustiFlow>(ip_protocol::TCP);
@@ -93,8 +91,6 @@ pub(super) fn vary_at_every_fold_position() {
 
 #[test]
 fn window_tail_matches_every_projection_and_jumbo_boundary() {
-    // Every stable and varying tail length, including a change on the
-    // first sample. Two projections cannot consume the active tail.
     for at in 0..=18 {
         for jumbo in 0..6 {
             let mut reference = flow::<RustiFlow>(ip_protocol::TCP);

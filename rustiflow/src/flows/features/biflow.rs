@@ -1,6 +1,3 @@
-//! Measurements for an ordered two-way flow with a fixed header layout.
-//! The caller restores the general summaries before a gap, timestamp or
-//! count overflow, or a packet requiring a different length adjustment.
 use crate::packet_features::PacketFeatures;
 
 use super::{
@@ -12,8 +9,7 @@ use super::{
     util::{FeatureStats, Moments},
 };
 
-// Extrema are offsets in microseconds. The floating-point sum and Welford
-// updates still operate on each interval in milliseconds, in arrival order.
+// Microsecond extrema, millisecond Welford updates in arrival order.
 #[derive(Clone, Copy, Default)]
 #[cfg_attr(feature = "gpu-fold", repr(C))]
 struct Intervals {
@@ -59,8 +55,7 @@ pub(in crate::flows) struct RelativeTimes {
 }
 
 impl RelativeTimes {
-    /// The caller checks that the new timestamp fits and the packet count
-    /// can grow. Before this update, n packets imply n − 1 intervals.
+    /// Check timestamp and count bounds first.
     pub(in crate::flows) fn observe(&mut self, age: u32, gap: u32, d: usize) {
         let n = self.counts[0] + self.counts[1];
         if n > 0 {
@@ -91,9 +86,7 @@ impl RelativeTimes {
     }
 }
 
-// Packet and payload lengths differ by a fixed offset. The extrema and
-// byte totals follow exactly (u32 counts × u16 bytes fit in f64). Keep
-// separate moments because floating-point rounding is position dependent.
+// Offset-adjusted totals are exact for u32 × u16. Rounding requires separate moments.
 #[derive(Clone, Default)]
 #[cfg_attr(feature = "gpu-fold", repr(C))]
 struct Sizes {
@@ -174,7 +167,6 @@ impl Layout {
 #[derive(Clone, Default)]
 pub(in crate::flows) struct Lengths {
     layout: Layout,
-    // Zero length makes the caller leave the compact representation.
     first: u16,
     varying: bool,
     dir: [Sizes; 2],
@@ -247,8 +239,6 @@ impl Lengths {
     }
 }
 
-/// Statistics that can be folded together later in original arrival order.
-/// Lifecycle, expiration and TCP checks remain on the live packet path.
 #[derive(Clone, Default)]
 #[repr(C)]
 pub(in crate::flows) struct Summaries {

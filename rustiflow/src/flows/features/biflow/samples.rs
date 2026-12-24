@@ -1,4 +1,3 @@
-//! Lossless deferred measurements shared by both storage layouts.
 use super::{Layout, PacketFeatures, Summaries};
 use std::borrow::Cow;
 
@@ -35,8 +34,7 @@ pub(super) fn fold(samples: &[u32], layout: Layout, start: i64, out: &mut Summar
     }
 }
 
-/// A snapshot folds pending observations into a private copy. Repeated
-/// reads of the same active flow must not change its pending measurements.
+/// Project pending samples without consuming them.
 pub(super) fn snapshot<'a>(
     samples: &[u32],
     layout: Layout,

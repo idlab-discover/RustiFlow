@@ -1,6 +1,3 @@
-//! Track an ordered two-way TCP or UDP stream alongside its flow key.
-//! Restore the general form before the first unsupported packet.
-//! Serialization uses the ordinary RustiFlow schema.
 use super::{
     ip_protocol, uninterrupted, ActiveIdleStats, BasicFlow, Flow, FlowExpireCause, PacketFeatures,
     RustiFlow,
@@ -16,8 +13,6 @@ mod dense;
 #[cfg(feature = "dense-biflow")]
 use dense::Live;
 
-// The table hit reads the leading fields of BasicFlow, including its
-// timestamps. Put the key material and lifecycle tail at the far end.
 #[cfg(not(feature = "dense-biflow"))]
 #[derive(Clone)]
 #[repr(C)]
@@ -37,9 +32,7 @@ impl Live {
         }
     }
 
-    /// Return the ordinary termination result, or None to apply this
-    /// packet once on the expanded flow. No measurement may change if
-    /// the packet would break a compact representation invariant.
+    /// On `None`, preserve state so the caller can expand and apply this packet once.
     fn observe(&mut self, packet: &PacketFeatures, fwd: bool) -> Option<bool> {
         let last = self.basic.last_timestamp_us;
         let (age, gap) = offsets(
@@ -49,7 +42,7 @@ impl Live {
             last,
             &self.samples,
         )?;
-        // This is the last check. On success it records the TCP segment.
+        // Check TCP last because success records the segment.
         if packet.protocol == ip_protocol::TCP && !self.tcp.observe(packet, fwd, last) {
             return None;
         }
@@ -93,8 +86,6 @@ impl Live {
     }
 }
 
-/// Validate before changing the compact state. An unsupported packet will
-/// be applied exactly once after expanding the previous observations.
 fn offsets(
     packet: &PacketFeatures,
     protocol: u8,
@@ -116,7 +107,6 @@ fn offsets(
     Some((age, gap as u32))
 }
 
-// Keep reconstruction identical for both compact layouts.
 fn record_from(
     basic: BasicFlow,
     tcp: TcpSnapshot<'_>,
@@ -124,8 +114,7 @@ fn record_from(
     #[cfg(feature = "gpu-fold")] closed_at: Option<i64>,
 ) -> RustiFlow {
     let mut out = RustiFlow::from_basic(basic);
-    // Flow projection is infallible. A cancelled read invalidates the
-    // command and its writers discard any in-progress projection.
+    // Cancellation invalidates the entire export.
     #[cfg(feature = "gpu-fold")]
     if crate::gpu::failed() {
         return out;
@@ -167,7 +156,6 @@ fn record_from(
     out
 }
 
-// Keep the active representation in the table and box expanded flows.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
 pub(crate) enum CompactFlow {

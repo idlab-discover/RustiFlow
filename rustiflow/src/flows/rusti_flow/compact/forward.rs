@@ -1,6 +1,4 @@
-//! An uninterrupted forward UDP stream has one timing range, one open
-//! bulk and one subflow. Keep one live copy of identical measurements.
-//! Even after a reply, fixed sizes can share two directional counts.
+//! Uninterrupted one-way UDP shares timing, bulk and subflow state.
 use super::{
     ip_protocol, uninterrupted, ActiveIdleStats, BasicFlow, Flow, FlowExpireCause, PacketFeatures,
     RustiFlow,
@@ -11,8 +9,6 @@ use crate::flows::features::{
 };
 use std::borrow::Cow;
 
-// Keep the measurements and the beginning of BasicFlow (timestamps and
-// lifecycle state) adjacent to the flow table key. Identifiers come last.
 #[derive(Clone)]
 #[repr(C)]
 pub(crate) struct ForwardStream {
@@ -27,8 +23,7 @@ impl ForwardStream {
         let previous = self.basic.last_timestamp_us;
         let gap = packet.timestamp_us.saturating_sub(previous);
         let count = self.lengths.count();
-        // Keep the packet byte total exactly representable in f64 so it
-        // also gives the u64 bulk size for all possible u16 samples.
+        // Keep byte totals exactly representable in f64 for bulk restoration.
         if packet.protocol != ip_protocol::UDP
             || packet.length == 0
             || !uninterrupted(gap, count == 0)
@@ -77,8 +72,7 @@ impl ForwardStream {
     }
 }
 
-/// Keep the same TCP, timing, bulk and lifecycle implementations when a
-/// stream is bidirectional. Only the length prefix can still be shared.
+/// Only constant lengths remain shared after a reply.
 #[derive(Clone)]
 #[repr(C)]
 pub(crate) struct FullFlow {
@@ -112,8 +106,6 @@ impl FullFlow {
     }
 }
 
-// Storing the common case inline avoids an allocation and an extra
-// pointer chase on every packet. A full record is several times larger.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
 pub(crate) enum CompactFlow {
@@ -168,9 +160,7 @@ impl CompactFlow {
     }
 
     pub(super) fn close(&mut self, timestamp_us: i64, cause: FlowExpireCause) {
-        // Keep the terminal record compact across the encoder queue. The
-        // writer can reconstruct and close its summaries on the stack.
-        // A snapshot with cause None also needs its open bulk finalized.
+        // Snapshots also need the open bulk finalized on projection.
         if let Self::Stream(stream) = self {
             if stream.closed_at.is_none() {
                 stream.basic.close_flow(timestamp_us, cause);

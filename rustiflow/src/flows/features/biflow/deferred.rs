@@ -1,9 +1,4 @@
-//! Defer only measurements that need a gap, length and direction. A packet
-//! can still terminate or expire its flow immediately. The fixed-size batch
-//! is local to one flow, so no queue, sort or timer is needed. A live age
-//! measurement covers recording the sample, including any fold it triggers.
-//! Up to 15 samples per tuple may still await arithmetic until a later
-//! packet, snapshot, expiration or shutdown. No timestamp is rounded.
+//! Age covers recording each sample. Up to 15 await arithmetic until a fold or export.
 use super::{samples, Layout, PacketFeatures, Summaries};
 use std::borrow::Cow;
 
@@ -52,7 +47,6 @@ impl Measurements {
         }
         self.count += 1;
         let Some(sample) = samples::pack(packet.length, gap, fwd) else {
-            // Keep the full u16 length and exact timestamp for jumbo frames.
             self.flush(packet.timestamp_us - i64::from(age))
                 .observe(packet, fwd, age, gap);
             return;
@@ -82,8 +76,6 @@ impl Measurements {
         out
     }
 
-    /// The caller can inspect an active flow multiple times. Fold the tail
-    /// into a private copy without modifying or recounting live samples.
     pub(in crate::flows) fn snapshot(&self, start: i64) -> Cow<'_, Summaries> {
         #[cfg(feature = "gpu-fold")]
         return self

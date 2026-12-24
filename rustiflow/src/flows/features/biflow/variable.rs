@@ -1,5 +1,4 @@
-//! Keep timing and bulk folding when header lengths or payload offsets
-//! cease to be constant. Only the affected measurements are expanded.
+//! Header changes expand only length statistics.
 use super::{HeaderLengthStats, Lengths, PacketFeatures, PacketLengthStats, PayloadLengthStats};
 use crate::flows::features::util::FlowFeature;
 

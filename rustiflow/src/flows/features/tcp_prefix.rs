@@ -1,6 +1,3 @@
-//! An in-order TCP prefix needs one continuous sequence interval per
-//! direction. Defer allocation of flag and quality statistics until a
-//! control segment arrives. BasicFlow always owns handshakes and teardown.
 use crate::packet_features::{PacketFeatures, ACK_FLAG};
 
 use super::{
@@ -12,8 +9,7 @@ use super::{
 #[cfg(feature = "variable-biflow")]
 use super::window_size_stats::VariableWindows;
 
-// The CUDA ABI does not carry receive windows. Keep the existing eager
-// updates in CUDA builds, including when a device is not active.
+// CUDA omits windows, so GPU builds update them eagerly.
 #[cfg(feature = "variable-biflow")]
 pub(in crate::flows) const DEFER_WINDOWS: bool = cfg!(not(feature = "gpu-fold"));
 
@@ -36,7 +32,6 @@ impl Controls {
 
 #[derive(Clone, Default)]
 pub(in crate::flows) struct TcpPrefix {
-    // Dense already owns both high ends in its live cache.
     #[cfg(not(feature = "dense-biflow"))]
     end: [u32; 2],
     #[cfg(feature = "variable-biflow")]
@@ -45,8 +40,6 @@ pub(in crate::flows) struct TcpPrefix {
     window: u16,
     pending_ack: [bool; 2],
     controls: Option<Box<Controls>>,
-    // The first and highest edges describe an exact interval until the
-    // first gap, repeat or wrap. No measurement snapshot is needed.
     #[cfg(feature = "sparse-biflow")]
     first: [u32; 2],
     #[cfg(feature = "sparse-biflow")]
@@ -54,7 +47,6 @@ pub(in crate::flows) struct TcpPrefix {
 }
 
 impl TcpPrefix {
-    /// Reject an unsupported window or sequence before accepting any observations.
     pub(in crate::flows) fn observe(
         &mut self,
         packet: &PacketFeatures,
@@ -90,8 +82,6 @@ impl TcpPrefix {
         }
         #[cfg(feature = "variable-biflow")]
         self.observe_window(packet.window_size, fwd, prior_counts);
-        // A data-bearing ACK clears a pending duplicate ACK candidate.
-        // Subsequent data ACKs cannot change the quality counters here.
         if packet.flags != ACK_FLAG
             || packet.data_length == 0
             || self.pending_ack[d]
@@ -112,8 +102,7 @@ impl TcpPrefix {
 
     #[cfg(feature = "variable-biflow")]
     fn observe_window(&mut self, value: u16, fwd: bool, prior_counts: impl FnOnce() -> [u32; 2]) {
-        // Zero marks a varying stream after the first packet. Actual zero
-        // windows always pass through quality tracking, even on data ACKs.
+        // Zero marks variation. Actual zero windows always need quality tracking.
         if let Some(windows) = &mut self.windows {
             if !DEFER_WINDOWS {
                 windows.observe(value, fwd);
@@ -148,9 +137,7 @@ impl TcpPrefix {
             self.first[d] = packet.sequence_number;
             return next;
         }
-        // Seed both directions before consuming this segment. An unseen
-        // direction still has the empty 0..0 range. Crossing 2^32 also
-        // takes this path so the initial intervals never lose an epoch.
+        // Seed both directions before the first gap or wrap to preserve epochs.
         let history = self.history.get_or_insert_with(|| {
             Box::new(RetransmissionStats::continuous(std::array::from_fn(|i| {
                 i64::from(self.first[i])..i64::from(end[i])
@@ -159,8 +146,7 @@ impl TcpPrefix {
         history.observe_after_suffix(packet, d == 0, end[d])
     }
 
-    /// Borrow the controls through projection. A dense flow can have more
-    /// recent sequence ends without needing a copy of the boxed controls.
+    /// Dense callers supply the latest sequence ends.
     pub(in crate::flows) fn snapshot(
         &self,
         #[cfg(feature = "dense-biflow")] end: [u32; 2],
@@ -218,9 +204,7 @@ impl TcpSnapshot<'_> {
             *retransmission = history.snapshot_through(self.end);
             return;
         }
-        // Each contiguous range starts at (end − length) modulo 2^32.
-        // Payload sums are exact for u32 packet counts and u16 lengths.
-        // Add SYN and FIN before unwrapping, even after multiple wraps.
+        // Recover the range modulo 2^32 using exact payload sums plus SYN and FIN.
         let bytes = [
             lengths.fwd_payload_len.get_total() as i64
                 + flags.fwd_syn_flag_count
@@ -238,8 +222,7 @@ impl TcpSnapshot<'_> {
 
 #[cfg(feature = "dense-biflow")]
 impl TcpPrefix {
-    /// A data ACK can clear a pending duplicate ACK candidate, so the
-    /// first data segment after one must still update quality statistics.
+    /// The next data ACK can clear a pending duplicate ACK.
     pub(in crate::flows) fn data_cache(&self) -> (u16, u8) {
         let eligible = u8::from(self.valid[0] && !self.pending_ack[0])
             | (u8::from(self.valid[1] && !self.pending_ack[1]) << 1);

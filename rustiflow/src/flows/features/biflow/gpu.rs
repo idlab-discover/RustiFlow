@@ -1,6 +1,5 @@
-//! A single CUDA owner, with bounded FIFO lanes shared by pollers. A slot
-//! always returns to its original lane, even when dropped on an exporter.
-//! Requests for that slot cannot pass a prior read, reset or update.
+//! One CUDA owner. Return every slot to its original FIFO lane so reads,
+//! resets and updates remain ordered across exporters and pollers.
 use super::{samples, Intervals, Layout, Lengths, RelativeTimes, Sizes, Summaries};
 use crate::flows::features::{
     bulk_stats::{BulkState, BulkStats},
@@ -23,8 +22,6 @@ use std::{
 mod driver;
 use driver::Driver;
 
-// 1,048,576 slots take 552 MiB of device state and 4 MiB per host
-// slot-index table. Reject impossible requests before any of these allocations.
 const MAX_SLOTS: u32 = 1 << 20;
 const LANES: usize = 32;
 const CAPACITY: usize = 4096;
@@ -79,8 +76,7 @@ struct Bulks {
     duration: Series,
 }
 
-// Mirrors scripts/ethernet/experimental_gpu/folds/folds.h. No Rust enum,
-// pointer, bool or compiler-selected layout crosses the FFI boundary.
+// Match folds.h exactly. Only fixed-layout numeric fields cross this ABI.
 #[derive(Default)]
 #[repr(C)]
 struct Summary {
@@ -160,9 +156,7 @@ impl Summary {
     }
 }
 
-// A failed device has no CPU mirror. Mark the whole command invalid before
-// waking any reader. The output writers check after projection, before
-// publishing, and realtime capture takes its ordinary detach path.
+// No CPU mirror. Publish failure before waking readers. Writers must recheck before publishing.
 static FAILED: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "linux")]
 static FAILURE: tokio::sync::Notify = tokio::sync::Notify::const_new();
@@ -187,8 +181,7 @@ pub(crate) async fn failure() {
 
 type Reply = Arc<OnceLock<Option<Summary>>>;
 
-// The sender is unique even if many snapshots share the reply. Dropping
-// a request anywhere, including in an abandoned lane, wakes all waiters.
+// Dropping the sole sender wakes all snapshot readers.
 struct Pending(Reply);
 
 impl Drop for Pending {
@@ -207,8 +200,6 @@ enum Request {
 
 struct Lane {
     tx: SyncSender<Request>,
-    // Spend idle slots before recycling an ID with a queued read. FIFO
-    // order within the lane still protects correctness at full capacity.
     free: Mutex<VecDeque<u32>>,
 }
 
@@ -257,7 +248,7 @@ impl Bus {
 
 struct Lease {
     slot: u32,
-    // Prefix direction count for promotions, never submitted to CUDA.
+    // Host-only prefix count for promotion.
     #[cfg(feature = "variable-biflow")]
     forwards: u32,
 }
@@ -283,9 +274,6 @@ impl Lease {
     }
 }
 
-/// The dense layout keeps a CPU summary in its cold block. The ordinary
-/// deferred layout allocates a boxed CPU summary only when needed. A slot
-/// replaces that storage until a general measurement needs CPU ownership.
 #[derive(Default)]
 pub(in crate::flows) struct Storage<T>(Residence<T>);
 
@@ -312,8 +300,7 @@ impl<T: Clone> Clone for Storage<T> {
 }
 
 impl<T: BorrowMut<Summaries> + From<Summaries>> Storage<T> {
-    // All samples fit the library's fixed 16-word batch. Dense folds
-    // append the ninth sample directly from the current packet.
+    // The 16-word ABI includes the current sample.
     pub(super) fn submit(&mut self, layout: Layout, prior: &[u32], next: Option<u32>) -> bool {
         let Some(bus) = BUS.get() else {
             return false;
@@ -358,7 +345,6 @@ impl<T: BorrowMut<Summaries> + From<Summaries>> Storage<T> {
             Residence::Empty => [0; 2],
             Residence::Cpu(out) => out.borrow().iat.counts,
             Residence::Active(lease) => [lease.forwards, submitted - lease.forwards],
-            // A clone already has its own read. Never request a second one.
             Residence::Snapshot(reply) | Residence::Closed(reply, _) => {
                 reply.wait().as_ref().map_or([0; 2], |out| out.counts)
             }
@@ -371,7 +357,7 @@ impl<T: BorrowMut<Summaries> + From<Summaries>> Storage<T> {
             Residence::Snapshot(reply) => Arc::clone(reply),
             Residence::Active(slot) => slot.read(),
         };
-        // A read is queued before the slot goes back to the same lane.
+        // Queue the read before returning the slot.
         self.0 = Residence::Closed(reply, timestamp_us);
         true
     }
@@ -390,8 +376,7 @@ impl<T: BorrowMut<Summaries> + From<Summaries>> Storage<T> {
             Residence::Active(slot) => slot.read(),
             Residence::Snapshot(reply) | Residence::Closed(reply, _) => Arc::clone(reply),
         };
-        // A cancelled read is only reachable during failed-command teardown.
-        // No projection of such a result may pass the writer's failure gate.
+        // Writers must discard projections after cancellation.
         match reply.wait() {
             Some(summary) => summary.unpack(start),
             None => {
@@ -401,8 +386,7 @@ impl<T: BorrowMut<Summaries> + From<Summaries>> Storage<T> {
         }
     }
 
-    // Jumbo, cloned snapshot receiving new packets, or capacity exhaustion.
-    // Resume permanently on the CPU, in original order.
+    // CPU fallback is permanent and preserves sample order.
     pub(super) fn cpu(&mut self, start: i64) -> &mut Summaries {
         if !matches!(self.0, Residence::Cpu(_)) {
             self.0 = Residence::Cpu(self.restore(start).into());
@@ -487,8 +471,7 @@ impl Worker {
     fn push(&mut self, request: Request) -> Result<()> {
         match request {
             Request::Apply(fold) => {
-                // A snapshot, released slot or clone may still be waiting
-                // for this slot's *previous* generation.
+                // Gather the previous generation before slot reuse.
                 if self.pending_read[fold.slot as usize] {
                     self.clashes += 1;
                     self.flush()?;
@@ -569,7 +552,6 @@ fn install(slots: u32) -> Result<Vec<Receiver<Request>>> {
 }
 
 fn serve(path: &Path, slots: u32, ready: SyncSender<()>) -> Result<()> {
-    // Successful device allocation precedes every slot-sized Rust allocation.
     let mut worker = Worker::open(path, slots)?;
     let queues = install(slots)?;
     let bus = BUS.get().unwrap();
@@ -611,8 +593,6 @@ fn join(thread: Owner) -> Result<()> {
         .map_err(|_| anyhow::anyhow!("GPU worker panicked"))?
 }
 
-/// A CLI command has a single GPU owner. The default configuration does
-/// not load the library, spawn a thread or allocate any queue storage.
 pub(crate) struct Session(Option<Owner>);
 
 impl Session {

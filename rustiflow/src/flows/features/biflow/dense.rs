@@ -1,12 +1,10 @@
-//! The cold summary already belongs to the flow. Keep eight pending
-//! samples inline and apply the ninth directly from its packet descriptor.
+//! Fold the ninth sample directly with eight stored descriptors.
 use super::{samples, Layout, PacketFeatures, Summaries};
 #[cfg(feature = "variable-biflow")]
 use crate::flows::features::tcp_prefix::TcpPrefix;
 use std::borrow::Cow;
 
-// Five original u32 descriptors plus five u16 windows fit the existing
-// eight words. The sixth packet is folded directly with the pending five.
+// Five descriptors and five windows fit in eight words.
 #[cfg(feature = "variable-biflow")]
 const WINDOW_TAIL: usize = 5;
 
@@ -19,7 +17,6 @@ type Storage = Summaries;
 pub(in crate::flows) struct Measurements {
     samples: [u32; 8],
     count: u32,
-    // Store these together so the pending length fits beside the header.
     offset: u16,
     header: u8,
     len: u8,
@@ -30,8 +27,7 @@ impl Measurements {
         self.count
     }
 
-    /// Recover the two prefix counts once, before the first window change.
-    /// Pending samples remain in place and may still form a full device fold.
+    /// Include pending samples without consuming them.
     #[cfg(feature = "variable-biflow")]
     pub(in crate::flows) fn direction_counts(&self, out: &Storage) -> [u32; 2] {
         let pending = u32::from(self.len);
@@ -82,8 +78,7 @@ impl Measurements {
         let changed = !first && !self.layout().accepts(packet, false);
         #[cfg(feature = "variable-biflow")]
         if changed {
-            // Complete the previous layout's tail before reusing its
-            // descriptor. Any device prefix is materialized just once.
+            // Finish the old layout before replacing its descriptor.
             if let Some(tcp) = windows.as_deref_mut() {
                 self.replay_windows(|value, d| tcp.update_windows(value, d));
             }
@@ -137,8 +132,6 @@ impl Measurements {
                 }
             }
         }
-        // A jumbo also takes this path. The current packet keeps its full
-        // length and follows every older sample in arrival order.
         let out = self.flush(packet.timestamp_us - i64::from(age), out);
         out.observe(packet, fwd, age, gap);
     }

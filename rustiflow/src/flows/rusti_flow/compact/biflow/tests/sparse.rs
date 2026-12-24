@@ -39,7 +39,6 @@ fn first_gap_preserves_every_pending_tail_and_both_projections() {
                 if i == 0 {
                     packet.flags = SYN_FLAG;
                 }
-                // A zero length ACK by itself consumes no sequence space.
                 if i == before && bytes == 0 {
                     packet.flags |= FIN_FLAG;
                 }
@@ -78,8 +77,6 @@ fn sparse_ranges_match_scalar_eviction_late_fills_and_expansion() {
     for i in 0..6500 {
         let d = i % 2;
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        // First create 1,536 disjoint intervals per direction, exceeding
-        // scalar retention. Then revisit both retained and evicted regions.
         let (offset, length) = match i {
             0..3072 => (i / 2 * 64, 32),
             3072..6400 => ((seed % 1536) * 64 + (seed >> 27), 8 + (seed % 97) as u16),
@@ -133,8 +130,6 @@ fn commits_pending_suffix_before_multiple_wraps_and_old_retransmits() {
     }
 }
 
-// Reuse the one GPU owner in the isolated CUDA test. Every first gap
-// follows an in-flight fold with zero through eight more samples pending.
 #[cfg(feature = "gpu-fold")]
 pub(super) fn device_gap_snapshots() {
     enum Exit {
@@ -160,8 +155,7 @@ pub(super) fn device_gap_snapshots() {
                     reference.update_flow(&packet, d == 0)
                 );
             }
-            // The first clone queues a read. Its clone shares that reply but
-            // can still accept packets and resume independently on the CPU.
+            // Clones share a reply but resume independently on CPU.
             let mut branch = compact.clone();
             let mut scalar = reference.clone();
             saved.push((scalar.clone(), branch.clone()));
@@ -172,8 +166,6 @@ pub(super) fn device_gap_snapshots() {
             }
             saved.push((scalar, branch));
 
-            // Jump forward, fill the hole, then overlap both intervals.
-            // Resume at the original high end and issue more device folds.
             for i in 0..27 {
                 let start = match i {
                     0 => end[0] + 32,
@@ -213,7 +205,6 @@ pub(super) fn device_gap_snapshots() {
             saved.push((reference, compact));
         }
     }
-    // Some old generations are read only after their IDs have been reused.
     for (a, b) in saved.into_iter().rev() {
         assert_equivalent(&a, &b);
         assert_equivalent(&a, &b.clone());

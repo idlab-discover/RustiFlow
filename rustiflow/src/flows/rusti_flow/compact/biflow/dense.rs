@@ -1,6 +1,4 @@
-//! Keep the full table key plus ordinary flow state on two cache lines.
-//! Only contiguous payload ACKs that cannot change lifecycle or quality
-//! state update the cached TCP observations. Every potential transition uses BasicFlow.
+//! Cache only contiguous payload ACKs that cannot change lifecycle or quality.
 use super::{
     ip_protocol, offsets, record_from, BasicFlow, CompactFlow, Flow, FlowExpireCause, Measurements,
     PacketFeatures, RustiFlow, Summaries, TcpPrefix,
@@ -29,8 +27,7 @@ pub(crate) struct Live {
     end: [u32; 2],
     highest: [u32; 2],
     window: u16,
-    // Low two bits indicate eligible directions. Bits 2 and 3 indicate
-    // pending ACK-high changes to apply before a transition or snapshot.
+    // Bits 0–1 mark eligible directions and 2–3 mark dirty ACK highs.
     mask: u8,
     tcp: bool,
     samples: Measurements,
@@ -102,8 +99,7 @@ impl Live {
         #[cfg(feature = "variable-biflow")]
         let windows = if DEFER_WINDOWS && self.tcp && self.window == 0 {
             if was_fixed {
-                // The initial constant includes the pending directions.
-                // Flush only timing and lengths before reusing those bytes.
+                // The initial window includes pending samples. Flush only timing and lengths.
                 self.samples.flush(self.first, &mut self.cold.summaries);
             }
             Some(&mut self.cold.tcp)
@@ -145,8 +141,6 @@ impl Live {
         Some(done)
     }
 
-    // Keep the terminal flag hot without touching the cold block on
-    // ordinary updates. Cached TCP observations use only bits 0 through 3.
     #[cfg(feature = "gpu-fold")]
     const CLOSED: u8 = 1 << 7;
 

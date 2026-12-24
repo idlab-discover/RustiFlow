@@ -22,15 +22,11 @@ pub struct RetransmissionStats {
 
 #[derive(Clone, Default)]
 struct SequenceHistory {
-    // Disjoint, non-adjacent half-open ranges in unwrapped sequence space.
-    // The highest range is inline and serves as the unwrap reference.
-    // An empty latest range means this direction has seen no sequence space.
+    // Disjoint half-open ranges. Unwrap against the highest end.
     latest: Range<i64>,
     earlier: Option<Box<EarlierRanges>>,
 }
 
-// Keep the in-order flow small. Only gaps and late data need this
-// sorted history, which never holds more than 1023 disjoint ranges.
 #[derive(Clone, Default)]
 struct EarlierRanges {
     ranges: VecDeque<Range<i64>>,
@@ -46,8 +42,6 @@ impl EarlierRanges {
 
     fn merge(&mut self, mut start: i64, mut end: i64, latest: &mut Range<i64>) -> bool {
         let ranges = &mut self.ranges;
-        // Late packets often touch the latest few gaps. Limit the backward
-        // scan and use binary search for more distant sequence numbers.
         let mut first = ranges.len();
         let limit = first.saturating_sub(8);
         while first > limit && ranges[first - 1].end >= start {
@@ -57,7 +51,7 @@ impl EarlierRanges {
             first = ranges.partition_point(|range| range.end < start);
         }
 
-        // Adjoining ranges merge, but only shared bytes count as a repeat.
+        // Merge adjacent ranges. Count only overlap.
         let mut overlaps = end > latest.start;
         let mut last = first;
         while last < ranges.len() && ranges[last].start <= end {
@@ -76,8 +70,7 @@ impl EarlierRanges {
         } else if ranges.len() < MAX_SEQUENCE_RANGES - 1 {
             ranges.insert(first, start..end);
         } else if first > 0 {
-            // Evict the lowest range first. At position zero the new
-            // range itself would be evicted, so leave a full deque alone.
+            // A new lowest range would evict itself.
             ranges.pop_front();
             ranges.insert(first - 1, start..end);
         }
@@ -86,8 +79,7 @@ impl EarlierRanges {
 }
 
 impl SequenceHistory {
-    /// Each contiguous segment that crosses 2^32 is committed individually,
-    /// so the pending suffix ends in the same epoch as its starting point.
+    /// Commit each wrap separately. The pending suffix stays within one epoch.
     #[cfg(feature = "sparse-biflow")]
     fn extend_to(&mut self, end: u32) {
         if !self.latest.is_empty() {
@@ -115,11 +107,9 @@ impl SequenceHistory {
         self.observe_nonadjacent(sequence, length)
     }
 
-    // Keep the range searches and merging out of the in-order path.
     #[inline(never)]
     fn observe_nonadjacent(&mut self, sequence: u32, length: i64) -> bool {
-        // Choose the nearest sequence epoch. As with TCP serial comparisons,
-        // a jump of half the sequence space or more is ambiguous.
+        // Nearest-epoch unwrapping assumes jumps below 2^31.
         let reference = self.latest.end;
         let start = reference + i64::from(sequence.wrapping_sub(reference as u32) as i32);
         let end = start + length;
@@ -139,9 +129,8 @@ impl SequenceHistory {
     }
 }
 
-/// Counts packets overlapping retained TCP data or SYN/FIN sequence space.
-/// Each direction retains at most 1024 merged ranges, evicting the lowest
-/// sequence ranges first. Retransmissions into evicted history may be missed.
+/// Count overlap with retained data, SYN or FIN. Each direction evicts
+/// the lowest of more than 1024 ranges, so older repeats can be missed.
 impl RetransmissionStats {
     #[cfg(feature = "compact-biflow")]
     pub(in crate::flows) fn continuous([fwd, bwd]: [Range<i64>; 2]) -> Self {
@@ -151,8 +140,7 @@ impl RetransmissionStats {
         stats
     }
 
-    /// Commit adjacent bytes before the ordinary history handles a gap,
-    /// repeat, late fill, wrap, or a direction's first observed segment.
+    /// Commit the pending suffix before any discontinuity or wrap.
     #[cfg(feature = "sparse-biflow")]
     pub(in crate::flows) fn observe_after_suffix(
         &mut self,
@@ -167,7 +155,7 @@ impl RetransmissionStats {
         };
         history.extend_to(end);
         Self::update_direction(history, count, packet);
-        // A retransmit or late fill must not regress the high end.
+        // Late fills cannot lower the high end.
         history.latest.end as u32
     }
 
@@ -205,11 +193,9 @@ impl RetransmissionStats {
 impl FlowFeature for RetransmissionStats {
     fn update(&mut self, packet: &PacketFeatures, is_forward: bool, _last_timestamp_us: i64) {
         if packet.protocol != ip_protocol::TCP {
-            // Retransmission stats are TCP-only.
             return;
         }
 
-        // Exclude pure ACKs (only ACK flag set, no data length).
         if packet.flags == ACK_FLAG && packet.data_length == 0 {
             return;
         }
@@ -229,9 +215,7 @@ impl FlowFeature for RetransmissionStats {
         }
     }
 
-    fn close(&mut self, _last_timestamp_us: i64, _cause: FlowExpireCause) {
-        // No active state to close
-    }
+    fn close(&mut self, _last_timestamp_us: i64, _cause: FlowExpireCause) {}
 
     fn write_fields(&self, output: &mut impl Record) {
         output.field(self.fwd_retransmission_count + self.bwd_retransmission_count);
