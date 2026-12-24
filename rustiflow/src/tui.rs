@@ -225,22 +225,10 @@ fn handle_title_bar_input(key: KeyEvent, app: &mut App) -> Result<Option<Config>
             app.title_bar_state.select(Some(i));
         }
         KeyCode::Enter => match app.title_bar_state.selected() {
-            Some(0) => {
-                // Start
-                return Ok(Some(app.config.clone()));
-            }
-            Some(1) => {
-                // Quit
-                return Err("User quit".into());
-            }
-            Some(2) => {
-                // Save config to file
-                app.focus = AppFocus::ConfigFileSaveInput;
-            }
-            Some(3) => {
-                // Reset config
-                app.config = Config::reset();
-            }
+            Some(0) => return Ok(Some(app.config.clone())),
+            Some(1) => return Err("User quit".into()),
+            Some(2) => app.focus = AppFocus::ConfigFileSaveInput,
+            Some(3) => app.config = Config::reset(),
             _ => {}
         },
         KeyCode::Down => {
@@ -661,7 +649,6 @@ fn ui_main_screen(f: &mut Frame, app: &App) {
 
     let background = Block::default().style(Style::default().bg(Color::Black));
 
-    // Render the background block over the entire terminal area
     f.render_widget(background, size);
 
     if matches!(
@@ -677,7 +664,6 @@ fn ui_main_screen(f: &mut Frame, app: &App) {
         .constraints([Constraint::Length(3), Constraint::Min(0)].as_ref())
         .split(size);
 
-    // Title Bar
     let title_bar_layout = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(50), Constraint::Percentage(50)].as_ref())
@@ -695,7 +681,6 @@ fn ui_main_screen(f: &mut Frame, app: &App) {
 
     render_title_buttons(f, app, title_bar_layout[1]);
 
-    // Split the rest of the screen into three columns
     let columns = Layout::default()
         .direction(Direction::Horizontal)
         .constraints(
@@ -708,16 +693,12 @@ fn ui_main_screen(f: &mut Frame, app: &App) {
         )
         .split(chunks[1]);
 
-    // Left Column: Menu
     render_menu(f, app, columns[0]);
 
-    // Middle Column: Content based on menu selection
     render_content(f, app, columns[1]);
 
-    // Right Column: Current Selections
     render_current_selections(f, app, columns[2]);
 
-    // Popups
     render_popups(f, app, size);
 }
 
@@ -1072,7 +1053,6 @@ fn render_current_selections(f: &mut Frame, app: &App, area: Rect) {
         ])),
     ];
 
-    // Build the Mode entry dynamically
     let mode_item = match &app.config.command {
         Commands::Realtime {
             interface,
@@ -1229,7 +1209,6 @@ fn render_popup_input(f: &mut Frame, size: Rect, input_text: &str, title: &str) 
         .block(command_input_block)
         .style(Style::default().fg(Color::White));
 
-    // Center the block in the middle of the screen
     let popup_area = centered_rect(50, 15, size);
     f.render_widget(Clear, popup_area);
     f.render_widget(
