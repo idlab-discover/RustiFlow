@@ -16,6 +16,7 @@ through its default gateway during calibration, steering misses and shutdown.
 Before each window the controller rejects bridge/bond members, possible
 default interfaces and unguarded forwarding. Inspect without sending traffic
 with `python3 -B calibrate.py --check-isolation "$dev"` in each workdir.
+The local gauntlet applies the same checks to both ports.
 This read-only check cannot establish physical isolation or audit local
 delivery, NAT, BPF or out-of-band forwarding.
 
@@ -41,6 +42,8 @@ Use Python 3, noninteractive sudo, ethtool and mlx5-style physical counters
 including FCS and size buckets. Set `SENDER_LINK_LOCAL` to TX’s link-local
 IPv6 address without the zone, or omit `--prime` when unavailable.
 Skip modprobe if pktgen is already loaded or using verbs TX.
+Synchronize the benchmark worker and its three helper scripts on **both**
+hosts after each update. An older receiver may omit full export validation.
 
 ```bash
 cargo xtask ebpf-ipv4 --release
@@ -258,9 +261,20 @@ sorted keys. For a single unrotated file the hash covers its bytes.
 Live size samples include the open member. Reject missing or unfinished
 files, changed schemas, failed transfers and nonzero exits.
 
+Every member must match the pinned 203-column header in order.
+`export_schema_sha256` hashes the comma-joined names without a newline.
+`export_rows` counts all rows, including repeated expirations.
+CSV readback checks complete lines, width, UTC timestamps, signed integers,
+finite doubles and nonempty fields. Single-file CSV runs this check on RX
+during finalization. Rotated CSV runs it on the controller after transfer.
+
 Install DuckDB on the controller and add `--export parquet`. Allow space
-for both copies and a temporary CSV projection. The controller verifies
-size, SHA-256, 203 columns and the same packet/session checks as CSV.
+for both copies and a temporary CSV projection. After verifying the file
+hashes the controller checks each member's types and decodes every column
+with a 512 MB DuckDB buffer budget. It then projects the packet/session
+fields and checks that the row count agrees. Require zero `direction_errors`
+for forward and backward counts to reconcile with each row total.
+Decoding alone cannot prove feature values or packet identity.
 `csv_packets` and `csv_size_samples` apply to either format.
 `--parquet-queue-capacity` enables bounded per-shard projection tasks.
 Without it workers project inline. Measure compression and close time.

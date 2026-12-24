@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 import csv
+from datetime import datetime
 import hashlib
 from importlib.util import find_spec
 import ipaddress
@@ -26,6 +27,7 @@ from gauntlet import (NET, SIZES, capture_summary, export_path, frame_mix, membe
                       rotation_size, series_paths, start_capture, stream_archive, target_pps, write_json)
 
 MAX_VERBS_FLOWS = 1_000_000
+FULL_HEADER_SHA256 = "d2317542cc57f8aef33b11b86074eb0827eeb42886d835b5e223f56cc50eec23"
 
 
 def ssh(host, *cmd):
@@ -382,7 +384,7 @@ def export_summary(path, case):
     frame = frame_mix(case["size"])[0][0] if profile == "udp" and case.get("verbs_tagged") else None
     return csv_summary(path, case.get("verbs_flows"), profile, case.get("active_timeout"),
                        case.get("verbs_session_packets") or SESSION_PACKETS,
-                       case.get("verbs_tcp_options"), frame)
+                       case.get("verbs_tcp_options"), frame, projection=case.get("projection", "csv"))
 
 
 def payload_total(value):
@@ -392,15 +394,63 @@ def payload_total(value):
     return int(total)
 
 
-def csv_rows(path):
+def field_type(name):
+    if name in {"flow_id", "source_ip", "destination_ip", "source_ip_scope", "destination_ip_scope",
+                "path_locality", "flow_expire_cause", "tcp_close_style", "flags"}:
+        return "VARCHAR"
+    if name in {"timestamp_first", "timestamp_last"}:
+        return "TIMESTAMP WITH TIME ZONE"
+    if name.endswith("_count") or name in {
+        "source_port", "destination_port", "protocol", "ip_version", "flow_duration_us",
+        "tcp_handshake_completed", "tcp_reset_before_handshake", "tcp_reset_after_handshake",
+        "fwd_non_zero_payload_packets", "bwd_non_zero_payload_packets", "icmp_type", "icmp_code",
+        "fwd_init_window_size", "bwd_init_window_size",
+    }:
+        return "BIGINT"
+    return "DOUBLE"
+
+
+def full_schema(columns):
+    if (len(columns) != 203 or any("," in name for name in columns)
+            or hashlib.sha256(",".join(columns).encode()).hexdigest() != FULL_HEADER_SHA256):
+        raise ValueError("unexpected full RustiFlow schema")
+    return [field_type(name) for name in columns]
+
+
+def check_csv_values(row, types):
+    for value, kind in zip(row, types, strict=True):
+        if not value:
+            raise ValueError("empty field")
+        if kind == "DOUBLE":
+            if not math.isfinite(float(value)) or "_" in value:
+                raise ValueError("invalid double")
+        elif kind == "BIGINT":
+            if not -(1 << 63) <= int(value) < 1 << 63 or "_" in value:
+                raise ValueError("invalid integer")
+        elif kind == "TIMESTAMP WITH TIME ZONE":
+            if not re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d{1,6})? UTC", value):
+                raise ValueError("expected UTC timestamp")
+            datetime.fromisoformat(value[:-4])
+
+
+def complete_lines(stream):
+    for line in iter(lambda: stream.readline(1 << 20), ""):
+        if not line.endswith("\n"):
+            raise ValueError(f"unfinished or oversized CSV row in {stream.name}")
+        yield line
+
+
+def csv_rows(path, full_csv):
     rotated = isinstance(path, list)
     header = None
     for member in path if rotated else [path]:
-        with member.open(newline="") as stream:
-            rows = csv.reader(stream, strict=True)
+        with member.open(encoding="utf-8", newline="") as stream:
+            rows = csv.reader(complete_lines(stream) if full_csv else stream, strict=True)
             columns = next(rows, None)
             if not columns or (rotated and (len(columns) != 203 or len(set(columns)) != 203)):
                 raise ValueError(f"unexpected CSV schema in {member.name}")
+            if full_csv:
+                types = full_schema(columns)
             if header is None:
                 header = columns
                 yield header
@@ -410,6 +460,11 @@ def csv_rows(path):
             for row in rows:
                 if len(row) != len(header):
                     raise ValueError(f"incomplete CSV row in {member.name}")
+                if full_csv:
+                    try:
+                        check_csv_values(row, types)
+                    except ValueError as exc:
+                        raise ValueError(f"invalid CSV row in {member.name}:{rows.line_num}: {exc}") from exc
                 has_rows = True
                 yield row
             if rotated and len(path) > 1 and not has_rows:
@@ -417,7 +472,7 @@ def csv_rows(path):
 
 
 def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets=SESSION_PACKETS,
-                tcp_options=None, udp_frame=None):
+                tcp_options=None, udp_frame=None, *, projection=None):
     total = test = 0
     test_rows = active_rows = active_packets = 0
     paired = profile != "udp"
@@ -430,11 +485,14 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
     peers = {"198.19.0.1", "2001:db8:19::1"} if streams else {"198.19.0.1"}
     first_v6 = int(ipaddress.IPv6Address("2001:db8:18::1"))
     tcp_packets = retransmissions = invalid_rows = ipv6_packets = 0
-    with closing(csv_rows(path)) as rows:
+    row_count = direction_errors = 0
+    with closing(csv_rows(path, projection == "csv")) as rows:
         header = next(rows)
         src, dst, proto, sport, count = [header.index(k) for k in
             ("source_ip", "destination_ip", "protocol", "source_port", "packet_count")]
         dport = header.index("destination_port")
+        if paired or projection:
+            fwd, bwd = header.index("fwd_packet_count"), header.index("bwd_packet_count")
         if active_timeout is not None or sessions:
             cause = header.index("flow_expire_cause")
         if check_options:
@@ -446,9 +504,7 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
                 "total_fin_flag_count")]
             active, idle, iat = [header.index(k) for k in ("active_total", "idle_total", "iat_total")]
         if paired:
-            fwd, bwd, ack, retx = [header.index(k) for k in (
-                "fwd_packet_count", "bwd_packet_count", "total_ack_flag_count",
-                "flow_retransmission_count")]
+            ack, retx = header.index("total_ack_flag_count"), header.index("flow_retransmission_count")
         if streams or udp_frame:
             data, headers, lengths = [header.index(k) for k in (
                 "payload_len_total", "header_len_total", "packet_len_total")]
@@ -456,7 +512,11 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
             fwd_bytes, bwd_bytes = [header.index(k) for k in (
                 "fwd_payload_len_total", "bwd_payload_len_total")]
         for row in rows:
+            row_count += 1
             packets = int(row[count])
+            if paired or projection:
+                forward, backward = int(row[fwd]), int(row[bwd])
+                direction_errors += min(forward, backward) < 0 or forward + backward != packets
             total += packets
             # RustiFlow takes the orientation of the first data packet.
             reverse = paired and row[src] in peers
@@ -479,7 +539,6 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
                     raise ValueError("unexpected test tuple")
                 if paired:
                     tcp = profile == "tcp-pairs" or index % 2 == 1
-                    forward, backward = int(row[fwd]), int(row[bwd])
                     if reverse:
                         forward, backward = backward, forward
                     counts[index] += forward
@@ -554,6 +613,10 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
                 active_rows += 1
                 active_packets += packets
     summary = dict(csv_packets=total, exported=test)
+    if projection:
+        summary.update(export_rows=row_count, direction_errors=direction_errors)
+    if projection == "csv":
+        summary["export_schema_sha256"] = FULL_HEADER_SHA256
     if sessions:
         summary.update(test_rows=test_rows, tcp_sessions=terminated, tcp_handshakes=handshakes)
     if active_timeout is not None:
@@ -760,11 +823,18 @@ def summarize(case, out, tx, rx, metrics, refresh=None):
         if case.get("projection") == "parquet":
             from parquet_readback import checked_projection
             with checked_projection(case, out, metrics, ssh) as fields:
-                metrics.update(export_summary(fields, case))
+                projected = export_summary(fields, case)
+                if projected["export_rows"] != metrics["export_rows"]:
+                    raise ValueError("incomplete Parquet projection")
+                metrics.update(projected)
         elif case.get("rotate_mib"):
             from parquet_readback import archive_series
             paths = archive_series(case, out, metrics, ssh)
             metrics.update(export_summary(paths, case))
+        if (metrics.get("export_schema_sha256") != FULL_HEADER_SHA256
+                or any(type(metrics.get(k)) is not int or metrics[k] < 0
+                       for k in ("export_rows", "direction_errors"))):
+            raise ValueError("missing full export validation, check receiver script version")
         summary.update(metrics, sent=tx["sent"], coverage=metrics["exported"] / tx["sent"])
         if "received_frames" in metrics:
             # Raw receive queues bypass the kernel netdev counters.
@@ -778,6 +848,7 @@ def summarize(case, out, tx, rx, metrics, refresh=None):
             summary["reconciled"] = (metrics["csv_packets"] == metrics["submitted"] and
                                      metrics["matched"] == metrics["submitted"] + metrics["ring_dropped"])
         summary["complete"] = (summary["qualified"] and summary["reconciled"] and
+                               not metrics["direction_errors"] and
                                not summary["buffer_misses"] and not metrics.get("ring_dropped") and
                                not summary.get("priority_discards") and not rx.get("rx_discards_phy") and
                                metrics["exported"] == tx["sent"])

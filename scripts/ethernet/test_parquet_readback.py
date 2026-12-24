@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import duckdb
 
-from benchmark import csv_summary, parse_args
+from benchmark import csv_summary, field_type, parse_args
 from parquet_readback import checked_projection, FIELDS
 
 
@@ -21,6 +21,11 @@ class ParquetReadbackTest(unittest.TestCase):
         self.source = self.out / "source.parquet"
         self.case = dict(receiver="rx", workdir="lab")
         self.metrics = dict(remote_dir="/home/user/lab/trial-abc_1")
+        # Pin the order of the small fixture's named fields without copying the production header.
+        self.columns = [*FIELDS, "timestamp_first", "timestamp_last", "up_down_ratio"]
+        self.columns.extend(f"field{i}" for i in range(203 - len(self.columns)))
+        self.fingerprint = hashlib.sha256(",".join(self.columns).encode()).hexdigest()
+        self.enterContext(patch("benchmark.FULL_HEADER_SHA256", self.fingerprint))
 
     def test_queue_requires_the_selected_export(self):
         base = ["--sender", "tx", "--receiver", "rx", "--tx", "eth1", "--rx", "eth2",
@@ -34,17 +39,20 @@ class ParquetReadbackTest(unittest.TestCase):
             with self.subTest(extra=extra), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 parse_args([*base, *extra])
 
-    def make_source(self, width=203, **overrides):
+    def make_source(self, width=203, wrong_type=None, **overrides):
         values = dict(source_ip="'198.18.0.1'", destination_ip="'198.19.0.1'", protocol=17,
-                      source_port=9, destination_port=10000, packet_count=17)
+                      source_port=9, destination_port=10000, packet_count=17,
+                      timestamp_first="'2026-01-03 03:04:05+00'", timestamp_last="'2026-01-03 03:04:05+00'")
         values.update(overrides)
-        columns = list(FIELDS) + [f"field{i}" for i in range(width - len(FIELDS))]
-        fields = ", ".join(f"{values.get(c, 0)} AS {c}" for c in columns)
+        fields = []
+        for column in self.columns[:width]:
+            kind = "VARCHAR" if column == wrong_type else field_type(column)
+            fields.append(f"CAST({values.get(column, 0)} AS {kind}) AS {column}")
         with duckdb.connect() as db:
-            db.sql("SELECT " + fields).write_parquet(str(self.source))
+            db.sql("SELECT " + ", ".join(fields)).write_parquet(str(self.source))
         data = self.source.read_bytes()
         self.metrics.update(export_bytes=len(data), export_sha256=hashlib.sha256(data).hexdigest())
-        return hashlib.sha256(",".join(columns).encode()).hexdigest()
+        return self.fingerprint
 
     def ssh(self, host, *command):
         self.assertEqual((host, *command), ("rx", "sudo", "-n", "cat", "--", "lab/trial-abc_1/flows.parquet"))
@@ -56,6 +64,7 @@ class ParquetReadbackTest(unittest.TestCase):
             result = csv_summary(fields, 1)
         self.assertEqual((result["csv_packets"], result["exported"], result["active_tuples"]), (17, 17, 1))
         self.assertEqual(self.metrics["parquet_schema_sha256"], fingerprint)
+        self.assertEqual((self.metrics["export_schema_sha256"], self.metrics["export_rows"]), (fingerprint, 1))
         self.assertEqual((self.out / "flows.parquet").read_bytes(), self.source.read_bytes())
         self.assertFalse(fields.exists())
 
@@ -96,6 +105,19 @@ class ParquetReadbackTest(unittest.TestCase):
             with checked_projection(self.case, self.out, self.metrics, self.ssh):
                 self.fail("unexpectedly read an incomplete schema")
 
+    def test_unprojected_parquet_page_is_read(self):
+        self.make_source()
+        with duckdb.connect() as db:
+            offset, = db.execute("SELECT data_page_offset FROM parquet_metadata(?) "
+                                 "WHERE path_in_schema='field100'", [str(self.source)]).fetchone()
+        with self.source.open("r+b") as file:
+            file.seek(offset)
+            file.write(bytes(8))
+        self.metrics.update(export_sha256=hashlib.sha256(self.source.read_bytes()).hexdigest())
+        with self.assertRaises(duckdb.Error):
+            with checked_projection(self.case, self.out, self.metrics, self.ssh):
+                self.fail("readback skipped a damaged data page")
+
     @patch("parquet_readback.archive_series")
     def test_rotated_projection_checks_each_schema_before_aggregating(self, archive):
         first = self.out / "first.parquet"
@@ -106,9 +128,10 @@ class ParquetReadbackTest(unittest.TestCase):
         self.make_source(packet_count=11)
         with checked_projection(self.case, self.out, self.metrics, self.ssh) as fields:
             self.assertEqual(csv_summary(fields, None), dict(csv_packets=18, exported=18))
-        for change in (dict(width=202), dict(field100="1::DOUBLE")):
+        for change in (dict(width=202), dict(wrong_type="field100"), dict(field100="NULL"),
+                       dict(field100="'NaN'"), dict(flow_expire_cause="''")):
             self.make_source(**change)
-            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "schema"):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "schema|type|values"):
                 with checked_projection(self.case, self.out, self.metrics, self.ssh):
                     self.fail("accepted inconsistent schemas")
 

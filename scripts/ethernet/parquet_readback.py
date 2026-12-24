@@ -10,8 +10,7 @@ import tempfile
 
 from gauntlet import manifest_digest, member_path
 
-# Project only the fields used by the same per-flow checks as CSV. Preserve the
-# full file for independent feature checks without installing DuckDB on RX.
+# Only these fields need a temporary CSV after validating all columns.
 FIELDS = (
     "source_ip destination_ip protocol source_port destination_port packet_count "
     "flow_expire_cause tcp_handshake_completed tcp_close_style total_syn_flag_count "
@@ -103,30 +102,47 @@ def archive_parquet(case, out, metrics, ssh):
     return [destination]
 
 
+def check_member(data, path):
+    from benchmark import full_schema
+
+    columns = data.columns
+    expected = full_schema(columns)
+    if list(map(str, data.types)) != expected:
+        raise ValueError(f"unexpected Parquet type in {path.name}")
+    invalid = []
+    for column, kind in zip(columns, expected, strict=True):
+        invalid.append(f"{column} IS NULL")
+        if kind in ("DOUBLE", "TIMESTAMP WITH TIME ZONE"):
+            invalid.append(f"NOT isfinite({column})")
+        elif kind == "VARCHAR":
+            invalid.append(f"{column} = ''")
+    # Force decoding even when footer statistics can answer every count.
+    # Only the single aggregate row crosses into Python.
+    (rows, bad, _), = data.aggregate(
+        f"count(*), count(*) FILTER (WHERE {' OR '.join(invalid)}), "
+        f"bit_xor(hash({','.join(columns)}))"
+    ).fetchall()
+    if bad:
+        raise ValueError(f"invalid Parquet values in {path.name}")
+    return rows
+
+
 @contextmanager
 def checked_projection(case, out, metrics, ssh):
     import duckdb
+    from benchmark import FULL_HEADER_SHA256
 
     files = archive_parquet(case, out, metrics, ssh)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         fields = Path(tmp) / "fields.csv"
-        with duckdb.connect(config={"threads": 4}) as db:
-            data = db.read_parquet(str(files[0]))
-            columns, types = data.columns, data.types
-            if len(columns) != 203 or len(set(columns)) != 203 or not set(FIELDS).issubset(columns):
-                raise ValueError("unexpected RustiFlow Parquet schema")
-            for path in files[1:]:
-                part = db.read_parquet(str(path))
-                if part.columns != columns or part.types != types:
-                    raise ValueError(f"Parquet schema changed in {path.name}")
-            if len(files) > 1:
-                paths = [str(path) for path in files]
-                empty = db.execute("SELECT file_name FROM parquet_file_metadata(?) WHERE num_rows = 0",
-                                   [paths]).fetchone()
-                if empty:
-                    raise ValueError(f"empty Parquet member {empty[0]}")
-                data = db.read_parquet(paths)
-            metrics["parquet_columns"] = len(columns)
-            metrics["parquet_schema_sha256"] = hashlib.sha256(",".join(columns).encode()).hexdigest()
-            data.project(",".join(FIELDS)).write_csv(str(fields), header=True)
+        with duckdb.connect(config={"threads": 4, "memory_limit": "512MB", "temp_directory": tmp}) as db:
+            total = 0
+            for path in files:
+                rows = check_member(db.read_parquet(str(path)), path)
+                if len(files) > 1 and not rows:
+                    raise ValueError(f"empty Parquet member {path.name}")
+                total += rows
+            db.read_parquet(list(map(str, files))).project(",".join(FIELDS)).write_csv(str(fields), header=True)
+            metrics.update(parquet_columns=203, parquet_schema_sha256=FULL_HEADER_SHA256,
+                           export_schema_sha256=FULL_HEADER_SHA256, export_rows=total)
         yield fields

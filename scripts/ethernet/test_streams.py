@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from benchmark import csv_summary, parse_args, summarize
+from benchmark import FULL_HEADER_SHA256, csv_summary, parse_args, summarize
 from calibrate import SESSION_PACKETS, assess, control_frames, send_verbs, session_totals, tuple_digest
 from identity_expect import expectations
 from verify_ingress import checksum
@@ -573,6 +573,7 @@ int main(int argc, char **argv) {
     def test_payload_digest_guards_equal_packet_totals(self, assess):
         assess.return_value = dict(qualified=True, host_gap=100, buffer_misses=0)
         metrics = dict(processed_packets=100, csv_packets=100, received_frames=100,
+                       export_schema_sha256=FULL_HEADER_SHA256, export_rows=1, direction_errors=0,
                        exported=100, port_buffer_misses=0, counts_sha256="same", payload_sha256="a")
         with patch("builtins.print"):
             case = dict(verbs_profile="mixed-streams", verbs_flows=4, cpus=[2],

@@ -1,6 +1,7 @@
 """Offline checks for Tier 2 selection and measurement sequencing."""
 from pathlib import Path
 from contextlib import nullcontext
+import hashlib
 import json
 import subprocess
 import sys
@@ -9,9 +10,13 @@ from threading import Event
 import unittest
 from unittest.mock import MagicMock, call, patch
 
-from benchmark import (age_summary, campaign, csv_visibility, latency_summary, ordering_summary, parse_args,
+from benchmark import (FULL_HEADER_SHA256, age_summary, campaign, csv_visibility, latency_summary, ordering_summary, parse_args,
                        place_receiver, prepare, refresh_prime, sample_csv, send_load, striding_summary,
                        summarize, synchronized_senders, trial, watch_csv)
+
+
+def checked_export(**metrics):
+    return dict(export_schema_sha256=FULL_HEADER_SHA256, export_rows=1, direction_errors=0, **metrics)
 
 
 class BenchmarkTest(unittest.TestCase):
@@ -23,10 +28,9 @@ class BenchmarkTest(unittest.TestCase):
                                 "--out", str(Path(tmp.name) / "results"), "--rate", "800"])
 
     def test_udp_payload_totals_include_every_expiration(self):
-        from benchmark import export_summary
+        from benchmark import csv_summary
         from calibrate import tuple_digest
         path = self.args.out.with_suffix(".csv")
-        case = dict(verbs_flows=2, size="64", verbs_profile="udp", verbs_tagged=True)
         header = ("source_ip,destination_ip,protocol,source_port,destination_port,packet_count,"
                   "payload_len_total,header_len_total,packet_len_total\n")
         key = "198.18.0.1,198.19.0.1,17,9,10000,"
@@ -34,9 +38,49 @@ class BenchmarkTest(unittest.TestCase):
         expected = dict(csv_packets=3, exported=3, counts_sha256=tuple_digest([3, 0]),
                         payload_bytes=54, payload_sha256=tuple_digest([54, 0]),
                         invalid_rows=0, active_tuples=1)
-        self.assertEqual(export_summary(path, case), expected)
+        self.assertEqual(csv_summary(path, 2, udp_frame=64), expected)
         path.write_text(header + key + "2,35,16,92\n" + key + "1,19,8,46\n")
-        self.assertEqual(export_summary(path, case), dict(expected, invalid_rows=2))
+        self.assertEqual(csv_summary(path, 2, udp_frame=64), dict(expected, invalid_rows=2))
+
+    def test_partial_csv_cannot_certify_a_full_export(self):
+        from benchmark import export_summary
+        path = self.args.out.with_suffix(".csv")
+        path.write_text("source_ip,destination_ip,protocol,source_port,destination_port,packet_count\n"
+                        "198.18.0.1,198.19.0.1,17,9,10000,1\n")
+        with self.assertRaisesRegex(ValueError, "schema"):
+            export_summary(path, dict(verbs_flows=1, projection="csv"))
+
+    def test_validate_all_csv_fields_and_keep_repeated_expirations(self):
+        from benchmark import export_summary
+        paths = [self.args.out.with_suffix(f".{i}.csv") for i in (1, 2)]
+        header = ("source_ip,destination_ip,protocol,source_port,destination_port,packet_count,"
+                  "timestamp_first,flow_expire_cause,fwd_packet_count,bwd_packet_count"
+                  + "".join(f",x{i}" for i in range(193)))
+        fingerprint = hashlib.sha256(header.encode()).hexdigest()
+        row = ["198.18.0.1", "198.19.0.1", "17", "9", "10000", "2",
+               "2026-01-03 03:04:05.000001 UTC", "Active Timeout", "2", "0", *(["0"] * 193)]
+        case = dict(verbs_flows=1, active_timeout=3, projection="csv")
+        for path in paths:
+            path.write_text(header + "\n" + ",".join(row) + "\n")
+        with self.assertRaisesRegex(ValueError, "schema"):
+            export_summary(paths, case)
+        with patch("benchmark.FULL_HEADER_SHA256", fingerprint):
+            report = export_summary(paths, case)
+            self.assertEqual((report["export_rows"], report["active_rows"], report["exported"]), (2, 2, 4))
+            paths[1].write_text(header + "\n" + ",".join(row))
+            with self.assertRaisesRegex(ValueError, "unfinished"):
+                export_summary(paths, case)
+            inconsistent = row.copy()
+            inconsistent[8] = "0"
+            paths[1].write_text(header + "\n" + ",".join(inconsistent) + "\n")
+            self.assertEqual(export_summary(paths, case)["direction_errors"], 1)
+            for index, value in [(0, ""), (5, "1.5"), (5, str(1 << 63)), (6, "2024-02-31 00:00:00 UTC"),
+                                 (-1, ""), (-1, "bad"), (-1, "NaN"), (-1, "inf")]:
+                damaged = row.copy()
+                damaged[index] = value
+                paths[1].write_text(header + "\n" + ",".join(damaged) + "\n")
+                with self.subTest(index=index, value=value), self.assertRaisesRegex(ValueError, "CSV row"):
+                    export_summary(paths, case)
 
     def test_csv_visibility_requires_live_verbs_and_csv(self):
         argv = ["--sender", "s", "--receiver", "r", "--tx", "t", "--rx", "r",
@@ -172,7 +216,7 @@ class BenchmarkTest(unittest.TestCase):
     def test_late_refresh_disqualifies_without_discarding_packet_accounting(self, _assess, _query, capture):
         case = dict(prime="fe80::1", refresh_prime_at=150, sender="s", receiver="r",
                     worker="helper", rx="rx", seconds=300)
-        capture.return_value = nullcontext(dict(exported=10, csv_packets=10, matched=10,
+        capture.return_value = nullcontext(checked_export(exported=10, csv_packets=10, matched=10,
                                                 submitted=10, ring_dropped=0))
         with patch("builtins.print"):
             result = trial(case, self.args.out, live=True)
@@ -448,7 +492,7 @@ class BenchmarkTest(unittest.TestCase):
         ]:
             with self.subTest(sent=sent, missed=missed, dropped=dropped, qualified=qualified):
                 query.side_effect = ["", f'{{"sent": {sent}}}', ""]
-                capture.return_value = nullcontext(dict(exported=100, csv_packets=102,
+                capture.return_value = nullcontext(checked_export(exported=100, csv_packets=102,
                                                         matched=102 + dropped, submitted=102,
                                                         ring_dropped=dropped))
                 assess.return_value = dict(qualified=qualified, buffer_misses=missed)
@@ -527,7 +571,7 @@ class BenchmarkTest(unittest.TestCase):
     def test_verbs_uses_port_misses_and_completion_counts(self, capture, query, assess):
         case = dict(prime=None, receiver="r", sender="s", rx="eth1", worker="helper", seconds=1)
         query.side_effect = ["rx_packets_phy: 0", '{"sent": 100}', "rx_packets_phy: 100"]
-        capture.return_value = nullcontext(dict(exported=98, csv_packets=98, processed_packets=98,
+        capture.return_value = nullcontext(checked_export(exported=98, csv_packets=98, processed_packets=98,
                                                 port_buffer_misses=2, received_frames=98))
         assess.return_value = dict(qualified=True, host_gap=100, buffer_misses=0)
         with patch("builtins.print"):
@@ -541,7 +585,7 @@ class BenchmarkTest(unittest.TestCase):
         from benchmark import summarize
         self.args.out.mkdir()
         assess.return_value = dict(qualified=True, host_gap=100, buffer_misses=0, priority_discards=2)
-        metrics = dict(processed_packets=100, csv_packets=100, received_frames=100,
+        metrics = checked_export(processed_packets=100, csv_packets=100, received_frames=100,
                        exported=100, port_buffer_misses=0)
         with patch("builtins.print"):
             result = summarize({}, self.args.out, dict(sent=100), dict(rx_packets_phy=102), metrics)
@@ -561,8 +605,8 @@ class BenchmarkTest(unittest.TestCase):
                           netdev_buffer_misses=25 if live else 29)
             data = dict(wire_samples=[first, second])
             if live:
-                data.update(exported=100, csv_packets=100, matched=100, submitted=100,
-                            ring_dropped=0)
+                data.update(checked_export(exported=100, csv_packets=100, matched=100,
+                                           submitted=100, ring_dropped=0))
             helper = 'import sys; print("ready", flush=True); sys.stdin.read(); print(sys.argv[1])'
             ssh.return_value = [sys.executable, "-c", helper, json.dumps(data)]
             query.side_effect = ["", '{"sent": 100}', ""]
@@ -681,7 +725,7 @@ class BenchmarkTest(unittest.TestCase):
                   start_ns=0, finish_ns=10**9, drain_ns=0,
                   workers=[dict(cpu=2, sent=100, completed=100, drain_ns=0)])
         query.side_effect = ["", json.dumps(tx), ""]
-        capture.return_value = nullcontext(dict(exported=100, csv_packets=100, matched=100,
+        capture.return_value = nullcontext(checked_export(exported=100, csv_packets=100, matched=100,
                                                 submitted=100, ring_dropped=0, counts_sha256="wrong"))
         assess.return_value = dict(qualified=True, buffer_misses=0)
         with patch("builtins.print"):
@@ -742,12 +786,16 @@ class BenchmarkTest(unittest.TestCase):
                   counters=dict(tx_packets_phy=n), counts_sha256="expected")
         rx = dict(rx_packets_phy=n, rx_bytes_phy=64*n, rx_packets=n, rx_out_of_buffer=0,
                   rx_64_bytes_phy=n)
-        metrics = dict(exported=n, csv_packets=n, processed_packets=n, received_frames=n,
+        metrics = checked_export(exported=n, csv_packets=n, processed_packets=n, received_frames=n,
                        port_buffer_misses=0, counts_sha256="expected")
         self.args.out.mkdir()
         with patch("builtins.print"):
             passed = summarize(case, self.args.out, tx, rx, metrics)
             self.assertTrue(passed["complete"])
+            with self.assertRaisesRegex(ValueError, "receiver script"):
+                summarize(case, self.args.out, tx, rx, dict(metrics, export_schema_sha256=None))
+            mismatch = summarize(case, self.args.out, tx, rx, dict(metrics, direction_errors=1))
+            self.assertEqual((mismatch["reconciled"], mismatch["complete"]), (True, False))
             for key, value in [("completed", n-32), ("completion_events", 1), ("post_batch", 0),
                                ("generated", n+1), ("requested", n), ("workers", []),
                                ("workers", workers[::-1]), ("drain_ns", 28),
@@ -793,7 +841,7 @@ class BenchmarkTest(unittest.TestCase):
                                                     (11, 0, False, False),
                                                     (10.2, 1, True, False)]:
             sync.return_value = (tx, elapsed)
-            capture.side_effect = [nullcontext(dict(exported=n, csv_packets=n, processed_packets=n,
+            capture.side_effect = [nullcontext(checked_export(exported=n, csv_packets=n, processed_packets=n,
                                                      received_frames=n, port_buffer_misses=loss,
                                                      counts_sha256=str(n)))
                                    for n, loss in [(a, 0), (b, miss)]]
