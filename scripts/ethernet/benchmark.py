@@ -337,17 +337,22 @@ def receive(case):
         with export_path(args).open("rb") as file:
             summary["export_sha256"] = hashlib.file_digest(file, "sha256").hexdigest()
     if projection != "parquet":
-        summary.update(csv_summary(export_path(args), case.get("verbs_flows"),
-                                   case.get("verbs_profile", "udp"), args.active_timeout,
-                                   case.get("verbs_session_packets") or SESSION_PACKETS,
-                                   case.get("verbs_tcp_options")))
+        summary.update(export_summary(export_path(args), case))
     summary.update(remote_dir=str(args.out),
                    binary_sha256=hashlib.sha256(Path(args.binary).read_bytes()).hexdigest())
     print(json.dumps(summary))
 
 
+def export_summary(path, case):
+    profile = case.get("verbs_profile", "udp")
+    frame = frame_mix(case["size"])[0][0] if profile == "udp" and case.get("verbs_tagged") else None
+    return csv_summary(path, case.get("verbs_flows"), profile, case.get("active_timeout"),
+                       case.get("verbs_session_packets") or SESSION_PACKETS,
+                       case.get("verbs_tcp_options"), frame)
+
+
 def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets=SESSION_PACKETS,
-                tcp_options=None):
+                tcp_options=None, udp_frame=None):
     total = test = 0
     test_rows = active_rows = active_packets = 0
     paired = profile != "udp"
@@ -356,7 +361,7 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
     sessions = profile == "mixed-sessions"
     check_options = sessions and tcp_options in ("mss", "timestamp")
     terminated = handshakes = 0
-    payloads = [0] * len(counts) if streams else []
+    payloads = [0] * len(counts) if streams or udp_frame else []
     peers = {"198.19.0.1", "2001:db8:19::1"} if streams else {"198.19.0.1"}
     first_v6 = int(ipaddress.IPv6Address("2001:db8:18::1"))
     tcp_packets = retransmissions = invalid_rows = ipv6_packets = 0
@@ -380,10 +385,12 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
             fwd, bwd, ack, retx = [header.index(k) for k in (
                 "fwd_packet_count", "bwd_packet_count", "total_ack_flag_count",
                 "flow_retransmission_count")]
+        if streams or udp_frame:
+            data, headers, lengths = [header.index(k) for k in (
+                "payload_len_total", "header_len_total", "packet_len_total")]
         if streams:
-            fwd_bytes, bwd_bytes, data, headers, lengths = [header.index(k) for k in (
-                "fwd_payload_len_total", "bwd_payload_len_total", "payload_len_total",
-                "header_len_total", "packet_len_total")]
+            fwd_bytes, bwd_bytes = [header.index(k) for k in (
+                "fwd_payload_len_total", "bwd_payload_len_total")]
         for row in rows:
             packets = int(row[count])
             total += packets
@@ -472,6 +479,12 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
                         retransmissions += int(row[retx])
                 else:
                     counts[index] += packets
+                    if udp_frame:
+                        payload = int(row[data])
+                        payloads[index] += payload
+                        if (payload != packets * (udp_frame - 46) or float(row[headers]) != packets * 8
+                                or float(row[lengths]) != packets * (udp_frame - 18)):
+                            invalid_rows += 1
             elif row[src] != "198.18.0.1":
                 continue
             test += packets
@@ -486,9 +499,12 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
         summary.update(test_rows=test_rows, active_rows=active_rows, active_packets=active_packets)
     if counts:
         summary["counts_sha256"] = tuple_digest(counts)
+        if streams or udp_frame:
+            summary.update(payload_bytes=sum(payloads), payload_sha256=tuple_digest(payloads))
         if streams:
-            summary.update(payload_bytes=sum(payloads), payload_sha256=tuple_digest(payloads),
-                           ipv6_packets=ipv6_packets)
+            summary["ipv6_packets"] = ipv6_packets
+        if udp_frame:
+            summary["invalid_rows"] = invalid_rows
         if paired:
             active = sum(bool(counts[i] or counts[flows + i]) for i in range(flows))
             summary.update(active_tuples=active, tcp_packets=tcp_packets,
@@ -624,10 +640,7 @@ def summarize(case, out, tx, rx, metrics, refresh=None):
         if case.get("projection") == "parquet":
             from parquet_readback import checked_projection
             with checked_projection(case, out, metrics, ssh) as fields:
-                metrics.update(csv_summary(fields, case.get("verbs_flows"),
-                                           case.get("verbs_profile", "udp"), case.get("active_timeout"),
-                                           case.get("verbs_session_packets") or SESSION_PACKETS,
-                                           case.get("verbs_tcp_options")))
+                metrics.update(export_summary(fields, case))
         summary.update(metrics, sent=tx["sent"], coverage=metrics["exported"] / tx["sent"])
         if "received_frames" in metrics:
             # Raw receive queues bypass the kernel netdev counters.
@@ -646,7 +659,7 @@ def summarize(case, out, tx, rx, metrics, refresh=None):
                                metrics["exported"] == tx["sent"])
         if case.get("verbs_flows"):
             summary["per_flow_match"] = metrics["counts_sha256"] == tx["counts_sha256"]
-            if case.get("verbs_profile") in STREAM_PROFILES:
+            if case.get("verbs_profile") in STREAM_PROFILES or case.get("verbs_tagged"):
                 summary["payload_match"] = metrics["payload_sha256"] == tx["payload_sha256"]
                 summary["per_flow_match"] &= summary["payload_match"]
             if case.get("verbs_profile") == "mixed-sessions":
@@ -783,7 +796,7 @@ def parse_args(argv):
     parser.add_argument("--verbs-flows", type=int,
                         help=f"use verbs TX with 1–{MAX_VERBS_FLOWS} randomized tuples")
     parser.add_argument("--verbs-tagged", action="store_true",
-                        help="include packet IDs and changing checksummed data in mixed streams or sessions")
+                        help="add checksummed packet IDs to fixed-size UDP or mixed streams and sessions")
     parser.add_argument("--verbs-empw", action="store_true",
                         help="use the mlx5 multi-packet verbs_tx_empw sender")
     parser.add_argument("--verbs-profile", choices=("udp", "tcp-pairs", "mixed-pairs", *STREAM_PROFILES),
@@ -848,9 +861,10 @@ def parse_args(argv):
         parser.error("pktgen flags cannot be combined with --verbs-flows")
     if args.pktgen_unshared and args.burst != 1:
         parser.error("--pktgen-unshared requires --burst 1")
-    if args.verbs_tagged and (not args.verbs_flows or args.verbs_profile not in STREAM_PROFILES
-                              or min(size for size, _ in sizes) < 86):
-        parser.error("--verbs-tagged requires mixed-streams or mixed-sessions and data frames >= 86 bytes")
+    if args.verbs_tagged:
+        stream = args.verbs_profile in STREAM_PROFILES and min(n for n, _ in sizes) >= 86
+        if not args.verbs_flows or (args.verbs_profile != "udp" and not stream):
+            parser.error("--verbs-tagged requires fixed-size verbs UDP or mixed streams/sessions >= 86 bytes")
     if args.verbs_empw and not args.verbs_flows:
         parser.error("--verbs-empw requires --verbs-flows")
     if args.verbs_profile != "udp" and not args.verbs_flows:

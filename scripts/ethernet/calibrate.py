@@ -170,6 +170,9 @@ def assess(case, tx, rx):
             issues.append("unexpected verbs sender mode")
         if tx.get("tagged", False) != case.get("verbs_tagged", False):
             issues.append("unexpected payload mode")
+        if case.get("verbs_tagged") and case.get("verbs_profile") == "udp":
+            if not tx.get("udp_worker_tags") or tx.get("frame_bytes") != frame_mix(case["size"])[0][0]:
+                issues.append("unexpected UDP tag format")
         if case.get("verbs_profile") == "mixed-sessions":
             # Older senders always used 1,024 packets. Require an explicit
             # response whenever the controller requests a different length.
@@ -276,8 +279,11 @@ def send_verbs(case):
     if len(counts) != directions * case["verbs_flows"] or sum(counts) != result["sent"]:
         raise ValueError("inconsistent verbs packet totals")
     result["counts_sha256"] = tuple_digest(counts)
-    if profile in STREAM_PROFILES:
+    if profile in STREAM_PROFILES or case.get("verbs_tagged"):
         payloads = result.pop("payload_bytes")
+        if profile == "udp" and any(n * (sizes[0][0] - 46) != b
+                                    for n, b in zip(counts, payloads, strict=True)):
+            raise ValueError("inconsistent UDP payload totals")
         if profile == "mixed-sessions":
             result.update(session_totals(counts, case.get("verbs_session_packets") or SESSION_PACKETS,
                                          case.get("verbs_tcp_options")))

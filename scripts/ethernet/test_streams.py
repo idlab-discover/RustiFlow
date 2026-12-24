@@ -159,13 +159,16 @@ int main(void) {
                     self.assertEqual(control[54:], bytes(6))
         self.assertEqual(frames.read(), b"")
 
-    def test_tagged_mode_rejects_short_frames_and_static_templates(self):
+    def test_tagged_mode_accepts_fixed_udp_and_streams_with_room_for_tags(self):
         base = ["--sender", "s", "--receiver", "r", "--tx", "tx", "--rx", "rx",
                 "--workdir", "work", "--out", "test", "--rate", "200", "--verbs-tagged"]
         streams = base + ["--verbs-flows", "1000", "--verbs-profile", "mixed-sessions"]
-        for args in (base, base + ["--verbs-flows", "1000"], streams + ["--size", "85"]):
+        udp = base + ["--verbs-flows", "1000"]
+        for args in (base, udp + ["--verbs-profile", "tcp-pairs"], udp + ["--size", "mix-364"],
+                     streams + ["--size", "85"]):
             with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 parse_args(args)
+        self.assertTrue(parse_args(udp + ["--size", "64"]).verbs_tagged)
         self.assertTrue(parse_args(streams + ["--size", "86"]).verbs_tagged)
         self.assertTrue(parse_args(streams + ["--size", "mix-364"]).verbs_tagged)
 

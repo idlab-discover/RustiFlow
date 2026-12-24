@@ -22,6 +22,22 @@ class BenchmarkTest(unittest.TestCase):
                                 "--tx", "eth1", "--rx", "eth2", "--workdir", "lab",
                                 "--out", str(Path(tmp.name) / "results"), "--rate", "800"])
 
+    def test_udp_payload_totals_include_every_expiration(self):
+        from benchmark import export_summary
+        from calibrate import tuple_digest
+        path = self.args.out.with_suffix(".csv")
+        case = dict(verbs_flows=2, size="64", verbs_profile="udp", verbs_tagged=True)
+        header = ("source_ip,destination_ip,protocol,source_port,destination_port,packet_count,"
+                  "payload_len_total,header_len_total,packet_len_total\n")
+        key = "198.18.0.1,198.19.0.1,17,9,10000,"
+        path.write_text(header + key + "2,36,16,92\n" + key + "1,18,8,46\n")
+        expected = dict(csv_packets=3, exported=3, counts_sha256=tuple_digest([3, 0]),
+                        payload_bytes=54, payload_sha256=tuple_digest([54, 0]),
+                        invalid_rows=0, active_tuples=1)
+        self.assertEqual(export_summary(path, case), expected)
+        path.write_text(header + key + "2,35,16,92\n" + key + "1,19,8,46\n")
+        self.assertEqual(export_summary(path, case), dict(expected, invalid_rows=2))
+
     def test_csv_visibility_requires_live_verbs_and_csv(self):
         argv = ["--sender", "s", "--receiver", "r", "--tx", "t", "--rx", "r",
                 "--workdir", "dir", "--out", "out", "--rate", "200", "--csv-visibility-ms"]

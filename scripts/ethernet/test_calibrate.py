@@ -45,6 +45,14 @@ class CalibrationTest(unittest.TestCase):
         self.assertEqual((result["qualified"], result["host_gap"], result["buffer_misses"]),
                          (True, 100000, 100000))
 
+    def test_udp_tagged_metadata_must_match_size_and_profile(self):
+        case = dict(self.case, verbs_flows=1, verbs_profile="udp", verbs_tagged=True)
+        sender = dict(self.tx, tagged=True, frame_bytes=512, udp_worker_tags=True)
+        for change in [{}, dict(frame_bytes=64), dict(udp_worker_tags=False)]:
+            with self.subTest(change=change):
+                result = assess(case, dict(sender, **change), self.rx)
+                self.assertEqual(result["qualified"], not change)
+
     def test_exact_lengths_include_fcs_and_wire_overhead(self):
         self.assertEqual(frame_mix("64"), frame_mix("min"))
         self.assertEqual(frame_mix("9018"), frame_mix("jumbo"))

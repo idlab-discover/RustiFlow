@@ -567,8 +567,14 @@ Missing control packets may affect multiple later fields.
 
 ### Changing data in every packet
 
-To exercise the full data area with checksummed, varying bytes, rebuild
-the sender and add `--verbs-tagged` to `mixed-streams` or `mixed-sessions`.
+Rebuild the sender and update both hosts’ benchmark scripts. For fixed IPv4 UDP, add
+`--verbs-tagged` with `--verbs-flows` and an exact size (64 bytes or larger).
+The first eight bytes identify a TX worker and ordinal. The remainder
+is zero. Compare per-flow payloads and packet counts after readback.
+[Run the independent receiver](../scripts/ethernet/identity_expect.py)
+to check checksums, tuple selection, gaps and duplicates on the wire.
+
+For varying payloads use `--verbs-tagged` with `mixed-streams` or `mixed-sessions`.
 Data frames must be at least 86 bytes including FCS. Short TCP controls
 are unchanged. Both sender binaries support this option. For example,
 use these options on a qualified 200 Gb/s link.
