@@ -59,6 +59,8 @@ Check counter epochs, unrelated traffic and GRO/GSO aggregation. Missing
 observations remain unknown. Compare independently sequenced frames, TC
 matches, submissions, ring drops, decoded packets and terminal records
 after drain. Exclude cumulative snapshots.
+The isolated `accounting/run.py` driver writes named campaigns under
+`report/profiling/accounting/`. Keep compiled helpers in `target/accounting/`.
 
 ## Isolated veth throughput
 

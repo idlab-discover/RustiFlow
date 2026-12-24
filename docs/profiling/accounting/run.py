@@ -1,4 +1,4 @@
-"""Run from the worktree via topology.sh. All measurements go under target/."""
+"""Run via topology.sh from the repository root."""
 
 import argparse
 import contextlib
@@ -203,14 +203,14 @@ def trial(directory, settings, mode, groups, hook="cap0", vlan_accel=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=("headroom", "maps", "rate", "shape", "paired", "pressure", "background", "vlan", "steps"))
-    parser.add_argument("campaign")
+    parser.add_argument("campaign", help="new directory under report/profiling/accounting")
     parser.add_argument("--groups", type=int, default=1000)
     parser.add_argument("--reps", type=int, default=4)
     args = parser.parse_args()
     if args.groups < 1 or args.reps < 0:
         parser.error("expected positive groups and nonnegative repetitions")
-    out = BUILD / "accounting" / args.campaign
-    out.mkdir()
+    out = ROOT / "report/profiling/accounting" / args.campaign
+    out.mkdir(parents=True)
     for rep in range(args.reps + 1):
         if args.stage == "vlan":
             for vlan in ("tag", "stack"):
