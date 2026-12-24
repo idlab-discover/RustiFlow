@@ -101,29 +101,27 @@
 <a href=#101 id=101 data-nosnippet>101</a>        }
 <a href=#102 id=102 data-nosnippet>102</a>    }
 <a href=#103 id=103 data-nosnippet>103</a>
-<a href=#104 id=104 data-nosnippet>104</a>    <span class="kw">fn </span>close(<span class="kw-2">&amp;mut </span><span class="self">self</span>, _last_timestamp_us: i64, _cause: FlowExpireCause) {
-<a href=#105 id=105 data-nosnippet>105</a>        <span class="comment">// No active state to close.
-<a href=#106 id=106 data-nosnippet>106</a>    </span>}
-<a href=#107 id=107 data-nosnippet>107</a>
-<a href=#108 id=108 data-nosnippet>108</a>    <span class="kw">fn </span>write_fields(<span class="kw-2">&amp;</span><span class="self">self</span>, output: <span class="kw-2">&amp;mut </span><span class="kw">impl </span>Record) {
-<a href=#109 id=109 data-nosnippet>109</a>        output.field(<span class="self">self</span>.fwd_duplicate_ack_count + <span class="self">self</span>.bwd_duplicate_ack_count);
-<a href=#110 id=110 data-nosnippet>110</a>        output.field(<span class="self">self</span>.fwd_duplicate_ack_count);
-<a href=#111 id=111 data-nosnippet>111</a>        output.field(<span class="self">self</span>.bwd_duplicate_ack_count);
-<a href=#112 id=112 data-nosnippet>112</a>        output.field(<span class="self">self</span>.fwd_zero_window_count + <span class="self">self</span>.bwd_zero_window_count);
-<a href=#113 id=113 data-nosnippet>113</a>        output.field(<span class="self">self</span>.fwd_zero_window_count);
-<a href=#114 id=114 data-nosnippet>114</a>        output.field(<span class="self">self</span>.bwd_zero_window_count);
-<a href=#115 id=115 data-nosnippet>115</a>    }
-<a href=#116 id=116 data-nosnippet>116</a>
-<a href=#117 id=117 data-nosnippet>117</a>    <span class="kw">fn </span>headers() -&gt; String {
-<a href=#118 id=118 data-nosnippet>118</a>        [
-<a href=#119 id=119 data-nosnippet>119</a>            <span class="string">"flow_duplicate_ack_count"</span>,
-<a href=#120 id=120 data-nosnippet>120</a>            <span class="string">"fwd_duplicate_ack_count"</span>,
-<a href=#121 id=121 data-nosnippet>121</a>            <span class="string">"bwd_duplicate_ack_count"</span>,
-<a href=#122 id=122 data-nosnippet>122</a>            <span class="string">"flow_zero_window_count"</span>,
-<a href=#123 id=123 data-nosnippet>123</a>            <span class="string">"fwd_zero_window_count"</span>,
-<a href=#124 id=124 data-nosnippet>124</a>            <span class="string">"bwd_zero_window_count"</span>,
-<a href=#125 id=125 data-nosnippet>125</a>        ]
-<a href=#126 id=126 data-nosnippet>126</a>        .join(<span class="string">","</span>)
-<a href=#127 id=127 data-nosnippet>127</a>    }
-<a href=#128 id=128 data-nosnippet>128</a>}
+<a href=#104 id=104 data-nosnippet>104</a>    <span class="kw">fn </span>close(<span class="kw-2">&amp;mut </span><span class="self">self</span>, _last_timestamp_us: i64, _cause: FlowExpireCause) {}
+<a href=#105 id=105 data-nosnippet>105</a>
+<a href=#106 id=106 data-nosnippet>106</a>    <span class="kw">fn </span>write_fields(<span class="kw-2">&amp;</span><span class="self">self</span>, output: <span class="kw-2">&amp;mut </span><span class="kw">impl </span>Record) {
+<a href=#107 id=107 data-nosnippet>107</a>        output.field(<span class="self">self</span>.fwd_duplicate_ack_count + <span class="self">self</span>.bwd_duplicate_ack_count);
+<a href=#108 id=108 data-nosnippet>108</a>        output.field(<span class="self">self</span>.fwd_duplicate_ack_count);
+<a href=#109 id=109 data-nosnippet>109</a>        output.field(<span class="self">self</span>.bwd_duplicate_ack_count);
+<a href=#110 id=110 data-nosnippet>110</a>        output.field(<span class="self">self</span>.fwd_zero_window_count + <span class="self">self</span>.bwd_zero_window_count);
+<a href=#111 id=111 data-nosnippet>111</a>        output.field(<span class="self">self</span>.fwd_zero_window_count);
+<a href=#112 id=112 data-nosnippet>112</a>        output.field(<span class="self">self</span>.bwd_zero_window_count);
+<a href=#113 id=113 data-nosnippet>113</a>    }
+<a href=#114 id=114 data-nosnippet>114</a>
+<a href=#115 id=115 data-nosnippet>115</a>    <span class="kw">fn </span>headers() -&gt; String {
+<a href=#116 id=116 data-nosnippet>116</a>        [
+<a href=#117 id=117 data-nosnippet>117</a>            <span class="string">"flow_duplicate_ack_count"</span>,
+<a href=#118 id=118 data-nosnippet>118</a>            <span class="string">"fwd_duplicate_ack_count"</span>,
+<a href=#119 id=119 data-nosnippet>119</a>            <span class="string">"bwd_duplicate_ack_count"</span>,
+<a href=#120 id=120 data-nosnippet>120</a>            <span class="string">"flow_zero_window_count"</span>,
+<a href=#121 id=121 data-nosnippet>121</a>            <span class="string">"fwd_zero_window_count"</span>,
+<a href=#122 id=122 data-nosnippet>122</a>            <span class="string">"bwd_zero_window_count"</span>,
+<a href=#123 id=123 data-nosnippet>123</a>        ]
+<a href=#124 id=124 data-nosnippet>124</a>        .join(<span class="string">","</span>)
+<a href=#125 id=125 data-nosnippet>125</a>    }
+<a href=#126 id=126 data-nosnippet>126</a>}
 </code></pre></div></section></main></body></html>

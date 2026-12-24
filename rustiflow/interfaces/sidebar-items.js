@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["describe","discover","inspect","link_name","lookup","read","unique_entry"],"struct":["Interface","Inventory"]};

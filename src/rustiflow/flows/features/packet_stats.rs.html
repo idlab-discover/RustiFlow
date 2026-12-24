@@ -66,76 +66,69 @@
 <a href=#66 id=66 data-nosnippet>66</a>        <span class="kw">let </span>n2 = <span class="self">self</span>.bwd_packet_len.get_count();
 <a href=#67 id=67 data-nosnippet>67</a>        <span class="kw">let </span>n = n1 + n2;
 <a href=#68 id=68 data-nosnippet>68</a>
-<a href=#69 id=69 data-nosnippet>69</a>        <span class="comment">// If there's 0 or 1 total packet, variance is 0.0 by definition.
-<a href=#70 id=70 data-nosnippet>70</a>        </span><span class="kw">if </span>n &lt;= <span class="number">1 </span>{
-<a href=#71 id=71 data-nosnippet>71</a>            <span class="kw">return </span><span class="number">0.0</span>;
-<a href=#72 id=72 data-nosnippet>72</a>        }
-<a href=#73 id=73 data-nosnippet>73</a>
-<a href=#74 id=74 data-nosnippet>74</a>        <span class="kw">let </span>mean1 = <span class="self">self</span>.fwd_packet_len.get_mean();
-<a href=#75 id=75 data-nosnippet>75</a>        <span class="kw">let </span>mean2 = <span class="self">self</span>.bwd_packet_len.get_mean();
-<a href=#76 id=76 data-nosnippet>76</a>        <span class="kw">let </span>var1 = <span class="self">self</span>.fwd_packet_len.get_std().powi(<span class="number">2</span>);
-<a href=#77 id=77 data-nosnippet>77</a>        <span class="kw">let </span>var2 = <span class="self">self</span>.bwd_packet_len.get_std().powi(<span class="number">2</span>);
-<a href=#78 id=78 data-nosnippet>78</a>
-<a href=#79 id=79 data-nosnippet>79</a>        <span class="comment">// Combined mean of forward + backward
-<a href=#80 id=80 data-nosnippet>80</a>        </span><span class="kw">let </span>combined_mean = <span class="self">self</span>.flow_mean();
-<a href=#81 id=81 data-nosnippet>81</a>
-<a href=#82 id=82 data-nosnippet>82</a>        <span class="comment">// Merge the variances
-<a href=#83 id=83 data-nosnippet>83</a>        //  [ n1*var1 + n2*var2
-<a href=#84 id=84 data-nosnippet>84</a>        //  + n1*(mean1 - combined_mean)^2 + n2*(mean2 - combined_mean)^2 ] / n
-<a href=#85 id=85 data-nosnippet>85</a>        </span>{
-<a href=#86 id=86 data-nosnippet>86</a>            <span class="kw">let </span>sum_of_variances = n1 <span class="kw">as </span>f64 * var1 + n2 <span class="kw">as </span>f64 * var2;
-<a href=#87 id=87 data-nosnippet>87</a>            <span class="kw">let </span>sum_of_squares = n1 <span class="kw">as </span>f64 * (mean1 - combined_mean).powi(<span class="number">2</span>)
-<a href=#88 id=88 data-nosnippet>88</a>                + n2 <span class="kw">as </span>f64 * (mean2 - combined_mean).powi(<span class="number">2</span>);
-<a href=#89 id=89 data-nosnippet>89</a>
-<a href=#90 id=90 data-nosnippet>90</a>            (sum_of_variances + sum_of_squares) / (n <span class="kw">as </span>f64)
-<a href=#91 id=91 data-nosnippet>91</a>        }
-<a href=#92 id=92 data-nosnippet>92</a>    }
+<a href=#69 id=69 data-nosnippet>69</a>        <span class="kw">if </span>n &lt;= <span class="number">1 </span>{
+<a href=#70 id=70 data-nosnippet>70</a>            <span class="kw">return </span><span class="number">0.0</span>;
+<a href=#71 id=71 data-nosnippet>71</a>        }
+<a href=#72 id=72 data-nosnippet>72</a>
+<a href=#73 id=73 data-nosnippet>73</a>        <span class="kw">let </span>mean1 = <span class="self">self</span>.fwd_packet_len.get_mean();
+<a href=#74 id=74 data-nosnippet>74</a>        <span class="kw">let </span>mean2 = <span class="self">self</span>.bwd_packet_len.get_mean();
+<a href=#75 id=75 data-nosnippet>75</a>        <span class="kw">let </span>var1 = <span class="self">self</span>.fwd_packet_len.get_std().powi(<span class="number">2</span>);
+<a href=#76 id=76 data-nosnippet>76</a>        <span class="kw">let </span>var2 = <span class="self">self</span>.bwd_packet_len.get_std().powi(<span class="number">2</span>);
+<a href=#77 id=77 data-nosnippet>77</a>
+<a href=#78 id=78 data-nosnippet>78</a>        <span class="kw">let </span>combined_mean = <span class="self">self</span>.flow_mean();
+<a href=#79 id=79 data-nosnippet>79</a>
+<a href=#80 id=80 data-nosnippet>80</a>        {
+<a href=#81 id=81 data-nosnippet>81</a>            <span class="kw">let </span>sum_of_variances = n1 <span class="kw">as </span>f64 * var1 + n2 <span class="kw">as </span>f64 * var2;
+<a href=#82 id=82 data-nosnippet>82</a>            <span class="kw">let </span>sum_of_squares = n1 <span class="kw">as </span>f64 * (mean1 - combined_mean).powi(<span class="number">2</span>)
+<a href=#83 id=83 data-nosnippet>83</a>                + n2 <span class="kw">as </span>f64 * (mean2 - combined_mean).powi(<span class="number">2</span>);
+<a href=#84 id=84 data-nosnippet>84</a>
+<a href=#85 id=85 data-nosnippet>85</a>            (sum_of_variances + sum_of_squares) / (n <span class="kw">as </span>f64)
+<a href=#86 id=86 data-nosnippet>86</a>        }
+<a href=#87 id=87 data-nosnippet>87</a>    }
+<a href=#88 id=88 data-nosnippet>88</a>
+<a href=#89 id=89 data-nosnippet>89</a>    <span class="kw">pub fn </span>flow_std(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; f64 {
+<a href=#90 id=90 data-nosnippet>90</a>        <span class="self">self</span>.flow_variance().sqrt()
+<a href=#91 id=91 data-nosnippet>91</a>    }
+<a href=#92 id=92 data-nosnippet>92</a>}
 <a href=#93 id=93 data-nosnippet>93</a>
-<a href=#94 id=94 data-nosnippet>94</a>    <span class="kw">pub fn </span>flow_std(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; f64 {
-<a href=#95 id=95 data-nosnippet>95</a>        <span class="self">self</span>.flow_variance().sqrt()
-<a href=#96 id=96 data-nosnippet>96</a>    }
-<a href=#97 id=97 data-nosnippet>97</a>}
-<a href=#98 id=98 data-nosnippet>98</a>
-<a href=#99 id=99 data-nosnippet>99</a><span class="kw">impl </span>FlowFeature <span class="kw">for </span>PacketLengthStats {
-<a href=#100 id=100 data-nosnippet>100</a>    <span class="kw">fn </span>update(<span class="kw-2">&amp;mut </span><span class="self">self</span>, packet: <span class="kw-2">&amp;</span>PacketFeatures, is_forward: bool, _last_timestamp_us: i64) {
-<a href=#101 id=101 data-nosnippet>101</a>        <span class="kw">if </span>is_forward {
-<a href=#102 id=102 data-nosnippet>102</a>            <span class="self">self</span>.fwd_packet_len.add_value(packet.length);
-<a href=#103 id=103 data-nosnippet>103</a>        } <span class="kw">else </span>{
-<a href=#104 id=104 data-nosnippet>104</a>            <span class="self">self</span>.bwd_packet_len.add_value(packet.length);
-<a href=#105 id=105 data-nosnippet>105</a>        }
-<a href=#106 id=106 data-nosnippet>106</a>    }
-<a href=#107 id=107 data-nosnippet>107</a>
-<a href=#108 id=108 data-nosnippet>108</a>    <span class="kw">fn </span>close(<span class="kw-2">&amp;mut </span><span class="self">self</span>, _last_timestamp_us: i64, _cause: FlowExpireCause) {
-<a href=#109 id=109 data-nosnippet>109</a>        <span class="comment">// No active state to close
-<a href=#110 id=110 data-nosnippet>110</a>    </span>}
-<a href=#111 id=111 data-nosnippet>111</a>
-<a href=#112 id=112 data-nosnippet>112</a>    <span class="kw">fn </span>write_fields(<span class="kw-2">&amp;</span><span class="self">self</span>, output: <span class="kw-2">&amp;mut </span><span class="kw">impl </span>Record) {
-<a href=#113 id=113 data-nosnippet>113</a>        output.field(<span class="self">self</span>.flow_count());
-<a href=#114 id=114 data-nosnippet>114</a>        output.field(<span class="self">self</span>.flow_total());
-<a href=#115 id=115 data-nosnippet>115</a>        output.field(<span class="self">self</span>.flow_mean());
-<a href=#116 id=116 data-nosnippet>116</a>        output.field(<span class="self">self</span>.flow_max());
-<a href=#117 id=117 data-nosnippet>117</a>        output.field(<span class="self">self</span>.flow_min());
-<a href=#118 id=118 data-nosnippet>118</a>        output.field(<span class="self">self</span>.flow_std());
-<a href=#119 id=119 data-nosnippet>119</a>        output.field(<span class="self">self</span>.fwd_packet_len.get_count());
-<a href=#120 id=120 data-nosnippet>120</a>        output.field(<span class="self">self</span>.bwd_packet_len.get_count());
-<a href=#121 id=121 data-nosnippet>121</a>        <span class="self">self</span>.fwd_packet_len.write_fields(output);
-<a href=#122 id=122 data-nosnippet>122</a>        <span class="self">self</span>.bwd_packet_len.write_fields(output);
-<a href=#123 id=123 data-nosnippet>123</a>    }
-<a href=#124 id=124 data-nosnippet>124</a>
-<a href=#125 id=125 data-nosnippet>125</a>    <span class="kw">fn </span>headers() -&gt; String {
-<a href=#126 id=126 data-nosnippet>126</a>        <span class="macro">format!</span>(
-<a href=#127 id=127 data-nosnippet>127</a>            <span class="string">"{},{},{},{},{},{},{},{},{},{}"</span>,
-<a href=#128 id=128 data-nosnippet>128</a>            <span class="string">"packet_count"</span>,
-<a href=#129 id=129 data-nosnippet>129</a>            <span class="string">"packet_len_total"</span>,
-<a href=#130 id=130 data-nosnippet>130</a>            <span class="string">"packet_len_mean"</span>,
-<a href=#131 id=131 data-nosnippet>131</a>            <span class="string">"packet_len_max"</span>,
-<a href=#132 id=132 data-nosnippet>132</a>            <span class="string">"packet_len_min"</span>,
-<a href=#133 id=133 data-nosnippet>133</a>            <span class="string">"packet_len_std"</span>,
-<a href=#134 id=134 data-nosnippet>134</a>            <span class="string">"fwd_packet_count"</span>,
-<a href=#135 id=135 data-nosnippet>135</a>            <span class="string">"bwd_packet_count"</span>,
-<a href=#136 id=136 data-nosnippet>136</a>            FeatureStats::dump_headers(<span class="string">"fwd_packet_len"</span>),
-<a href=#137 id=137 data-nosnippet>137</a>            FeatureStats::dump_headers(<span class="string">"bwd_packet_len"</span>),
-<a href=#138 id=138 data-nosnippet>138</a>        )
-<a href=#139 id=139 data-nosnippet>139</a>    }
-<a href=#140 id=140 data-nosnippet>140</a>}
+<a href=#94 id=94 data-nosnippet>94</a><span class="kw">impl </span>FlowFeature <span class="kw">for </span>PacketLengthStats {
+<a href=#95 id=95 data-nosnippet>95</a>    <span class="kw">fn </span>update(<span class="kw-2">&amp;mut </span><span class="self">self</span>, packet: <span class="kw-2">&amp;</span>PacketFeatures, is_forward: bool, _last_timestamp_us: i64) {
+<a href=#96 id=96 data-nosnippet>96</a>        <span class="kw">if </span>is_forward {
+<a href=#97 id=97 data-nosnippet>97</a>            <span class="self">self</span>.fwd_packet_len.add_value(packet.length);
+<a href=#98 id=98 data-nosnippet>98</a>        } <span class="kw">else </span>{
+<a href=#99 id=99 data-nosnippet>99</a>            <span class="self">self</span>.bwd_packet_len.add_value(packet.length);
+<a href=#100 id=100 data-nosnippet>100</a>        }
+<a href=#101 id=101 data-nosnippet>101</a>    }
+<a href=#102 id=102 data-nosnippet>102</a>
+<a href=#103 id=103 data-nosnippet>103</a>    <span class="kw">fn </span>close(<span class="kw-2">&amp;mut </span><span class="self">self</span>, _last_timestamp_us: i64, _cause: FlowExpireCause) {}
+<a href=#104 id=104 data-nosnippet>104</a>
+<a href=#105 id=105 data-nosnippet>105</a>    <span class="kw">fn </span>write_fields(<span class="kw-2">&amp;</span><span class="self">self</span>, output: <span class="kw-2">&amp;mut </span><span class="kw">impl </span>Record) {
+<a href=#106 id=106 data-nosnippet>106</a>        output.field(<span class="self">self</span>.flow_count());
+<a href=#107 id=107 data-nosnippet>107</a>        output.field(<span class="self">self</span>.flow_total());
+<a href=#108 id=108 data-nosnippet>108</a>        output.field(<span class="self">self</span>.flow_mean());
+<a href=#109 id=109 data-nosnippet>109</a>        output.field(<span class="self">self</span>.flow_max());
+<a href=#110 id=110 data-nosnippet>110</a>        output.field(<span class="self">self</span>.flow_min());
+<a href=#111 id=111 data-nosnippet>111</a>        output.field(<span class="self">self</span>.flow_std());
+<a href=#112 id=112 data-nosnippet>112</a>        output.field(<span class="self">self</span>.fwd_packet_len.get_count());
+<a href=#113 id=113 data-nosnippet>113</a>        output.field(<span class="self">self</span>.bwd_packet_len.get_count());
+<a href=#114 id=114 data-nosnippet>114</a>        <span class="self">self</span>.fwd_packet_len.write_fields(output);
+<a href=#115 id=115 data-nosnippet>115</a>        <span class="self">self</span>.bwd_packet_len.write_fields(output);
+<a href=#116 id=116 data-nosnippet>116</a>    }
+<a href=#117 id=117 data-nosnippet>117</a>
+<a href=#118 id=118 data-nosnippet>118</a>    <span class="kw">fn </span>headers() -&gt; String {
+<a href=#119 id=119 data-nosnippet>119</a>        <span class="macro">format!</span>(
+<a href=#120 id=120 data-nosnippet>120</a>            <span class="string">"{},{},{},{},{},{},{},{},{},{}"</span>,
+<a href=#121 id=121 data-nosnippet>121</a>            <span class="string">"packet_count"</span>,
+<a href=#122 id=122 data-nosnippet>122</a>            <span class="string">"packet_len_total"</span>,
+<a href=#123 id=123 data-nosnippet>123</a>            <span class="string">"packet_len_mean"</span>,
+<a href=#124 id=124 data-nosnippet>124</a>            <span class="string">"packet_len_max"</span>,
+<a href=#125 id=125 data-nosnippet>125</a>            <span class="string">"packet_len_min"</span>,
+<a href=#126 id=126 data-nosnippet>126</a>            <span class="string">"packet_len_std"</span>,
+<a href=#127 id=127 data-nosnippet>127</a>            <span class="string">"fwd_packet_count"</span>,
+<a href=#128 id=128 data-nosnippet>128</a>            <span class="string">"bwd_packet_count"</span>,
+<a href=#129 id=129 data-nosnippet>129</a>            FeatureStats::dump_headers(<span class="string">"fwd_packet_len"</span>),
+<a href=#130 id=130 data-nosnippet>130</a>            FeatureStats::dump_headers(<span class="string">"bwd_packet_len"</span>),
+<a href=#131 id=131 data-nosnippet>131</a>        )
+<a href=#132 id=132 data-nosnippet>132</a>    }
+<a href=#133 id=133 data-nosnippet>133</a>}
 </code></pre></div></section></main></body></html>
