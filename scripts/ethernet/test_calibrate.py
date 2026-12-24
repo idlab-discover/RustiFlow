@@ -220,6 +220,18 @@ class CalibrationTest(unittest.TestCase):
             wire_intervals([second, reset])
 
     @patch("calibrate.subprocess.check_output")
+    def test_wire_intervals_retain_vport_and_reverse_traffic(self, read_stats):
+        from calibrate import port_sample, wire_intervals
+        rx = "rx_packets_phy: 13\nrx_bytes_phy: 1400\ntx_pause_ctrl_phy: 1\nrx_discards_phy: 0\n"
+        read_stats.side_effect = [
+            rx + f"rx_vport_unicast_packets: {n}\ntx_packets_phy: {n+2}\ntx_vport_multicast_packets: {n+5}\n"
+            for n in (4, 7)]
+        interval, = wire_intervals([port_sample("eth0", 0), port_sample("eth0", 0)])
+        self.assertEqual({key: interval[key] for key in ("rx_vport_unicast_packets", "tx_packets_phy",
+                                                         "tx_vport_multicast_packets")},
+                         dict(rx_vport_unicast_packets=3, tx_packets_phy=3, tx_vport_multicast_packets=3))
+
+    @patch("calibrate.subprocess.check_output")
     def test_wire_intervals_follow_raw_queue_misses_on_the_selected_port(self, read_stats):
         import tempfile
         from pathlib import Path

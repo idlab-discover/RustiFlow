@@ -87,6 +87,8 @@ finished before the sender returned. A failed or late refresh disqualifies
 the trial. With `parallel.py`, give each lane a prime address. Each lane
 records its own `refresh.json` relative to the sender barrier. Report this
 option and any extra physical frames. All packet and wire checks still apply.
+Use `--wire-samples` to see when reverse traffic crossed the physical
+port and host vport. An unrelated transmission can refresh state too.
 
 The sender selects up to 32 CPUs from its affinity set, one per available TX queue. Override with `--cpus 0,1,2,3`. Keep `--burst 1` for independently randomized packets. Larger bursts share a packet within a group, changing tuple locality and arrival spacing. Label them separately. At 512 B and 200 Gb/s, try `--size 512 --burst 4` if single-packet pacing cannot deliver the target.
 

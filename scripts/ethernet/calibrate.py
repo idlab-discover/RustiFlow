@@ -79,6 +79,9 @@ def port_sample(interface, start, verbs_misses=None):
     stats = counters(subprocess.check_output(["ethtool", "-S", interface], text=True, timeout=5))
     sample = dict(packets=stats["rx_packets_phy"], bytes=stats["rx_bytes_phy"],
                   pauses=stats["tx_pause_ctrl_phy"], discards=stats["rx_discards_phy"])
+    sample.update((key, value) for key, value in stats.items()
+                  if "_vport_" in key or key in ("tx_packets_phy", "tx_bytes_phy",
+                                                   "tx_multicast_phy", "tx_broadcast_phy"))
     if "rx_out_of_buffer" in stats:
         sample["netdev_buffer_misses"] = stats["rx_out_of_buffer"]
     # Keep priorities separate until after the reset check in delta().
