@@ -200,6 +200,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reset_ack_cannot_complete_a_handshake_or_graceful_close() {
+        for family in FAMILIES {
+            for (count, established) in [(3, false), (9, true)] {
+                let mut segments = clean_connection(100, 200);
+                segments.truncate(count);
+                segments[count - 1].flags |= crate::packet_features::RST_FLAG;
+                let flows = run(family, &segments).await;
+                assert_eq!(flows.len(), 1);
+                let flow = &flows[0];
+                let basic = &flow.basic_flow;
+                assert_eq!(
+                    (
+                        flow.packet_len_stats.flow_count(),
+                        basic.flow_expire_cause,
+                        basic.tcp_close_style,
+                        basic.tcp_handshake_completed,
+                        basic.tcp_reset_before_handshake,
+                        basic.tcp_reset_after_handshake,
+                    ),
+                    (
+                        count as i64,
+                        FlowExpireCause::TcpReset,
+                        TcpCloseStyle::Reset,
+                        established,
+                        !established,
+                        established,
+                    )
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn repeated_keys_match_scalar_updates_across_exports_and_key_reuse() {
         use crate::{flow_table::BatchCanonicalizer, packet_features::RST_FLAG, Flow};
         use std::num::NonZeroU64;

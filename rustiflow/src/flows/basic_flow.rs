@@ -397,22 +397,17 @@ impl Flow for BasicFlow {
     fn update_flow(&mut self, packet: &PacketFeatures, fwd: bool) -> bool {
         self.first_timestamp_us = self.first_timestamp_us.min(packet.timestamp_us);
         self.last_timestamp_us = self.last_timestamp_us.max(packet.timestamp_us);
-        self.observe_tcp_handshake(packet, fwd);
 
-        if self.is_tcp_finished(packet, fwd) {
-            self.flow_expire_cause = FlowExpireCause::TcpTermination;
-            self.update_tcp_close_style(self.flow_expire_cause);
+        if self.is_tcp() && packet.has_flag(RST_FLAG) {
+            self.tcp_reset_before_handshake = !self.tcp_handshake_completed;
+            self.tcp_reset_after_handshake = self.tcp_handshake_completed;
+            self.close_flow(packet.timestamp_us, FlowExpireCause::TcpReset);
             return true;
         }
 
-        if self.is_tcp() && packet.has_flag(RST_FLAG) {
-            if self.tcp_handshake_completed {
-                self.tcp_reset_after_handshake = true;
-            } else {
-                self.tcp_reset_before_handshake = true;
-            }
-            self.flow_expire_cause = FlowExpireCause::TcpReset;
-            self.update_tcp_close_style(self.flow_expire_cause);
+        self.observe_tcp_handshake(packet, fwd);
+        if self.is_tcp_finished(packet, fwd) {
+            self.close_flow(packet.timestamp_us, FlowExpireCause::TcpTermination);
             return true;
         }
 
