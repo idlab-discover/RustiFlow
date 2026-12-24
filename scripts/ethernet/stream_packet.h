@@ -213,15 +213,42 @@ static inline unsigned build_frame(uint8_t *frame, struct ether_header eth, enum
     return build_window_frame(frame, eth, profile, id, seg, 8192);
 }
 
-// The first eight payload bytes identify a complete data packet within
-// its tuple. Both directions share a position, including control records.
 // Keep the low 19 ID bits and direction in their original positions.
 // ID bit 19 uses bit 42, above the bounded per-tuple packet ordinal.
+static inline uint64_t packet_tag(unsigned id, unsigned reverse, uint64_t ordinal) {
+    return UINT64_C(1) << 63 | (uint64_t)(id & 0x7ffff) << 44 |
+           (uint64_t)reverse << 43 | (uint64_t)(id >> 19) << TAG_ORDINAL_BITS | ordinal;
+}
+
+enum { UDP4_HEADER = ETH_HLEN + 20 + 8 };
+struct tagged_udp {
+    uint8_t header[UDP4_HEADER];
+    uint32_t sum;
+};
+
+static inline void prepare_udp(struct tagged_udp *t, struct ether_header eth, unsigned id,
+                               unsigned size) {
+    build_frame(t->header, eth, UDP, id, (struct segment){.size = size});
+    // Both IPv4 addresses and the UDP header, followed by the pseudo-header terms.
+    unsigned length = size - UDP4_HEADER + 8;
+    t->sum = word_sum(t->header + UDP4_HEADER - 16, 16) + IPPROTO_UDP + length;
+}
+
+// Each DMA slot starts zeroed and only the header and tag change on reuse.
+static inline void tag_udp(uint8_t *frame, const struct tagged_udp *t, unsigned id, uint64_t position) {
+    uint64_t tag = htobe64(packet_tag(id, 0, position));
+    uint16_t check = checksum(&tag, sizeof(tag), t->sum);
+    if (!check) check = 0xffff;
+    memcpy(frame, t->header, UDP4_HEADER);
+    memcpy(frame + UDP4_HEADER - 2, &check, sizeof(check));
+    memcpy(frame + UDP4_HEADER, &tag, sizeof(tag));
+}
+
+// Both stream directions share a per-tuple position, including control records.
 static inline void tag_payload(uint8_t *frame, unsigned id, struct segment seg, uint64_t ordinal,
                                unsigned length) {
     if (!length) return; // SYN, FIN and pure ACK segments have no payload.
-    uint64_t tag = UINT64_C(1) << 63 | (uint64_t)(id & 0x7ffff) << 44 |
-                   (uint64_t)seg.reverse << 43 | (uint64_t)(id >> 19) << TAG_ORDINAL_BITS | ordinal;
+    uint64_t tag = packet_tag(id, seg.reverse, ordinal);
     uint8_t *body = frame + seg.size - length;
     uint64_t word = htobe64(tag);
     memcpy(body, &word, sizeof(word));

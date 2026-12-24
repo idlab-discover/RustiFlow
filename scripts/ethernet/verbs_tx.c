@@ -51,6 +51,7 @@ static const char *const option_names[] = {
 static int tagged;
 static struct ether_header eth;
 static uint64_t *payloads;
+static struct tagged_udp *udp_headers;
 static unsigned mix[100];
 static uint64_t pps, bytes_per_second, start;
 static pthread_barrier_t ready;
@@ -170,6 +171,12 @@ static void reap(struct worker *w, uint64_t deadline) {
     }
 }
 
+// At most DEPTH sends can be outstanding, retired in BATCH order.
+static inline uint8_t *packet_slot(unsigned worker, uint64_t position) {
+    size_t slot = worker * DEPTH + position % DEPTH;
+    return (uint8_t *)mr->addr + stride * slot;
+}
+
 static void *send_loop(void *arg) {
     struct worker *w = arg;
     cpu_set_t set;
@@ -237,10 +244,7 @@ static void *send_loop(void *arg) {
                     seg = (struct segment){bytes, reverse, 1 + payloads[id + reverse * flows],
                                            1 + payloads[id + (1 - reverse) * flows], TH_ACK};
                 }
-                // At most DEPTH sends can be outstanding, retired in BATCH
-                // order. A slot is never rewritten before its completion.
-                unsigned slot = worker * DEPTH + (w->sent + i) % DEPTH;
-                uint8_t *frame = (uint8_t *)mr->addr + (size_t)stride * slot;
+                uint8_t *frame = packet_slot(worker, w->sent + i);
                 unsigned index = id + seg.reverse * flows;
                 unsigned length;
                 if (options == NO_OPTIONS) {
@@ -260,7 +264,13 @@ static void *send_loop(void *arg) {
             } else {
                 unsigned id = (choice * templates) >> 32;
                 w->counts[id]++;
-                scatter[i].addr = (uintptr_t)mr->addr + (size_t)stride * id;
+                if (udp_headers) {
+                    uint8_t *frame = packet_slot(worker, w->sent + i);
+                    tag_udp(frame, &udp_headers[id], id, (w->sent + i) * nworkers + worker);
+                    scatter[i].addr = (uintptr_t)frame;
+                } else {
+                    scatter[i].addr = (uintptr_t)mr->addr + (size_t)stride * id;
+                }
             }
         }
 #ifdef RUSTIFLOW_EMPW
@@ -314,7 +324,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[8], "mixed-sessions")) profile = MIXED_SESSIONS;
     int dynamic = profile == MIXED_STREAMS || profile == MIXED_SESSIONS;
     unsigned first_cpu = profile == UDP ? 8 : 9;
-    if (dynamic && first_cpu < (unsigned)argc && !strcmp(argv[first_cpu], "--tagged")) {
+    if ((dynamic || profile == UDP) && first_cpu < (unsigned)argc && !strcmp(argv[first_cpu], "--tagged")) {
         tagged = 1;
         first_cpu++;
     }
@@ -366,7 +376,9 @@ int main(int argc, char **argv) {
         workers[i].cpu = number(argv[first_cpu + i], 0, CPU_SETSIZE - 1);
     // At least 84 wire bytes per frame, plus at most one final batch per
     // worker. Also guard direct invocations above the controller's 800 Gb/s.
-    uint64_t packet_bound = bytes_per_second * seconds / (ETH_ZLEN + 24) + nworkers * BATCH;
+    uint64_t packet_bound = profile == MIXED_SESSIONS ? bytes_per_second * seconds / (ETH_ZLEN + 24)
+                                                     : pps * seconds;
+    packet_bound += nworkers * BATCH;
     if (tagged && packet_bound > (UINT64_C(1) << TAG_ORDINAL_BITS)) {
         fprintf(stderr, "requested traffic could overflow the packet tag\n");
         return 2;
@@ -385,12 +397,16 @@ int main(int argc, char **argv) {
     ibv_free_device_list(devices);
     struct ibv_pd *pd = ibv_alloc_pd(ctx);
     if (!pd) die("pd");
-    size_t slots = dynamic ? nworkers * DEPTH : templates;
+    size_t slots = dynamic || tagged ? nworkers * DEPTH : templates;
     uint8_t *buffer = calloc(slots, stride);
     if (!buffer) die("packets");
     if (dynamic) {
         payloads = calloc(templates, sizeof(uint64_t));
         if (!payloads) die("payload counters");
+    } else if (tagged) {
+        udp_headers = calloc(flows, sizeof(*udp_headers));
+        if (!udp_headers) die("UDP templates");
+        for (unsigned i = 0; i < flows; i++) prepare_udp(&udp_headers[i], eth, i, size);
     } else {
         for (unsigned i = 0; i < templates; i++)
             build_frame(buffer + i * (size_t)stride, eth, profile, i % flows,
@@ -451,6 +467,7 @@ int main(int argc, char **argv) {
         printf("{\"requested\":null,\"requested_wire_bytes\":%" PRIu64, bytes_per_second * seconds);
     else
         printf("{\"requested\":%" PRIu64, pps * seconds);
+    if (udp_headers) printf(",\"udp_worker_tags\":true,\"frame_bytes\":%u", size + 4);
     printf(",\"generated\":%" PRIu64 ",\"completed\":%" PRIu64 ",\"completion_events\":%" PRIu64
            ",\"start_ns\":%" PRIu64 ",\"finish_ns\":%" PRIu64 ",\"drain_ns\":%" PRIu64
            ",\"workers\":[", generated, completed, events, start, finish, drain_ns);
@@ -466,11 +483,14 @@ int main(int argc, char **argv) {
            profile == MIXED_SESSIONS ? session_packets : 0, window_names[windows], option_names[options]);
     for (unsigned j = 0; j < templates; j++)
         printf("%s%" PRIu64, j ? "," : "", workers[0].counts[j]);
-    if (payloads) {
+    if (payloads || udp_headers) {
         printf("],\"payload_bytes\":[");
-        for (unsigned i = 0; i < templates; i++)
-            printf("%s%" PRIu64, i ? "," : "", payloads[i]);
+        for (unsigned i = 0; i < templates; i++) {
+            uint64_t bytes = payloads ? payloads[i] : workers[0].counts[i] * (size - UDP4_HEADER);
+            printf("%s%" PRIu64, i ? "," : "", bytes);
+        }
         free(payloads);
+        free(udp_headers);
     }
     puts("]}");
     for (unsigned i = 0; i < nworkers; i++) {

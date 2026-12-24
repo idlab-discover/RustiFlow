@@ -9,19 +9,23 @@
 #include <unistd.h>
 #include "receive.c"
 
-enum { PORT_COUNT = 55535, MAX_TUPLES = 600000, POLL_BATCH = 64 };
+enum { PORT_COUNT = 55535, MAX_TUPLES = 600000, POLL_BATCH = 64, CHECKPOINT = 16 };
 enum control { SYN, SYN_ACK, ACK_FWD, ACK_REV, FIN_FWD, FIN_REV, CONTROLS };
 enum metric {
     RECEIVED, BACKGROUND, UNEXPECTED, BAD_IP, BAD_TRANSPORT, BAD_TAG, BAD_PAYLOAD,
-    OUT_OF_RANGE, DUPLICATE, DIRECTION_CONFLICT, REORDERED, SAME_DIRECTION,
+    OUT_OF_RANGE, WRONG_TUPLE, DUPLICATE, DIRECTION_CONFLICT, REORDERED, SAME_DIRECTION,
     PHC_EARLIER, PHC_TIED, PHC_LATER, PHC_REGRESSION, DATA, CONTROL, METRICS
+};
+
+struct order {
+    uint64_t high_ns;
+    uint32_t end;
+    uint8_t high_direction;
 };
 
 struct tuple {
     atomic_bool busy;
-    uint8_t high_direction;
-    uint32_t queues, end;
-    uint64_t high_ns;
+    uint32_t queues;
     uint64_t packets[2], payload[2], control[CONTROLS];
 };
 
@@ -34,11 +38,16 @@ struct poller {
     pthread_t thread;
     uint64_t counts[METRICS];
     uint64_t max_earlier, max_later, max_gap;
+    unsigned smallest, largest;
 } __attribute__((aligned(128)));
 
 static struct receiver *rx;
 static struct poller pollers[MAX_QUEUES];
 static unsigned nqueues, flows, limit, session;
+static unsigned udp_workers, frame_bytes, row_bytes, checkpoints;
+static uint32_t *states;
+static uint64_t posted[MAX_QUEUES];
+static struct order *orders;
 static uint8_t src_mac[6], dst_mac[6], *seen;
 static struct tuple *tuples;
 static struct expected *expected;
@@ -84,10 +93,31 @@ static int valid_body(const uint8_t *data, unsigned len, uint64_t tag) {
     return !memcmp(data + len / 8 * 8, &tail, len % 8);
 }
 
-// Two direction bits for each ordinal. A tuple can span queues if symmetric
-// RSS fails, so even the failure path must serialize updates to that tuple.
-static uint8_t *slot(unsigned id, unsigned ordinal) {
-    return seen + (size_t)id * ((limit + 3u) / 4u) + ordinal / 4;
+static uint32_t next_choice(uint32_t state) {
+    state ^= state << 13;
+    state ^= state >> 17;
+    return state ^ (state << 5);
+}
+
+// Fixed UDP picks from all tuples on every TX worker. Index the seeded
+// xorshift stream sparsely so out-of-order frames can be checked independently.
+static unsigned udp_tuple(unsigned worker, unsigned ordinal) {
+    uint32_t state = states[(size_t)worker * checkpoints + ordinal / CHECKPOINT];
+    for (unsigned i = 0; i < ordinal % CHECKPOINT; i++) state = next_choice(state);
+    return ((uint64_t)state * flows) >> 32;
+}
+
+static unsigned mark(unsigned row, unsigned ordinal, unsigned reverse) {
+    uint8_t *map = seen + (size_t)row * row_bytes;
+    if (udp_workers) {
+        // Different tuples on different queues can share a bitmap byte.
+        uint8_t bit = 1u << (ordinal % 8);
+        return !!(__atomic_fetch_or(map + ordinal / 8, bit, __ATOMIC_RELAXED) & bit);
+    }
+    unsigned shift = 2 * (ordinal % 4);
+    unsigned mask = (map[ordinal / 4] >> shift) & 3;
+    map[ordinal / 4] |= 1u << (shift + reverse);
+    return mask;
 }
 
 static int is_control(unsigned id, unsigned ordinal) {
@@ -100,7 +130,7 @@ static void maximum(uint64_t *value, uint64_t candidate) {
     if (*value < candidate) *value = candidate;
 }
 
-static void observe_order(struct poller *q, struct tuple *t, unsigned reverse,
+static void observe_order(struct poller *q, struct order *t, unsigned reverse,
                           unsigned ordinal, uint64_t ns) {
     if (ordinal >= t->end) {
         if (t->end && ns < t->high_ns) q->counts[PHC_REGRESSION]++;
@@ -126,24 +156,22 @@ static void observe_order(struct poller *q, struct tuple *t, unsigned reverse,
 }
 
 static void record(struct poller *q, unsigned id, unsigned reverse, unsigned len,
-                   unsigned ordinal, enum control control, uint64_t ns) {
+                   unsigned worker, unsigned ordinal, enum control control, uint64_t ns) {
     struct tuple *t = &tuples[id];
+    // A broken RSS mapping can deliver a tuple to concurrent pollers.
     while (atomic_exchange_explicit(&t->busy, 1, memory_order_acquire)) {}
     t->queues |= 1u << q->queue;
     t->packets[reverse]++;
     t->payload[reverse] += len;
     if (len) {
         q->counts[DATA]++;
-        uint8_t *byte = slot(id, ordinal);
-        unsigned shift = 2 * (ordinal % 4);
-        unsigned mask = (*byte >> shift) & 3;
+        unsigned mask = mark(udp_workers ? worker : id, ordinal, reverse);
         if (mask) {
             q->counts[DUPLICATE]++;
             if (!(mask & (1u << reverse))) q->counts[DIRECTION_CONFLICT]++;
         } else {
-            observe_order(q, t, reverse, ordinal, ns);
+            observe_order(q, &orders[(size_t)worker * flows + id], reverse, ordinal, ns);
         }
-        *byte |= 1u << (shift + reverse);
     } else {
         q->counts[CONTROL]++;
         t->control[control]++;
@@ -196,7 +224,8 @@ static void inspect(struct poller *q, const uint8_t *frame, unsigned len, uint64
             goto unexpected;
         id = index * PORT_COUNT + port - 10000;
     }
-    if (id >= flows || (id & 3) != (v6 * 2 + tcp)) goto unexpected;
+    if (id >= flows || (udp_workers ? v6 || tcp || reverse : (id & 3) != v6 * 2 + tcp))
+        goto unexpected;
     unsigned payload = bytes - offset;
     if (!payload) {
         if (!tcp || !session) goto unexpected;
@@ -208,7 +237,7 @@ static void inspect(struct poller *q, const uint8_t *frame, unsigned len, uint64
         case 0x11: kind = reverse ? FIN_REV : FIN_FWD; break;
         default: goto unexpected;
         }
-        record(q, id, reverse, 0, 0, kind, ns);
+        record(q, id, reverse, 0, 0, 0, kind, ns);
         return;
     }
     if (payload < 8 || (tcp && segment[13] != 0x10)) goto unexpected;
@@ -220,13 +249,29 @@ static void inspect(struct poller *q, const uint8_t *frame, unsigned len, uint64
         c[BAD_TAG]++;
         goto unexpected;
     }
+    unsigned worker = 0;
+    if (udp_workers) {
+        worker = ordinal % udp_workers;
+        ordinal /= udp_workers;
+    }
     if (ordinal >= limit) {
         c[OUT_OF_RANGE]++;
         goto unexpected;
     }
     if (is_control(id, ordinal)) goto unexpected;
-    if (!valid_body(body, payload, tag)) c[BAD_PAYLOAD]++;
-    record(q, id, reverse, payload, ordinal, CONTROLS, ns);
+    if (udp_workers) {
+        static const uint8_t zero[9014] = {0};
+        if (udp_tuple(worker, ordinal) != id) {
+            c[WRONG_TUPLE]++;
+            goto unexpected;
+        }
+        if (payload > sizeof(zero) || memcmp(body + 8, zero, payload - 8)) c[BAD_PAYLOAD]++;
+        if (!q->smallest || len + 4 < q->smallest) q->smallest = len + 4;
+        if (len + 4 > q->largest) q->largest = len + 4;
+    } else if (!valid_body(body, payload, tag)) {
+        c[BAD_PAYLOAD]++;
+    }
+    record(q, id, reverse, payload, worker, ordinal, CONTROLS, ns);
     return;
 background:
     c[BACKGROUND]++;
@@ -237,16 +282,31 @@ unexpected:
 
 static int targets(FILE *in) {
     uint64_t n, length, sent, sum = 0;
-    if (fscanf(in, "RFTX1 %" SCNu64 " %" SCNu64 " %" SCNu64, &n, &length, &sent) != 3 ||
-        n != flows || length != session || !sent)
-        return 0;
+    if (udp_workers) {
+        uint64_t size, total = 0;
+        if (fscanf(in, "RFTU1 %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64,
+                   &n, &length, &sent, &size) != 4 ||
+            n != flows || length != udp_workers || !sent || size < 64 || size > 9018)
+            return 0;
+        frame_bytes = size;
+        for (unsigned i = 0; i < udp_workers; i++) {
+            if (fscanf(in, "%" SCNu64, &posted[i]) != 1 || posted[i] > limit) return 0;
+            total += posted[i];
+        }
+        if (total != sent) return 0;
+    } else {
+        if (fscanf(in, "RFTX1 %" SCNu64 " %" SCNu64 " %" SCNu64, &n, &length, &sent) != 3 ||
+            n != flows || length != session || !sent)
+            return 0;
+    }
+    uint64_t max_count = udp_workers ? sent : limit;
     for (unsigned id = 0; id < flows; id++) {
         struct expected *e = &expected[id];
         if (fscanf(in, "%" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64,
                    &e->packets[0], &e->packets[1], &e->payload[0], &e->payload[1]) != 4)
             return 0;
-        if (e->packets[0] > limit || e->packets[1] > limit ||
-            e->packets[0] + e->packets[1] > limit ||
+        if (e->packets[0] > max_count || e->packets[1] > max_count ||
+            e->packets[0] + e->packets[1] > max_count ||
             e->payload[0] > e->packets[0] * 9014 || e->payload[1] > e->packets[1] * 9014)
             return 0;
         sum += e->packets[0] + e->packets[1];
@@ -256,14 +316,18 @@ static int targets(FILE *in) {
 
 static int summarize(FILE *out) {
     uint64_t c[METRICS] = {0}, sent = 0, prefix = 0, interior = 0, suffix = 0, absent = 0;
-    uint64_t missing_controls = 0, extra_controls = 0, extra_data = 0;
+    uint64_t missing_controls = 0, extra_controls = 0, unique_data = 0;
     unsigned split = 0, both = 0, wrong_counts = 0, wrong_bytes = 0;
+    int size_match = 1;
     uint64_t earlier = 0, later = 0, gap_max = 0;
     for (unsigned i = 0; i < nqueues; i++) {
         for (unsigned m = 0; m < METRICS; m++) c[m] += pollers[i].counts[m];
         maximum(&earlier, pollers[i].max_earlier);
         maximum(&later, pollers[i].max_later);
         maximum(&gap_max, pollers[i].max_gap);
+        if (udp_workers && pollers[i].counts[DATA] &&
+            (pollers[i].smallest != frame_bytes || pollers[i].largest != frame_bytes))
+            size_match = 0;
     }
     fprintf(out, "{\"queue_by_flow\":[");
     for (unsigned id = 0; id < flows; id++) {
@@ -280,24 +344,6 @@ static int summarize(FILE *out) {
         both += t->packets[0] && t->packets[1];
         wrong_counts += !!memcmp(t->packets, e->packets, sizeof(t->packets));
         wrong_bytes += !!memcmp(t->payload, e->payload, sizeof(t->payload));
-        unsigned gap = 0, found = 0;
-        for (unsigned j = 0; j < n || j < t->end; j++) {
-            if (is_control(id, j)) continue;
-            unsigned present = (*slot(id, j) >> (2 * (j % 4))) & 3;
-            if (j >= n) {
-                extra_data += !!present;
-            } else if (!present) {
-                gap++;
-            } else {
-                if (found) interior += gap;
-                else prefix += gap;
-                gap = 0;
-                found = 1;
-            }
-        }
-        if (found) suffix += gap;
-        else absent += gap;
-
         if (session && (id & 1)) {
             unsigned full = n / session, r = n % session;
             unsigned want[CONTROLS] = {
@@ -311,14 +357,40 @@ static int summarize(FILE *out) {
             }
         }
     }
+    unsigned rows = udp_workers ? udp_workers : flows;
+    for (unsigned row = 0; row < rows; row++) {
+        unsigned n = udp_workers ? posted[row] : expected[row].packets[0] + expected[row].packets[1];
+        uint8_t *map = seen + (size_t)row * row_bytes;
+        unsigned gap = 0, found = 0;
+        for (unsigned j = 0; j < n; j++) {
+            if (is_control(row, j)) continue;
+            unsigned present = udp_workers ? (map[j / 8] >> (j % 8)) & 1
+                                           : (map[j / 4] >> (2 * (j % 4))) & 3;
+            if (!present) {
+                gap++;
+            } else {
+                unique_data++;
+                if (found) interior += gap;
+                else prefix += gap;
+                gap = 0;
+                found = 1;
+            }
+        }
+        if (found) suffix += gap;
+        else absent += gap;
+    }
+    uint64_t extra_data = c[DATA] - c[DUPLICATE] - unique_data;
     uint64_t missing = prefix + interior + suffix + absent;
-    int match = !(missing || missing_controls || extra_controls || extra_data || split ||
+    int match = size_match && !(missing || missing_controls || extra_controls || extra_data || split ||
                   wrong_counts || wrong_bytes || c[UNEXPECTED] || c[BAD_IP] || c[BAD_TRANSPORT] ||
                   c[BAD_PAYLOAD] || c[DUPLICATE] || c[REORDERED]);
     fprintf(out, "],\"queue_frames\":[");
     for (unsigned i = 0; i < nqueues; i++)
         fprintf(out, "%s%" PRIu64, i ? "," : "", pollers[i].counts[RECEIVED]);
-    fprintf(out, "],\"ordering\":{\"same_direction\":%" PRIu64 ",\"opposite_direction\":%" PRIu64
+    fprintf(out, "],\"ordinal_scope\":\"%s\",\"wrong_tuple\":%" PRIu64 ",\"fixed_size_match\":%s",
+            udp_workers ? "tx_worker" : "tuple", c[WRONG_TUPLE],
+            udp_workers ? (size_match ? "true" : "false") : "null");
+    fprintf(out, ",\"ordering\":{\"same_direction\":%" PRIu64 ",\"opposite_direction\":%" PRIu64
             ",\"phc_earlier\":%" PRIu64 ",\"phc_equal\":%" PRIu64 ",\"phc_later\":%" PRIu64
             ",\"max_earlier_ns\":%" PRIu64 ",\"max_later_ns\":%" PRIu64 ",\"max_ordinal_gap\":%" PRIu64
             ",\"phc_regressions_on_advance\":%" PRIu64 "}",
@@ -411,22 +483,42 @@ static void address(const char *text, uint8_t *p) {
 }
 
 static void allocate(void) {
-    size_t bitmap = (size_t)flows * ((limit + 3u) / 4u);
-    if (bitmap + flows * (sizeof(*tuples) + sizeof(*expected)) > (256u << 20)) {
-        fputs("identity tracking would exceed 256 MiB, reduce flows or MAX_PER_FLOW\n", stderr);
+    row_bytes = udp_workers ? (limit + 7) / 8 : (limit + 3) / 4;
+    checkpoints = (limit + CHECKPOINT - 1) / CHECKPOINT;
+    uint64_t bitmap = (uint64_t)(udp_workers ? udp_workers : flows) * row_bytes;
+    uint64_t streams = (uint64_t)flows * (udp_workers ? udp_workers : 1);
+    uint64_t samples = (uint64_t)udp_workers * checkpoints;
+    uint64_t size = bitmap + streams * sizeof(*orders) + samples * sizeof(*states) +
+                    flows * (sizeof(*tuples) + sizeof(*expected));
+    if (size > (256u << 20)) {
+        fputs("identity tracking would exceed 256 MiB, reduce flows or ordinal limit\n", stderr);
         exit(2);
     }
     tuples = calloc(flows, sizeof(*tuples));
     expected = calloc(flows, sizeof(*expected));
+    orders = calloc(streams, sizeof(*orders));
     seen = calloc(1, bitmap);
-    if (!tuples || !expected || !seen) fail("allocate tracker");
+    if (!tuples || !expected || !orders || !seen) fail("allocate tracker");
     for (unsigned i = 0; i < flows; i++) atomic_init(&tuples[i].busy, 0);
+    if (udp_workers) {
+        states = calloc(samples, sizeof(*states));
+        if (!states) fail("allocate UDP checkpoints");
+        for (unsigned i = 0; i < udp_workers; i++) {
+            uint32_t state = 0x9e3779b9u * (i + 1);
+            for (unsigned j = 0; j < limit; j++) {
+                state = next_choice(state);
+                if (!(j % CHECKPOINT))
+                    states[(size_t)i * checkpoints + j / CHECKPOINT] = state;
+            }
+        }
+    }
 }
 
 int main(int argc, char **argv) {
     if (argc < 9 || argc > 8 + MAX_QUEUES) {
-        fputs("identity_rx DEVICE TX_MAC RX_MAC FLOWS MAX_PER_FLOW SESSION_PACKETS STRIDES CPU...\n"
-              "Use 0 for mixed-streams or ordinary non-striding queues. "
+        fputs("identity_rx DEVICE TX_MAC RX_MAC FLOWS LIMIT PROFILE STRIDES CPU...\n"
+              "PROFILE is 0 for mixed-streams, session length for mixed-sessions, or udp:TX_WORKERS.\n"
+              "LIMIT bounds packets per tuple or per TX worker for fixed UDP. "
               "Pipe identity_expect.py output after ready.\n", stderr);
         return 2;
     }
@@ -434,7 +526,8 @@ int main(int argc, char **argv) {
     address(argv[3], dst_mac);
     flows = number(argv[4], 1, MAX_TUPLES);
     limit = number(argv[5], 1, 1u << 30);
-    session = number(argv[6], 0, 4096);
+    if (!strncmp(argv[6], "udp:", 4)) udp_workers = number(argv[6] + 4, 1, MAX_QUEUES);
+    else session = number(argv[6], 0, 4096);
     unsigned depth = number(argv[7], 0, 2097152);
     if ((session && (session < 32 || (session & (session - 1)))) ||
         (depth && !valid_striding(64, depth))) {
@@ -476,9 +569,11 @@ int main(int argc, char **argv) {
         if ((errno = pthread_join(pollers[i].thread, NULL))) fail("join worker");
     rf_close(rx);
     if (!valid)
-        fputs("missing or inconsistent TX totals, check sender profile and MAX_PER_FLOW\n", stderr);
+        fputs("missing or inconsistent TX totals, check sender profile and ordinal limit\n", stderr);
     int status = valid ? (summarize(stdout) ? 0 : 4) : 2;
     free(seen);
+    free(orders);
+    free(states);
     free(expected);
     free(tuples);
     return status;

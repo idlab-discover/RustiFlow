@@ -54,10 +54,17 @@ class StreamsTest(unittest.TestCase):
                         dict(counts=[10, 4, 11, 6]), dict(payload_bytes=640), dict(session_packets=31)]:
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 list(expectations(tx | invalid))
+        udp = tx | dict(udp_worker_tags=True, frame_bytes=64, counts=[10, 4, 18],
+                        payload_bytes=[180, 72, 324], workers=[dict(sent=32, completed=32)])
+        self.assertEqual(list(expectations(udp)), [
+            "RFTU1 3 1 32 64", "32", "10 0 180 0", "4 0 72 0", "18 0 324 0"])
+        for invalid in [dict(workers=[]), dict(frame_bytes=65), dict(workers=[dict(sent=32, completed=31)])]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                list(expectations(udp | invalid))
 
     def test_identity_receiver(self):
         rows = self.run_mlx5_test("test_identity").splitlines()
-        good, control, gaps, integrity, ordering = map(json.loads, rows)
+        good, control, gaps, integrity, ordering, udp, wrong = map(json.loads, rows)
 
         def fields(row, names):
             return [row[k] for k in names.split()]
@@ -80,6 +87,11 @@ class StreamsTest(unittest.TestCase):
         self.assertEqual(ordering["ordering"], dict(
             same_direction=2, opposite_direction=2, phc_earlier=1, phc_equal=1, phc_later=2,
             max_earlier_ns=10, max_later_ns=60, max_ordinal_gap=1, phc_regressions_on_advance=1))
+        self.assertEqual(fields(udp, "matched ordinal_scope received reordered queue_by_flow fixed_size_match"),
+                         [True, "tx_worker", 64, 0, [0, 1, 0, 1, 0, 1, 0], True])
+        self.assertEqual(fields(wrong, "matched received missing_prefix missing_interior missing_suffix "
+                                      "wrong_tuple duplicates bad_payloads bad_transport_checksums"),
+                         [False, 62, 1, 2, 1, 1, 1, 1, 1])
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "Linux C headers required")
     def test_tag_identifies_each_data_packet_and_covers_the_odd_tail(self):

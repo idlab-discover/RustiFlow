@@ -10,6 +10,9 @@ static void setup(unsigned count, unsigned max, unsigned length) {
     free(seen);
     free(tuples);
     free(expected);
+    free(orders);
+    free(states);
+    states = NULL;
     flows = count;
     limit = max;
     session = length;
@@ -130,11 +133,50 @@ static void ordering(void) {
     assert(!summarize(stdout));
 }
 
+static void fixed_udp(unsigned size, int corrupt, FILE *out) {
+    // Independent, precomputed xorshift selections for seven tuples and two TX queues.
+    static const unsigned choices[2][32] = {
+        {2, 6, 3, 0, 6, 6, 5, 6, 4, 4, 0, 6, 3, 1, 0, 1, 0, 3, 0, 6, 3, 4, 3, 0, 4, 1, 5, 2, 6, 6, 4, 3},
+        {4, 5, 6, 5, 5, 4, 4, 3, 2, 5, 0, 3, 2, 4, 5, 6, 2, 0, 0, 4, 0, 1, 1, 0, 1, 2, 3, 5, 5, 3, 4, 1},
+    };
+    udp_workers = 2;
+    setup(7, 32, 0);
+    assert(!read_targets("RFTU1 7 2 64 64\n33 31\n"));
+    assert(!read_targets("RFTU1 7 1 64 64\n"));
+    assert(read_targets("RFTU1 7 2 64 64\n32 32\n11 0 198 0\n7 0 126 0\n6 0 108 0\n"
+                        "10 0 180 0\n11 0 198 0\n9 0 162 0\n10 0 180 0\n"));
+    frame_bytes = size;
+    struct tagged_udp headers[7];
+    for (unsigned id = 0; id < flows; id++) {
+        prepare_udp(&headers[id], (struct ether_header){0}, id, size - 4);
+        expected[id].payload[0] = expected[id].packets[0] * (size - 46);
+    }
+    memset(packet, 0, sizeof(packet));
+    for (unsigned w = 0; w < 2; w++) {
+        for (unsigned i = 0; i < 32; i++) {
+            unsigned id = choices[w][i];
+            assert(udp_tuple(w, i) == id);
+            if (corrupt && !w && (i == 0 || i == 12 || i == 31)) continue;
+            if (corrupt && w && i == 15) id = (id + 1) % flows;
+            tag_udp(packet, &headers[id], id, i * 2 + w);
+            if (corrupt && w && i == 24) packet[size - 5] = 1;
+            inspect(&pollers[id % 2], packet, size - 4, i);
+            if (corrupt && w && i == 1) inspect(&pollers[id % 2], packet, size - 4, i);
+            packet[size - 5] = 0;
+        }
+    }
+    assert(summarize(out) == !corrupt);
+    udp_workers = 0;
+}
+
 int main(void) {
     FILE *sink = fopen("/dev/null", "w");
     assert(sink);
     for (unsigned options = NO_OPTIONS; options <= TIMESTAMP_OPTIONS; options++)
         for (unsigned n = 1; n <= 65; n++) sessions(n, options, 0, sink);
+    fixed_udp(65, 0, sink);
+    fixed_udp(1518, 0, sink);
+    fixed_udp(9018, 0, sink);
     fclose(sink);
     sessions(35, TIMESTAMP_OPTIONS, 0, stdout);
     sessions(32, NO_OPTIONS, 1, stdout);
@@ -142,13 +184,17 @@ int main(void) {
     integrity();
     check_payload_tails();
     ordering();
+    fixed_udp(64, 0, stdout);
+    fixed_udp(64, 1, stdout);
     setup(524291, 5, 0);
     for (unsigned id = 524287; id <= 524290; id++) {
         inspect(&pollers[0], packet, data(id, 4, 1), 0);
-        assert(tuples[id].packets[1] == 1 && tuples[id].end == 5);
+        assert(tuples[id].packets[1] == 1 && orders[id].end == 5);
     }
     assert(pollers[0].counts[DATA] == 4 && !pollers[0].counts[UNEXPECTED]);
     free(seen);
     free(tuples);
     free(expected);
+    free(orders);
+    free(states);
 }
