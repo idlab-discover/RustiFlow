@@ -20,7 +20,6 @@ struct empw_queue {
     struct ibv_qp_ex *qp;
     struct mlx5dv_qp_ex *mlx;
     _Alignas(64) struct empw_request requests[REQUESTS];
-    uint64_t completed;
 };
 
 static void empw_prepare(struct empw_queue *queue, uint32_t qp_num) {

@@ -25,7 +25,8 @@ struct worker {
     struct ibv_qp *qp;
     uint64_t *counts;
     uint64_t *eligible;
-    uint64_t sent, finish;
+    uint64_t sent, completed, completion_events;
+    uint64_t finish, drain_ns;
     unsigned cpu, rng;
     pthread_t thread;
 #ifdef RUSTIFLOW_EMPW
@@ -139,26 +140,33 @@ static void setup(struct worker *w, struct ibv_pd *pd) {
     }
 }
 
-static void reap(struct worker *w, unsigned *outstanding, uint64_t deadline) {
+// A successful signaled WR retires the ordered batch on this QP. Physical
+// delivery still has to be checked with port counters and receiver output.
+static int retire(struct worker *w, const struct ibv_wc *wc) {
+    if (wc->status != IBV_WC_SUCCESS || wc->wr_id != w->completed + BATCH ||
+        wc->wr_id > w->sent)
+        return 0;
+    w->completed = wc->wr_id;
+    w->completion_events++;
+    return 1;
+}
+
+static void reap(struct worker *w, uint64_t deadline) {
     struct ibv_wc wc[16];
     int n = ibv_poll_cq(w->cq, 16, wc);
     if (n < 0 || (!n && now() > deadline)) {
-        fprintf(stderr, "TX completion failure or timeout\n");
+        fprintf(stderr, "TX completion %s on CPU %u, completed %" PRIu64 ", sent %" PRIu64 "\n",
+                n < 0 ? "poll failed" : "timeout", w->cpu, w->completed, w->sent);
         exit(1);
     }
     for (int i = 0; i < n; i++) {
-        if (wc[i].status != IBV_WC_SUCCESS) {
-            fprintf(stderr, "TX error: %s\n", ibv_wc_status_str(wc[i].status));
+        if (!retire(w, &wc[i])) {
+            fprintf(stderr, "invalid TX completion on CPU %u: %s, ID %" PRIu64
+                            ", completed %" PRIu64 ", sent %" PRIu64 "\n",
+                    w->cpu, ibv_wc_status_str(wc[i].status), wc[i].wr_id,
+                    w->completed, w->sent);
             exit(1);
         }
-#ifdef RUSTIFLOW_EMPW
-        w->empw.completed += BATCH;
-        if (wc[i].wr_id != w->empw.completed || *outstanding < BATCH) {
-            fprintf(stderr, "mismatched eMPW completion\n");
-            exit(1);
-        }
-#endif
-        *outstanding -= BATCH;
     }
 }
 
@@ -186,8 +194,6 @@ static void *send_loop(void *arg) {
     pthread_barrier_wait(&ready);
     uint64_t end = start + (uint64_t)seconds * 1000000000;
     uint64_t deadline = end + 2000000000;
-    // The last signaled WR in each ordered batch retires the preceding ones.
-    unsigned outstanding = 0;
     uint32_t x = w->rng;
     unsigned worker = w - workers;
     unsigned first = flows * worker / nworkers;
@@ -199,8 +205,8 @@ static void *send_loop(void *arg) {
         uint64_t units = profile == MIXED_SESSIONS ? wire : w->sent;
         uint64_t rate = profile == MIXED_SESSIONS ? bytes_per_second : pps;
         uint64_t target = start + ((__uint128_t)units * nworkers * 1000000000) / rate;
-        while (outstanding >= DEPTH)
-            reap(w, &outstanding, deadline);
+        while (w->sent - w->completed >= DEPTH)
+            reap(w, deadline);
         uint64_t t;
         while ((t = now()) < target && t < end) {
         }
@@ -264,14 +270,20 @@ static void *send_loop(void *arg) {
             die("post eMPW");
         }
 #else
-        if (ibv_post_send(w->qp, wr, &bad)) die("post send");
+        wr[BATCH - 1].wr_id = w->sent + BATCH;
+        int rc = ibv_post_send(w->qp, wr, &bad);
+        if (rc) {
+            errno = rc;
+            die("post send");
+        }
 #endif
         w->sent += BATCH;
-        outstanding += BATCH;
     }
-    while (outstanding)
-        reap(w, &outstanding, deadline);
+    uint64_t drain_start = now();
+    while (w->sent != w->completed)
+        reap(w, deadline);
     w->finish = now();
+    w->drain_ns = w->finish - drain_start;
     return NULL;
 }
 
@@ -410,7 +422,7 @@ int main(int argc, char **argv) {
     }
     start = now() + 10000000;
     pthread_barrier_wait(&ready);
-    uint64_t finish = 0, sent = 0;
+    uint64_t finish = 0, sent = 0, completed = 0, events = 0, drain_ns = 0;
     for (unsigned i = 0; i < nworkers; i++) {
         struct worker *w = &workers[i];
         err = pthread_join(w->thread, NULL);
@@ -419,14 +431,35 @@ int main(int argc, char **argv) {
             die("join");
         }
         if (w->finish > finish) finish = w->finish;
+        if (w->drain_ns > drain_ns) drain_ns = w->drain_ns;
         sent += w->sent;
+        completed += w->completed;
+        events += w->completion_events;
         if (i)
             for (unsigned j = 0; j < templates; j++)
                 workers[0].counts[j] += w->counts[j];
         ibv_destroy_qp(w->qp);
         ibv_destroy_cq(w->cq);
     }
-    printf("{\"sent\":%" PRIu64 ",\"seconds\":%.9f,\"errors\":0,\"post_batch\":%d,"
+    uint64_t generated = 0;
+    for (unsigned j = 0; j < templates; j++) generated += workers[0].counts[j];
+    if (generated != sent || completed != sent || events * BATCH != sent) {
+        fprintf(stderr, "inconsistent TX accounting\n");
+        return 1;
+    }
+    if (profile == MIXED_SESSIONS)
+        printf("{\"requested\":null,\"requested_wire_bytes\":%" PRIu64, bytes_per_second * seconds);
+    else
+        printf("{\"requested\":%" PRIu64, pps * seconds);
+    printf(",\"generated\":%" PRIu64 ",\"completed\":%" PRIu64 ",\"completion_events\":%" PRIu64
+           ",\"start_ns\":%" PRIu64 ",\"finish_ns\":%" PRIu64 ",\"drain_ns\":%" PRIu64
+           ",\"workers\":[", generated, completed, events, start, finish, drain_ns);
+    for (unsigned i = 0; i < nworkers; i++) {
+        const struct worker *w = &workers[i];
+        printf("%s{\"cpu\":%u,\"sent\":%" PRIu64 ",\"completed\":%" PRIu64
+               ",\"drain_ns\":%" PRIu64 "}", i ? "," : "", w->cpu, w->sent, w->completed, w->drain_ns);
+    }
+    printf("],\"sent\":%" PRIu64 ",\"seconds\":%.9f,\"errors\":0,\"post_batch\":%d,"
            "\"frames_per_wqe\":%d,\"tagged\":%s,\"session_packets\":%u,\"windows\":\"%s\","
            "\"tcp_options\":\"%s\",\"counts\":[",
            sent, (finish - start) * 1e-9, BATCH, FRAMES_PER_WQE, tagged ? "true" : "false",

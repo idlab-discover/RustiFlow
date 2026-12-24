@@ -39,7 +39,30 @@ static int end(struct ibv_qp_ex *q) {
     return 0;
 }
 
+static void check_completions(void) {
+    uint64_t base = (UINT64_C(1) << 32) - BATCH;
+    struct worker w = {.sent = base + 2 * BATCH, .completed = base};
+    struct ibv_wc wc = {.status = IBV_WC_SUCCESS, .wr_id = w.sent};
+    assert(!retire(&w, &wc)); // skipped batch
+    wc.wr_id = base + FRAMES_PER_WQE;
+    assert(!retire(&w, &wc)); // unsignaled half batch
+    wc.wr_id = base + BATCH;
+    wc.status = IBV_WC_WR_FLUSH_ERR;
+    assert(!retire(&w, &wc));
+    assert(w.completed == base && w.completion_events == 0);
+    wc.status = IBV_WC_SUCCESS;
+    assert(retire(&w, &wc));
+    assert(!retire(&w, &wc)); // duplicate
+    assert(w.completed == base + BATCH && w.completion_events == 1);
+    wc.wr_id = w.sent;
+    assert(retire(&w, &wc));
+    wc.wr_id += BATCH;
+    assert(!retire(&w, &wc)); // beyond submitted work
+    assert(w.completed == w.sent && w.completion_events == 2);
+}
+
 int main(void) {
+    check_completions();
     qp.wr_start = begin;
     qp.wr_complete = end;
     provider.wr_raw_wqe = post;
