@@ -63,6 +63,7 @@ rates for at least five minutes and run longer endurance checks.
   conditions. The recorded warm-up count measures submissions.
 * For paths with aging forwarding state, test `--seconds 300
   --calibration-seconds 10 --refresh-prime-at 150` with `--prime`.
+  For endurance runs use `--refresh-prime-every 150` instead of a single pulse.
   Inspect `refresh.json` per link. The request must transmit during live
   load. A diverted reply can leave ping waiting. Record reverse traffic
   and any extra frames. Incidental transmissions can refresh state too.

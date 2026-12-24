@@ -548,11 +548,10 @@ def capture(case, stop_together=None):
         metrics.update(json.loads(result))
 
 
-def refresh_prime(case, stop, start):
-    """Send one reverse ping on the test interface while the sender is running."""
-    if stop.wait(case["refresh_prime_at"]):
+def reverse_probe(case, stop, start, offset):
+    if stop.wait(max(0, start + offset - time.monotonic())):
         return dict(ok=False, error="sender finished before refresh")
-    record = dict(elapsed=time.monotonic() - start, utc=time.time())
+    record = dict(scheduled=offset, elapsed=time.monotonic() - start, utc=time.time())
     try:
         ping = subprocess.run(ssh(case["receiver"], "env", "LC_ALL=C", "ping", "-6",
                                   "-I", case["rx"], "-c1", "-W2", case["prime"]),
@@ -566,10 +565,27 @@ def refresh_prime(case, stop, start):
     return record
 
 
+def refresh_prime(case, stop, start):
+    period = case.get("refresh_prime_every")
+    if not period:
+        return reverse_probe(case, stop, start, case["refresh_prime_at"])
+    probes = []
+    for offset in range(period, case["seconds"], period):
+        if time.monotonic() >= start + offset:
+            probes.append(dict(scheduled=offset, ok=False, error="missed reverse probe deadline"))
+            break
+        probes.append(reverse_probe(case, stop, start, offset))
+        if stop.is_set():
+            break
+    expected = (case["seconds"] - 1) // period
+    return dict(ok=len(probes) == expected and all(p["ok"] for p in probes), probes=probes)
+
+
 @contextmanager
 def refresh_during(cases, paths=None):
     records = [None] * len(cases)
-    active = [i for i, c in enumerate(cases) if c.get("capture") and c.get("refresh_prime_at")]
+    active = [i for i, c in enumerate(cases)
+              if c.get("capture") and (c.get("refresh_prime_at") or c.get("refresh_prime_every"))]
     if not active:
         yield records
         return
@@ -812,8 +828,11 @@ def parse_args(argv):
     parser.add_argument("--warmup-udp", action="store_true",
                         help="send four distinct-port IPv4 UDP warm-up frames before each window")
     parser.add_argument("--prime", help="sender link-local IPv6 to ping from RX before sampling")
-    parser.add_argument("--refresh-prime-at", type=int, metavar="SECONDS",
-                        help="repeat --prime this many seconds into each live sender command")
+    refresh = parser.add_mutually_exclusive_group()
+    refresh.add_argument("--refresh-prime-at", type=int, metavar="SECONDS",
+                         help="repeat --prime this many seconds into each live sender command")
+    refresh.add_argument("--refresh-prime-every", type=int, metavar="SECONDS",
+                         help="repeat --prime at this interval during each live sender command")
     parser.add_argument("--binary", default="rustiflow", help="executable in the receiver workdir")
     parser.add_argument("--duplex", action="store_true", help="send concurrently in both directions")
     parser.add_argument("--verbs-flows", type=int,
@@ -956,11 +975,13 @@ def parse_args(argv):
         parser.error("--warmup-udp requires one-way IPv4 UDP traffic")
     if args.prime and not ipaddress.IPv6Address(args.prime).is_link_local:
         parser.error("--prime requires the sender's link-local IPv6 address")
-    if args.refresh_prime_at is not None:
+    for interval in (args.refresh_prime_at, args.refresh_prime_every):
+        if interval is None:
+            continue
         if not args.prime or args.duplex or args.calibrate_only:
-            parser.error("--refresh-prime-at requires --prime and a one-way live trial")
-        if not 0 < args.refresh_prime_at < args.seconds:
-            parser.error("--refresh-prime-at must fall inside the live window")
+            parser.error("reverse refresh requires --prime and a one-way live trial")
+        if not 0 < interval < args.seconds:
+            parser.error("reverse refresh must fall inside the live window")
     if args.csv_visibility_ms is not None:
         if (not args.verbs_queues or args.projection != "csv" or args.calibrate_only
                 or not 1 <= args.csv_visibility_ms <= 1000):

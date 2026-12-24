@@ -103,13 +103,28 @@ class BenchmarkTest(unittest.TestCase):
                 "--workdir", "lab", "--out", str(self.args.out), "--rate", "200", "--seconds", "300"]
         prime = ["--prime", "fe80::1"]
         refresh = ["--refresh-prime-at", "150"]
+        repeat = ["--refresh-prime-every", "60"]
         self.assertIsNone(parse_args([*args, *prime]).refresh_prime_at)
         self.assertEqual(parse_args([*args, *prime, *refresh]).refresh_prime_at, 150)
-        for extra in [refresh, [*prime, *refresh, "--calibrate-only"],
+        self.assertEqual(parse_args([*args, *prime, *repeat]).refresh_prime_every, 60)
+        for extra in [refresh, repeat, [*prime, *refresh, *repeat], [*prime, *refresh, "--calibrate-only"],
+                      [*prime, "--refresh-prime-every", "300"], [*prime, "--refresh-prime-every", "-1"],
                       [*prime, *refresh, "--duplex", "--verbs-flows", "5", "--cpus", "0"],
                       [*prime, "--refresh-prime-at", "0"], [*prime, "--refresh-prime-at", "300"]]:
             with self.subTest(extra=extra), self.assertRaises(SystemExit):
                 parse_args([*args, *extra])
+
+    @patch("benchmark.time.monotonic", return_value=100)
+    @patch("benchmark.reverse_probe")
+    def test_reverse_refresh_keeps_absolute_deadlines_and_disqualifies_misses(self, probe, clock):
+        case = dict(refresh_prime_every=60, seconds=240)
+        probe.side_effect = lambda _case, _stop, _start, offset: dict(ok=True, scheduled=offset)
+        result = refresh_prime(case, Event(), 100)
+        self.assertEqual(result, dict(ok=True, probes=[dict(ok=True, scheduled=i) for i in [60, 120, 180]]))
+        clock.side_effect = [100, 221]
+        result = refresh_prime(case, Event(), 100)
+        self.assertEqual(result, dict(ok=False, probes=[dict(ok=True, scheduled=60),
+                         dict(ok=False, scheduled=120, error="missed reverse probe deadline")]))
 
     @patch("benchmark.subprocess.run")
     def test_reverse_refresh_requires_a_transmission_but_allows_a_diverted_reply(self, run):
