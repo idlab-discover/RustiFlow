@@ -22,11 +22,11 @@ const fn default_expiration_check_interval() -> u64 {
 #[clap(author, version, about)]
 #[clap(group(ArgGroup::new("cli_group").multiple(true)))]
 pub struct Cli {
-    /// TOML settings in place of global CLI options
+    /// Load TOML instead of global flags
     #[clap(long, short = 'c', conflicts_with = "cli_group")]
     pub config_file: Option<String>,
 
-    /// The feature set to use (required if no config file is provided)
+    /// Feature set (required without TOML)
     #[clap(
         long,
         short,
@@ -35,124 +35,112 @@ pub struct Cli {
     )]
     pub features: Option<FlowType>,
 
-    /// The maximum time a flow is allowed to last in seconds (optional)
+    /// Flow lifetime limit in seconds
     #[clap(long, default_value_t = default_active_timeout(), group = "cli_group")]
     pub active_timeout: u64,
 
-    /// The maximum time with no packets for a flow in seconds (optional)
+    /// Inactivity limit in seconds
     #[clap(long, default_value_t = default_idle_timeout(), group = "cli_group")]
     pub idle_timeout: u64,
 
-    /// Export a cumulative snapshot of each open flow every N seconds after its
-    /// first packet (optional; must be at least 1 and smaller than the active timeout).
-    /// Snapshots are triggered by packets and have flow_expire_cause None
+    /// Packet-triggered cumulative snapshots every N seconds (1 ≤ N < active timeout, cause None)
     #[clap(long, group = "cli_group")]
     pub early_export: Option<NonZeroU64>,
 
-    /// Interval (in seconds) for checking and expiring flows in the flowtable.
-    /// This represents how often the flowtable should be scanned to remove inactive flows.
+    /// Seconds between expiration scans
     #[clap(long, default_value_t = default_expiration_check_interval(), group = "cli_group")]
     pub expiration_check_interval: u64,
 
-    /// Flow workers (optional)
-    /// (default: realtime and replay use 12, pcap uses 5, all capped at available logical CPUs)
+    /// Flow workers (default 5 for pcap, 12 otherwise, capped by available CPUs)
     #[clap(long, group = "cli_group")]
     pub threads: Option<u8>,
 
-    /// Output method (default: parquet)
+    /// Export format
     #[clap(long, short, group = "cli_group", default_value = "parquet")]
     pub output: ExportMethodType,
 
-    /// Output file path (defaults to output.parquet or output.csv, without overwriting)
+    /// Output file. Explicit paths can overwrite existing files
     #[clap(long, group = "cli_group")]
     pub export_path: Option<String>,
 
-    /// Rotate CSV or Parquet into numbered files at a soft size target in MiB
+    /// Numbered files with a soft size limit in MiB
     #[clap(long, group = "cli_group")]
     pub rotate_mib: Option<NonZeroU64>,
 
-    /// Enable the realtime packet graph when exporting to a file
+    /// Show a realtime packet graph during file export
     #[clap(long = "packet-graph", alias = "performance-mode", group = "cli_group", action = clap::ArgAction::SetTrue)]
     pub packet_graph: bool,
 
-    /// Include the header in CSV or console output
+    /// Add CSV or console column names
     #[clap(long, action = clap::ArgAction::SetTrue, group = "cli_group")]
     pub header: bool,
 
-    /// Whether to drop contaminant features
+    /// Omit raw identifiers from flow exports
     #[clap(long, action = clap::ArgAction::SetTrue, group = "cli_group")]
     pub drop_contaminant_features: bool,
 
-    /// Subcommands (Real-time, Pcap or the replay benchmark)
     #[clap(subcommand)]
     pub command: CliCommand,
 }
 
 #[derive(Serialize, Deserialize, Debug, Subcommand, Clone, PartialEq, Eq)]
 pub enum Commands {
-    /// Real-time feature extraction
+    /// Capture live traffic
     Realtime {
-        /// The network interface to capture packets from
+        /// Capture interface
         interface: String,
-        /// Whether to capture only ingress packets
+        /// Skip egress
         #[clap(long, action = clap::ArgAction::SetTrue)]
         ingress_only: bool,
-        /// Hold the interface in promiscuous mode while capturing, for taps,
-        /// SPAN/mirror ports and backbone links (needs CAP_NET_RAW)
+        /// Join promiscuous mode during capture (requires CAP_NET_RAW)
         #[clap(long, action = clap::ArgAction::SetTrue)]
         #[serde(default)]
         promiscuous: bool,
     },
 
-    /// Feature extraction from a pcap file
+    /// Process a pcap or pcapng file
     Pcap {
-        /// The relative path to the pcap file
+        /// Input capture
         path: String,
     },
 }
 
-// Command-line subcommands: the capture modes plus developer benchmarks that
-// the TUI and configuration files do not offer. A plain comment, because clap
-// would use a doc comment as the program description.
 #[derive(Debug, Subcommand)]
 pub enum CliCommand {
     #[clap(flatten)]
     Capture(Commands),
 
-    /// Benchmark the realtime userspace pipeline with synthetic eBPF events
-    /// (no capture, no root needed). Prints throughput and CPU time per packet
+    /// Measure throughput and CPU cost with synthetic events (unprivileged, no capture)
     ReplayBench(ReplayBenchArgs),
 }
 
 #[derive(Args, Debug)]
 pub struct ReplayBenchArgs {
-    /// Number of events to replay
+    /// Events to replay
     #[clap(long, default_value = "10000000")]
     pub packets: NonZeroU64,
 
-    /// Number of concurrent flows; each event picks one uniformly at random
+    /// Uniformly sampled flow count
     #[clap(long, default_value_t = 100_000, value_parser = clap::value_parser!(u32).range(1..=MAX_REPLAY_FLOWS))]
     pub flows: u32,
 
-    /// Number of event sources drained in parallel, like the per-family rings
+    /// Concurrent event sources
     #[clap(long, default_value = "8")]
     pub sources: NonZeroUsize,
 
-    /// Events drained per source before its partial batches are flushed, like
-    /// one ring wakeup
+    /// Events per source before flushing partial batches
     #[clap(long, default_value = "4096")]
     pub drain_burst: NonZeroUsize,
 
-    /// Transport payload bytes per packet
+    /// Transport payload bytes
     #[clap(long, default_value_t = 1400, value_parser = clap::value_parser!(u16).range(0..=9000))]
     pub payload_bytes: u16,
 
-    /// Packet rate used to space event timestamps; sets the virtual time seen by
-    /// timeouts, expiration checks and early export
+    /// Virtual packets/s for timestamps and expiration
     #[clap(long, default_value = "1000000")]
     pub virtual_pps: NonZeroU64,
 
-    /// Generate IPv6 events instead of IPv4
+    /// Replay IPv6 events
     #[clap(long, action = clap::ArgAction::SetTrue)]
     pub ipv6: bool,
 }
@@ -206,45 +194,45 @@ pub struct OutputConfig {
 
 #[derive(Serialize, Deserialize, clap::ValueEnum, Clone, Debug, Default)]
 pub enum ExportMethodType {
-    /// Write a typed Apache Parquet file
+    /// Typed Apache Parquet
     #[default]
     Parquet,
 
-    /// The output will be printed to the console
+    /// Console
     Print,
 
-    /// The output will be written to a CSV file
+    /// CSV file
     Csv,
 }
 
 #[allow(clippy::upper_case_acronyms)]
 #[derive(Serialize, Deserialize, clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlowType {
-    /// A basic flow that stores the basic features of a flow.
+    /// Flow key, timing and expiration
     Basic,
 
-    /// Represents the CIC Flow, giving 100 features.
+    /// CICFlowMeter-style (100 columns)
     CIC,
 
-    /// Represents the CIDDS Flow, giving 10 features.
+    /// CIDDS-style (10 columns)
     CIDDS,
 
-    /// Represents a nfstream inspired flow, giving 71 features.
+    /// NFStream-inspired (71 columns)
     Nfstream,
 
-    /// UNSW-NB15-inspired features.
+    /// UNSW-NB15-inspired (47 columns)
     #[value(name = "unsw-nb15")]
     UnswNb15,
 
-    /// Represents the Rusti Flow, giving 203 features.
+    /// Full set (203 columns)
     Rustiflow,
 
-    /// Represents a flow that you can implement yourself.
+    /// User-defined schema
     Custom,
 }
 
 impl FlowType {
-    /// Every flow type, in the order the config TUI lists them.
+    /// Configuration UI order
     pub const ALL: [FlowType; 7] = [
         FlowType::Basic,
         FlowType::CIC,
@@ -255,7 +243,7 @@ impl FlowType {
         FlowType::Custom,
     ];
 
-    /// The name accepted by `--features`, as clap's `ValueEnum` derives it.
+    /// CLI spelling for --features
     pub const fn name(self) -> &'static str {
         match self {
             FlowType::Basic => "basic",
