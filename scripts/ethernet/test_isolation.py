@@ -1,10 +1,12 @@
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
-from calibrate import check_isolation
+from calibrate import check_isolation, send
+from gauntlet import run
 
 
 class IsolationTest(unittest.TestCase):
@@ -34,11 +36,36 @@ class IsolationTest(unittest.TestCase):
                 return json.dumps(self.default)
             self.assertEqual(cmd[3:], ["rule", "show"])
             return json.dumps(self.rules)
-        with patch("calibrate.subprocess.check_output", side_effect=read):
+        with patch("gauntlet.subprocess.check_output", side_effect=read):
             return check_isolation("test0", net=self.base, sysctl=self.base)
 
     def test_standalone_no_forwarding(self):
         self.assertEqual(self.probe(), dict(ipv4="off", ipv6="off"))
+
+    @patch("calibrate.send_verbs")
+    @patch("calibrate.check_isolation", return_value=dict(ipv4="off", ipv6="off"))
+    def test_worker_rechecks_controller_evidence(self, check, transmit):
+        case = dict(tx="test0", verbs_flows=1)
+        for stale in (None, dict(ipv4="blackhole", ipv6="off")):
+            with self.assertRaisesRegex(ValueError, "isolation"):
+                send(dict(case, tx_isolation=stale))
+        transmit.assert_not_called()
+        current = dict(case, tx_isolation=check.return_value)
+        self.assertIs(send(current), transmit.return_value)
+        transmit.assert_called_once_with(current)
+
+    def test_local_checks_both_ports_before_configuring_pktgen(self):
+        opts = SimpleNamespace(tx="test0", rx="test1", rate=1, cpus="0")
+        (self.base / "test1").mkdir()
+        for port in (opts.tx, opts.rx):
+            for name, value in (("type", 1), ("carrier", 1), ("speed", 1000)):
+                (self.base / port / name).write_text(str(value))
+        with patch("gauntlet.NET", self.base), patch("gauntlet.PG", self.base), \
+                patch("gauntlet.check_isolation",
+                      side_effect=[{}, ValueError("forwarding")]) as check:
+            with self.assertRaisesRegex(ValueError, "forwarding"):
+                run(opts)
+        self.assertEqual(check.call_args_list, [call("test0"), call("test1")])
 
     def test_refuse_master_and_default_devices(self):
         for route in [dict(dev="test0"), dict(nexthops=[dict(dev="test0")]), dict(nhid=5)]:

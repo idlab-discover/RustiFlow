@@ -12,52 +12,12 @@ import subprocess
 import sys
 import time
 
-from gauntlet import NET, PG, configure_pktgen, frame_mix, target_pps, wire_bytes, worker_totals
+from gauntlet import (NET, PG, check_isolation, configure_pktgen, frame_mix, target_pps,
+                      wire_bytes, worker_totals)
 
 STREAM_PROFILES = ("mixed-streams", "mixed-sessions")
 SESSION_PACKETS = 1024
 PRIORITY_DISCARD = re.compile(r"rx_prio\d+_(?:buf|cong)_discard")
-
-
-def guarded(rules, device, destination, length):
-    drop = dict(src="all", action="blackhole", dst=destination, dstlen=length)
-    for candidate in rules:
-        rank = candidate["priority"]
-        if candidate != dict(drop, iif=device, priority=rank):
-            continue
-        # A rule at the same priority can run first. Accept only the standard
-        # local lookup and identical test drops for other dedicated ports.
-        return all(r["priority"] > rank or r == dict(priority=0, src="all", table="local")
-                   or r == dict(drop, iif=r.get("iif"), priority=r["priority"]) for r in rules)
-    return False
-
-
-def check_isolation(device, net=NET, sysctl=Path("/proc/sys/net")):
-    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", device):
-        raise ValueError("invalid interface")
-    if (net / device / "master").is_symlink():
-        raise ValueError(f"{device} belongs to a master device, use a dedicated port")
-    modes = {}
-    for version, destination, length in [(4, "198.18.0.0", 15), (6, "2001:db8::", 32)]:
-        family = f"ipv{version}"
-        ip = ["ip", "-j", f"-{version}"]
-        routes = json.loads(subprocess.check_output(
-            [*ip, "route", "show", "table", "all", "default"], text=True))
-        for route in routes:
-            if route.get("nhid") or any(hop.get("dev") == device
-                                        for hop in [route, *route.get("nexthops", [])]):
-                raise ValueError(f"{device} may carry a default route, use a dedicated port")
-        conf = sysctl / family / "conf"
-        flags = [(conf / name / "forwarding").read_text().strip() for name in (device, "all")]
-        if all(flag == "0" for flag in flags):
-            modes[family] = "off"
-            continue
-        rules = json.loads(subprocess.check_output([*ip, "rule", "show"], text=True))
-        if not guarded(rules, device, destination, length):
-            raise ValueError(f"{device} has {family} forwarding without an early input blackhole "
-                             f"for {destination}/{length}, see docs/ethernet-gauntlet.md")
-        modes[family] = "blackhole"
-    return modes
 
 
 def session_totals(counts, session_packets=SESSION_PACKETS, tcp_options=None):
@@ -349,6 +309,8 @@ def send_verbs(case):
 
 
 def send(case):
+    if check_isolation(case["tx"]) != case.get("tx_isolation"):
+        raise ValueError("unverified or changed sender isolation")
     if case.get("verbs_flows"):
         return send_verbs(case)
     tx = case["tx"]

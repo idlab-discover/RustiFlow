@@ -42,6 +42,47 @@ NET = Path("/sys/class/net")
 PG = Path("/proc/net/pktgen")
 
 
+def guarded(rules, device, destination, length):
+    drop = dict(src="all", action="blackhole", dst=destination, dstlen=length)
+    for candidate in rules:
+        rank = candidate["priority"]
+        if candidate != dict(drop, iif=device, priority=rank):
+            continue
+        # A rule at the same priority can run first. Accept only the standard
+        # local lookup and identical test drops for other dedicated ports.
+        return all(r["priority"] > rank or r == dict(priority=0, src="all", table="local")
+                   or r == dict(drop, iif=r.get("iif"), priority=r["priority"]) for r in rules)
+    return False
+
+
+def check_isolation(device, net=NET, sysctl=Path("/proc/sys/net")):
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", device):
+        raise ValueError("invalid interface")
+    if (net / device / "master").is_symlink():
+        raise ValueError(f"{device} belongs to a master device, use a dedicated port")
+    modes = {}
+    for version, destination, length in [(4, "198.18.0.0", 15), (6, "2001:db8::", 32)]:
+        family = f"ipv{version}"
+        ip = ["ip", "-j", f"-{version}"]
+        routes = json.loads(subprocess.check_output(
+            [*ip, "route", "show", "table", "all", "default"], text=True))
+        for route in routes:
+            if route.get("nhid") or any(hop.get("dev") == device
+                                        for hop in [route, *route.get("nexthops", [])]):
+                raise ValueError(f"{device} may carry a default route, use a dedicated port")
+        conf = sysctl / family / "conf"
+        flags = [(conf / name / "forwarding").read_text().strip() for name in (device, "all")]
+        if all(flag == "0" for flag in flags):
+            modes[family] = "off"
+            continue
+        rules = json.loads(subprocess.check_output([*ip, "rule", "show"], text=True))
+        if not guarded(rules, device, destination, length):
+            raise ValueError(f"{device} has {family} forwarding without an early input blackhole "
+                             f"for {destination}/{length}, see docs/ethernet-gauntlet.md")
+        modes[family] = "blackhole"
+    return modes
+
+
 def frame_mix(size):
     """Resolve a profile or an exact untagged frame size, including FCS."""
     if size in SIZES:
@@ -263,7 +304,9 @@ def run(args):
     tx, rx = args.tx, args.rx
     if tx == rx or any(name not in os.listdir(NET) for name in (tx, rx)):
         raise ValueError("select two distinct host Ethernet interfaces")
+    isolation = {}
     for name in (tx, rx):
+        isolation[name] = check_isolation(name)
         nic = NET / name
         if (nic / "type").read_text().strip() != "1" or (nic / "carrier").read_text().strip() != "1":
             raise ValueError(f"{name} needs an active Ethernet link")
@@ -285,7 +328,8 @@ def run(args):
     mac = (NET / rx / "address").read_text().strip()
     capture = capture_command(args)
     write_json(out / "case.json", {**vars(args), "out": str(out), "target_pps": pps,
-               "frame_bytes_percent": SIZES[args.size], "rx_mac": mac, "kernel": os.uname().release,
+               "isolation": isolation, "frame_bytes_percent": SIZES[args.size],
+               "rx_mac": mac, "kernel": os.uname().release,
                "capture": capture if args.export != "baseline" else [],
                "environment": {k: v for k, v in os.environ.items() if k.startswith("RUSTIFLOW_")}})
     for name in (tx, rx):
