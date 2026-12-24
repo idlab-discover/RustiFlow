@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run from the repository root after building --profile profiling.
 set -euo pipefail
 out=${1:?usage: allocations.sh OUTPUT_DIRECTORY PCAP}
 pcap=${2:?usage: allocations.sh OUTPUT_DIRECTORY PCAP}

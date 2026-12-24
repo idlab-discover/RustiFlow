@@ -29,8 +29,7 @@ def ip_headers(ipv6, source, destination, protocol, length):
 
 
 def packet(flow, reverse, frame_bytes=None, *, tcp=False, ack_only=False, payload_rng=None):
-    # Keep both ports in range. Large veth trials use another address pair
-    # for each group beyond the original 90,000-flow pcap fixture.
+    # Rotate addresses before ports overflow.
     group, flow = divmod(flow, 90_000)
     ipv6 = flow % 2
     macs = (bytes.fromhex("020000000001"), bytes.fromhex("020000000002"))
@@ -51,7 +50,6 @@ def packet(flow, reverse, frame_bytes=None, *, tcp=False, ack_only=False, payloa
     protocol = socket.IPPROTO_TCP if tcp else socket.IPPROTO_UDP
     header_len = 20 if tcp else 8
     if ack_only:
-        # A pure ACK acknowledges the full-sized forward segment.
         assert tcp and reverse and frame_bytes is not None
         payload = b""
     elif frame_bytes is None:
@@ -62,11 +60,9 @@ def packet(flow, reverse, frame_bytes=None, *, tcp=False, ack_only=False, payloa
         payload = payload_rng.randbytes(len(payload))
     length = header_len + len(payload)
     ip, pseudo = ip_headers(ipv6, source, destination, protocol, length)
-    # The pseudo-header includes the full segment length. Avoid summing
-    # thousands of zero words per jumbo frame in the live test generator.
+    # The pseudo-header includes the skipped zero bytes in its length.
     checksum_payload = payload if payload_rng is not None else b""
     if tcp:
-        # The reply acknowledges the forward segment in this pass.
         acknowledged = frame_bytes - 14 - len(ip) - header_len if ack_only else len(payload)
         ack = 1 + acknowledged if reverse else 1
         flags = 0x5010 if ack_only else 0x5018

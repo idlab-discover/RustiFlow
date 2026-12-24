@@ -1,13 +1,10 @@
-// Optional traffic generator for veth_throughput.py's private network.
-// Compile this file for BPF and for the userspace sender linked with libbpf.
+// Isolated veth only.
 #ifndef __BPF__
 #define _GNU_SOURCE
 #endif
 #include <linux/bpf.h>
 #include <linux/types.h>
 
-// One seed per flow, direction and position in the cycle. Remaining
-// payload bytes stay zero. Keep the fixed-size path's smaller map.
 #ifdef PROFILE_PASSES
 enum { prefix = 14 + 40 + 32, cycle = PROFILE_PASSES };
 #else
@@ -53,8 +50,7 @@ struct {
 
 static volatile const struct workload config;
 
-// Advance SEQ and ACK by the data sent in each direction during prior
-// cycles. The fixture's 30,000 pass limit keeps both advances below 2^32.
+// The pass limit prevents TCP sequence wrap.
 static __always_inline void advance_tcp(__u16 *tcp, __u32 sent, __u32 received) {
     __u32 seq, ack;
     __builtin_memcpy(&seq, tcp + 2, 4);
@@ -70,8 +66,7 @@ static __always_inline void advance_tcp(__u16 *tcp, __u32 sent, __u32 received) 
     tcp[8] = bpf_htons((__u16)~sum);
 }
 
-// A veth peer can receive redirected XDP frames with native XDP enabled.
-// Let every received frame continue to RustiFlow's normal TC classifiers.
+// Native XDP enables veth redirects into TC.
 SEC("xdp")
 int receive_frame(struct xdp_md *ctx) {
     return XDP_PASS;
@@ -85,13 +80,10 @@ int send_frame(struct xdp_md *ctx) {
         return XDP_ABORTED;
     __u32 pos = state->position, pass = state->pass;
 #ifdef FLOW_BURST
-    // Visit each flow in forward/reverse pairs. Preserve its seed order
-    // and TCP offsets even when the burst spans several passes.
     pass += (pos % FLOW_BURST) / 2;
     __u32 key = state->first + pos / FLOW_BURST;
     key += ((pass % cycle) * 2 + (pos & 1)) * config.flows;
 #else
-    // The second half of each pass holds reverse packets.
     __u32 key = (pass % cycle) * config.flows * 2 + state->first + pos;
     if (pos >= state->count)
         key += config.flows - state->count;
@@ -199,7 +191,7 @@ int main(int argc, char **argv) {
           !bpf_map__set_max_entries(frames, nseeds) && !bpf_object__load(obj),
           "load XDP sender");
     program = bpf_program__fd(tx);
-    // A native RustiFlow XDP experiment already supplies the receiving program.
+    // Driver mode owns this hook.
     const char *hook = getenv("RUSTIFLOW_EXPERIMENT_INGRESS");
     struct bpf_link *link = NULL;
     if (!hook || strcmp(hook, "xdp-driver")) {
@@ -225,8 +217,7 @@ int main(int argc, char **argv) {
 #endif
     fclose(file);
 
-    // Divide groups of four across senders so each sees the same family
-    // and transport mix. A single pinned thread owns each per-CPU cursor.
+    // Each pinned sender owns one cursor. Groups of four balance protocols.
     int ncpus = libbpf_num_possible_cpus();
     check(ncpus > 0, "possible CPUs");
     cursors = calloc(ncpus, sizeof(*cursors));

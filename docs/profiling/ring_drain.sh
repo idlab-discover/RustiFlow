@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run from the repository root with sudo -n. See docs/profiling/experiments.md.
+# Root only. May toggle kernel.bpf_stats_enabled.
 set -euo pipefail
 mode=${1:?usage: ring_drain.sh MODE OUTPUT_DIRECTORY PCAP [PPS|top] [TAIL_PCAP]}
 out=${2:?specify an output directory}
@@ -87,8 +87,7 @@ case $mode in
             >"$out/hotspots.txt"
         ;;
     notify)
-        # Count epoll callbacks for RustiFlow event-map fds on the sender CPU.
-        # Check the file operations before interpreting private_data as a map.
+        # Verify f_op before casting private_data.
         probe='
         fentry:ep_poll_callback /cpu == 4/ {
             $entry = (struct eppoll_entry *)((uint64)args.wait - (uint64)offsetof(struct eppoll_entry, wait));
@@ -103,7 +102,7 @@ case $mode in
         printf -v replay_command '%q ' "${sender[@]}"
         bpftrace -q -e "$probe" -c 'sleep 0.3' >"$out/idle-wakeups.txt" 2>"$out/idle-trace.log"
         bpftrace -q -e "$probe" -c "$replay_command" >"$out/wakeups.txt" 2>"$out/trace.log"
-        # bpftrace and its replay child share stdout.
+        # Replay shares bpftrace stdout.
         cp "$out/wakeups.txt" "$out/sender.log"
         rg -q 'Successful packets:' "$out/sender.log"
         ;;
@@ -120,7 +119,7 @@ case $mode in
         rg -q $'^State:\tT' "/proc/$pid/status"
         "${sender[@]}" >"$out/sender.log" 2>&1
         if [[ $mode == shutdown ]]; then
-            # Queue Ctrl-C while every capture thread is still stopped.
+            # Queue SIGINT before resuming.
             kill -INT "$pid"
         fi
         if [[ $mode == fair ]]; then

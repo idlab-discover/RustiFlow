@@ -53,7 +53,7 @@ def snapshot(dev, split_tc, bracket_rx=False):
     counts = {f"link.rx.{key}": value for key, value in link.get("stats64", {}).get("rx", {}).items()}
     issues = []
     epochs = {}
-    # A queue may expose drops without a packet counter. Preserve this distinction.
+    # Some queues report drops without packet counts.
     netdev = Path("/sys/class/net") / dev
     try:
         if (netdev / "ifindex").read_text().strip() == str(link["ifindex"]):

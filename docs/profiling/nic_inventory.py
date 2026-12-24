@@ -116,7 +116,7 @@ def inventory(name):
         for field in ("sysfs", "pci", "lower_devices"):
             report[field] = {"source": str(base), "value": None,
                              "diagnostic": "sysfs ifindex unavailable or differs from socket"}
-    # A PCI parent can be shared (e.g. representors). A veth iflink is a peer.
+    # Representors can share PCI parents. Veth iflink denotes a peer.
     if attrs.get("link_type") == "loopback" or (report["sysfs"]["value"] or {}).get("type") == "772":
         attachment = "loopback"
     elif kind == "veth":
@@ -137,7 +137,6 @@ def inventory(name):
 
     report["link_modes"] = select(ethtool(), ("speed", "duplex", "lanes", "link-detected",
                                               "supported-link-modes", "advertised-link-modes"))
-    # Preserve the original readbacks, including driver-specific unknown sentinels.
     link_speed = {"source": None, "value": None}
     for source, values in (("link_modes", report["link_modes"]), ("sysfs", report["sysfs"])):
         mbps = (values["value"] or {}).get("speed")
@@ -149,7 +148,7 @@ def inventory(name):
     report["descriptors"] = ethtool("-g")
     report["coalescing"] = ethtool("-c")
     report["offloads"] = ethtool("-k")
-    # Only these RSS attributes may escape the probe. Never serialize raw stdout.
+    # Never export raw RSS output.
     report["rss"] = select(ethtool("-x"), ("rss-indirection-table", "rss-hash-function",
                                            "rss-input-transformation"))
     fields = {}

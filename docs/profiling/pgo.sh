@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Build the full-feature CLI with profile-guided optimization on Linux.
-# Run from the repository root. Optional arguments are training pcaps.
 set -euo pipefail
 
 profdata="$(rustc --print target-libdir)/../bin/llvm-profdata"
@@ -15,8 +13,7 @@ for pcap in "$@"; do
     fi
 done
 
-# Isolate both builds from target/release. A fresh absolute path also
-# invalidates Cargo's cached profile-use invocation when the inputs change.
+# Fresh paths invalidate Cargo's cached profile-use invocation.
 out="$PWD/target/pgo"
 mkdir -p "$out"
 work=$(mktemp -d "$out/training.XXXXXX")

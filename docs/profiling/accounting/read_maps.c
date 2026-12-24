@@ -1,5 +1,4 @@
-// Inspect only maps held by the selected TC program. One line per counter:
-// family outcome prog_id map_id value_cpu0 value_cpu1 ...
+// Selected TC maps only. Emit family, outcome, program ID, map ID and per-CPU counts.
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include <errno.h>

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run only inside topology.sh. Plain, C-tagged or S+C-tagged ingress with independently selected GRO and GSO.
+# Run only inside topology.sh.
 set -euo pipefail
 vlan=$1 gro=$2 gso=$3
 [[ $SEND == rf09-s-* && $CAP == rf09-c-* ]]

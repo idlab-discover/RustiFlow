@@ -19,7 +19,6 @@ from trace import export_totals
 
 
 def collect(mode, path):
-    # One resident process on the controller CPU. Only this lab collector waits for stdin.
     with path.open("x") as sink:
         def take():
             print(json.dumps(snapshot("cap0", True, bracket_rx=True)), file=sink, flush=True)
@@ -111,7 +110,7 @@ def trial(directory, pcap, mode, truth):
     windows = []
     for a, b in zip(boundaries, boundaries[1:]):
         if not all(s["rx_end"] > s["counts"]["link.rx.packets"] for s in (a,b)):
-            continue  # Sender active at both ends of this window.
+            continue  # Require traffic at both boundaries.
         interval = difference(a, b)
         delta = interval["deltas"]
         maps = {f: {k: delta[f"tc.ipv{f}.{k}"] for k in tc[f]} for f in tc}

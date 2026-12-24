@@ -35,7 +35,6 @@ def ipv4_queue(flow):
 
 
 def hot_flows():
-    # Interleave the two UDP payload sizes across 1,000 hot flows.
     groups = [
         islice((flow for flow in range(shape, 90_000, 4) if ipv4_queue(flow) == 0), 500)
         for shape in (0, 2)
@@ -44,7 +43,6 @@ def hot_flows():
 
 
 def background_flows():
-    # Interleave both families and payload sizes. Skip ring 0 for IPv4.
     groups = [
         islice(
             (flow for flow in range(shape, 90_000, 4) if flow % 2 or ipv4_queue(flow) != 0),

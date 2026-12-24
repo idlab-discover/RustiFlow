@@ -26,7 +26,7 @@ def main():
 
     def ring_bytes(pps, record_bytes):
         records = (pps * args.stall_ms + 999) // 1000
-        # The producer-consumer distance must be strictly below the data size.
+        # Queued bytes must stay below capacity.
         return max(page, 1 << (records * record_bytes).bit_length())
 
     v4 = ring_bytes(args.ipv4_hot_pps, 48)

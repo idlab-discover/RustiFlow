@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run a single command in an isolated three-namespace test topology.
+# Cleanup kills every process in these namespaces.
 set -euo pipefail
 export SEND=rf09-s-$$ CAP=rf09-c-$$ SINK=rf09-r-$$
 created=()

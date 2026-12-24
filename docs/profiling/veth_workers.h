@@ -1,4 +1,3 @@
-// Scheduling and timing shared by the isolated veth workload generators.
 #pragma once
 #include <errno.h>
 #include <pthread.h>
@@ -28,7 +27,7 @@ static long long now_ns(void) {
     return t.tv_sec * 1000000000LL + t.tv_nsec;
 }
 
-// Absolute deadlines avoid adding wakeup delays to every batch.
+// Absolute deadlines prevent cumulative pacing drift.
 static void pace_until(long long elapsed_ns) {
     long long deadline = send_start_ns + elapsed_ns;
     if (deadline > now_ns()) {
@@ -53,8 +52,6 @@ static void wait_for_start(void) {
     pthread_barrier_wait(&ready);
 }
 
-// The launcher selects a possibly non-contiguous set of CPUs. Assign
-// flows by worker index, independently of the physical CPU numbers.
 static void assign_workers(struct worker *assignments, int count) {
     cpu_set_t allowed;
     check(count >= 1 && count <= max_workers, "number of senders");
@@ -75,8 +72,7 @@ static void run_workers(struct worker *assignments, int count, void *(*send_fram
     for (int i = 0; i < count; ++i)
         check(pthread_create(&threads[i], NULL, send_frames, &assignments[i]) == 0, "thread");
 
-    // Exclude per-worker setup. The second barrier releases every sender
-    // after we start the clock.
+    // Exclude setup from timing.
     pthread_barrier_wait(&ready);
     send_start_ns = now_ns();
     pthread_barrier_wait(&ready);

@@ -1,4 +1,4 @@
-// Fixed dual-stack fixture for veth_throughput.py's isolated network namespace.
+// Isolated veth only.
 #define _GNU_SOURCE
 #include "veth_workers.h"
 #include <arpa/inet.h>
@@ -25,8 +25,7 @@ struct tcp_segment {
     unsigned seq_delta, ack_delta;
 };
 
-// Advance SEQ by our payload and ACK by the peer's payload. Neither wraps
-// within the allowed number of passes.
+// Incremental checksums require nonwrapping SEQ and ACK.
 static void advance_tcp(struct tcp_segment segment) {
     unsigned char *header = segment.header;
     uint32_t seq, ack;
@@ -36,7 +35,6 @@ static void advance_tcp(struct tcp_segment segment) {
     memcpy(&check, header + 16, sizeof(check));
     seq = htonl(ntohl(seq) + segment.seq_delta);
     ack = htonl(ntohl(ack) + segment.ack_delta);
-    // Increment the one's complement sum by the two sequence deltas.
     unsigned sum = (0xffff - ntohs(check)) + segment.seq_delta + segment.ack_delta;
     check = htons((uint16_t)~((sum & 0xffff) + (sum >> 16)));
     memcpy(header + 4, &seq, sizeof(seq));
@@ -45,15 +43,14 @@ static void advance_tcp(struct tcp_segment segment) {
 }
 
 static int open_sender(enum hook hook) {
-    // Protocol zero keeps these transmit-only sockets from receiving copies
-    // of packets sent by the other workers in the reverse direction.
+    // Protocol zero disables reception.
     int fd = socket(AF_PACKET, SOCK_RAW, 0);
     check(fd >= 0, "socket");
     const char *device = hook == generator ? "gen0" : (hook == ingress ? "send0" : "cap0");
     struct sockaddr_ll addr = {.sll_family = AF_PACKET, .sll_ifindex = (int)if_nametoindex(device)};
     check(addr.sll_ifindex && bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0, device);
     if (hook == ingress) {
-        // Only bypass the sender's qdisc. Traffic leaving cap0 must pass TC.
+        // cap0 egress must traverse TC.
         int enable = 1;
         check(setsockopt(fd, SOL_PACKET, PACKET_QDISC_BYPASS, &enable, sizeof(enable)) == 0, "qdisc");
     }
@@ -66,7 +63,7 @@ static void *send_frames(void *arg) {
     int forward_fd = open_sender(fanout > 1 ? generator : ingress);
     int reverse_fd = both_hooks && fanout == 1 ? open_sender(egress) : forward_fd;
 
-    // Keep both directions on one CPU and assign adjacent IPv4/IPv6 pairs together.
+    // Keep bidirectional IPv4/IPv6 pairs together.
     int capacity = 4 * ((flows / 2 + workers - 1) / workers);
     struct iovec (*iov)[2] = calloc(capacity, sizeof(*iov));
     struct tcp_segment *tcp = calloc(capacity, sizeof(*tcp));
@@ -75,8 +72,6 @@ static void *send_frames(void *arg) {
     for (int i = 0; i < 2 * flows; ++i) {
         if ((i % flows / 2) % workers != worker.index)
             continue;
-        // All bytes after the longest header are zero. Gather them from
-        // one shared buffer so even a large flow set fits in memory.
         unsigned char *frame = frames + i * prefix_bytes;
         iov[count][0] = (struct iovec){frame, prefix_bytes};
         bool reverse = i >= flows;
@@ -93,8 +88,6 @@ static void *send_frames(void *arg) {
             };
         }
     }
-    // Divide the aggregate rate in proportion to each worker's flow count.
-    // The generator sends both directions of every flow assigned to it.
     double ns_per_byte = pace_gbps ? 8.0 * fanout * (2 * flows) / count / pace_gbps : 0;
     unsigned long long bytes = 0;
     struct mmsghdr messages[batch] = {0};
@@ -105,7 +98,7 @@ static void *send_frames(void *arg) {
                 advance_tcp(tcp[i]);
         }
         for (int pos = 0; pos < count;) {
-            // All forward frames precede the matching reverse frames.
+            // Never mix hooks in a batch.
             int end = both_hooks && pos < count / 2 ? count / 2 : count;
             int n = end - pos < batch ? end - pos : batch;
             for (int j = 0; j < n; ++j) {

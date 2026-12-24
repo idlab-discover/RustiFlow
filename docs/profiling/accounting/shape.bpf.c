@@ -1,4 +1,4 @@
-// Lab witness placed before RustiFlow on the disposable lower veth only.
+// Disposable veth only, before RustiFlow.
 #include <linux/bpf.h>
 #include <linux/if_ether.h>
 #include <linux/pkt_cls.h>

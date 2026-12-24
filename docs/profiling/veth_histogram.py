@@ -8,8 +8,7 @@ import struct
 from generate_pcap import checksum, ip_headers
 
 PASSES = 8
-# Ethernet, IPv6 and up to 32 bytes of TCP. Keep the two directional
-# sequence increments alongside each seed for later cycles, in host order.
+# XDP seeds use host-order sequence deltas.
 HEADER = struct.Struct("=86sHII")
 MACS = bytes.fromhex("020000000001"), bytes.fromhex("020000000002")
 
@@ -66,7 +65,7 @@ def flow_frames(flow, ipv6, protocol, sizes, totals):
         size = max(60, offset + header, min(size, 2048))
         payload = size - offset - header
         if protocol == 6 and payload <= 12:
-            payload = 0  # Pure ACK. Keep the short frame's padding outside the IP datagram.
+            payload = 0  # Exclude Ethernet padding.
         length = header + payload
         ip, pseudo = ip_headers(ipv6, src, dst, protocol, length)
         pair = ports[side], ports[1 - side]
@@ -104,7 +103,6 @@ def flow_frames(flow, ipv6, protocol, sizes, totals):
 def write_frames(path, inputs, flows, passes):
     rng = random.Random(58291)
     counts = histograms(inputs)
-    # One family and protocol per flow. Sample sizes conditional on both.
     choices = rng.choices(list(counts), [h.total() for h in counts.values()], k=flows)
     tables = {key: (list(h), list(accumulate(h.values()))) for key, h in counts.items()}
     blocks = [bytearray() for _ in range(2 * PASSES)]

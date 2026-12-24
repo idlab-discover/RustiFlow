@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run from the repository root with sudo. See docs/profiling/experiments.md.
+# Root only. May toggle kernel.bpf_stats_enabled.
 set -euo pipefail
 
 mode=${1:?usage: xdp_capture.sh MODE ARM OUTPUT_DIRECTORY PCAP}
@@ -224,7 +224,7 @@ case $mode in
             ip netns exec "$cap" taskset -c 4 timeout 45 tcpreplay --preload-pcap \
                 "${pace[@]}" --intf1=cap0 "$pcap" >"$out/egress-replay.log" 2>&1
         fi
-        # Allow asynchronously received veth frames to finish before comparing counters.
+        # Wait for asynchronous veth delivery.
         sleep 0.2
         end=$(python -c 'from time import monotonic_ns; print(monotonic_ns())')
         date +%s%6N >"$out/send-end.us"
@@ -239,7 +239,7 @@ fi
 if [[ $mode == pressure ]]; then
     kill -CONT "$capture_pid"
     paused=
-    # Give the resuming pipeline time to drain the two full rings.
+    # Drain both full rings.
     sleep 4
 fi
 stop_capture

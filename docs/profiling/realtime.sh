@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run as root from the repository root after building the userspace and eBPF binaries.
+# Root only. May toggle kernel.bpf_stats_enabled.
 set -euo pipefail
 out=${1:?usage: realtime.sh OUTPUT_DIRECTORY PCAP}
 pcap=$(realpath "${2:?usage: realtime.sh OUTPUT_DIRECTORY PCAP}")
@@ -102,7 +102,6 @@ if [[ $mode == --topspeed-only ]]; then
 fi
 
 if [[ $mode == --runtime-only ]]; then
-    # Runtime accounting is separate from the fixed-rate perf stat runs.
     changed_stats=1
     sysctl -qw kernel.bpf_stats_enabled=1
     for run in 1 2 3; do
@@ -124,7 +123,6 @@ if [[ $mode != --instrumented-only ]]; then
         for run in 1 2 3; do
             prefix="$out/live-$rate-$run"
             start_capture "$prefix"
-            # Count userspace capture cycles over the sender command.
             perf stat -x ';' -e cpu_core/cycles/u,cpu_core/instructions/u -p "$capture_pid" \
                 -o "$prefix.stat" -- bash -c 'ip netns exec "$1" taskset -c 4 tcpreplay --preload-pcap --pps="$2" --limit=300000 --intf1=send0 "$3"' _ "$sender_ns" "$rate" "$pcap" >"$prefix.sender" 2>&1
             sleep 0.2
@@ -139,7 +137,7 @@ sysctl -qw kernel.bpf_stats_enabled=1
 for family in ipv4 ipv6; do
     prefix="$out/instrumented-$family"
     start_capture "$prefix"
-    # RustiFlow attaches IPv4 first, then IPv6. tc lists in reverse priority order.
+    # Here tc lists IPv6 before IPv4.
     mapfile -t ids < <(sed -nE 's/.* id ([0-9]+) .*/\1/p' "$prefix.tc")
     [[ ${#ids[@]} == 2 ]]
     first_program=$(grep -F 'Attached IPv4 tc classifier' "$prefix.capture")

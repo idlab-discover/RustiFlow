@@ -56,7 +56,7 @@ def trial(directory, pcap_dir, mode, binary):
         previous = sample(directory, "start", True)
         last = None
         if mode == "probe":
-            # Signal only the registered profiling build via this process handle.
+            # Signal only our profiling build.
             assert Path(f"/proc/{proc.pid}/exe").resolve() == binary.resolve()
             ready(proc, log, "Accounting probe listening for SIGUSR1")
             last = progress(proc, pidfd, log)

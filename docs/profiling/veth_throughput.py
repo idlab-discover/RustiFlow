@@ -14,12 +14,12 @@ from generate_pcap import packet
 import veth_histogram
 
 
-# Also the sender's stored prefix. Covers Ethernet, IPv6 and TCP.
+# Match the sender prefix.
 HEADER_BYTES = 14 + 40 + 20
 SINGLE_UDP_PER_PASS = 200_000
 
 
-# Only the Parquet file goes to stdout. Capture and clock readings go to stderr.
+# Reserve stdout for Parquet.
 TRIAL = """
 set -eu
 queues=8
@@ -96,8 +96,7 @@ cat /tmp/result.parquet
 
 
 def combine_exports(rows, snapshots):
-    # Early exports are cumulative. Count them separately so that only closed
-    # rows can contribute packets to the reconciliation.
+    # Cumulative snapshots double-count packets.
     causes = dict(rows.aggregate("flow_expire_cause, count(*)").fetchall())
     allowed = {"Active Timeout", "Exporter Shutdown"}
     if snapshots:
@@ -107,9 +106,7 @@ def combine_exports(rows, snapshots):
     print(f"Exported rows by cause {causes}")
     closed = rows.filter("flow_expire_cause != 'None'")
 
-    # The first packet after expiration can arrive from either side. Each
-    # generated port pair has distinct ports except for ICMP. Break ties
-    # by address and reorient both endpoints and directional counters.
+    # Reorient expired flows. Addresses break ICMP ties.
     closed = closed.project("*, (source_port, source_ip) < (destination_port, destination_ip) as ordered")
     key = """row(
         case when ordered then source_ip else destination_ip end,
@@ -131,8 +128,7 @@ def check_export(path, args, reply_bytes, packets, profile=None):
     flows, passes, frame_bytes = args.flows, args.passes, args.frame_bytes
     rows = duckdb.read_parquet(str(path))
     if args.single_udp:
-        # A continuous one-way transfer should close as one bulk. Bulk
-        # bytes count the IP packet including its headers.
+        # Bulk bytes include IP headers.
         ip_bytes = packets * (frame_bytes - 14)
         payload = packets * (frame_bytes - 42)
         expected = (17, packets, packets, 0, packets, ip_bytes, payload, 1, packets, ip_bytes)
@@ -154,7 +150,7 @@ def check_export(path, args, reply_bytes, packets, profile=None):
         "min(bwd_packet_count), max(bwd_packet_count), sum(packet_len_total)"
     ).fetchall()[0]
     replies = packets // 2
-    # IPv4 ACKs have 20 bytes of Ethernet padding beyond the IP datagram.
+    # Exclude IPv4 ACK padding.
     padding = replies // 4 * 20 if args.ack_replies else 0
     ip_bytes = replies * (frame_bytes + reply_bytes - 2 * 14) - padding
     if profile is not None:
@@ -170,11 +166,11 @@ def check_export(path, args, reply_bytes, packets, profile=None):
         "sum(case when protocol=17 then packet_count else 0 end), "
         "sum(total_ack_flag_count), sum(window_size_total), "
         "sum(flow_retransmission_count), sum(payload_len_total), "
-        # Either hook can reach the table first. A pure ACK direction carries no payload.
+        # Either hook can determine flow orientation.
         "sum(total_psh_flag_count), sum(case when protocol=6 then "
         "least(fwd_payload_len_total, bwd_payload_len_total) else 0 end)"
     ).fetchall()[0]
-    # Mean IP header (30 bytes) + UDP, plus 12 extra bytes for TCP.
+    # Equal IPv4/IPv6 traffic averages 30 IP header bytes.
     payload = ip_bytes - packets * 38 - tcp_packets * 12
     psh = tcp_packets // 2 if args.ack_replies else tcp_packets
     reply_payload = 0 if args.ack_replies else (tcp_packets // 2) * (frame_bytes - 64)
@@ -192,10 +188,7 @@ def write_frames(path, args, seeds, reply_bytes):
             return
         for reverse in (False, True):
             for flow in range(seeds):
-                # Alternate which family carries TCP in adjacent flow pairs.
                 tcp = args.mixed and flow % 4 in (1, 2)
-                # The sender supplies the remaining zero bytes. Keep
-                # Ethernet, IPv6 and TCP headers even in the longest case.
                 size = reply_bytes if reverse and not tcp else args.frame_bytes
                 frame = packet(flow, reverse, size, tcp=tcp,
                                ack_only=tcp and reverse and args.ack_replies)
@@ -247,7 +240,7 @@ def main():
             parser.error("--size-stats requires --xdp-sender and replaces --frame-bytes and --mixed")
         if args.passes % veth_histogram.PASSES:
             parser.error(f"--size-stats needs --passes divisible by {veth_histogram.PASSES}")
-        args.frame_bytes = 2048  # The XDP sender trims each frame to its sampled length.
+        args.frame_bytes = 2048
     elif args.frame_bytes is None:
         args.frame_bytes = 1514
     if args.pace_gbps is not None and not 0 < args.pace_gbps < 2**31:
@@ -272,7 +265,6 @@ def main():
     if args.single_udp and (args.mixed or args.both_hooks or args.fanout != 1):
         parser.error("--single-udp requires ingress only, no TCP and no fanout")
     if args.single_udp:
-        # Fill both halves of the sender's frame array with the same datagram.
         seeds = SINGLE_UDP_PER_PASS // 2
     else:
         seeds, remainder = divmod(args.flows, args.fanout)

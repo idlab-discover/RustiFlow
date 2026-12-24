@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run from the repository root with sudo. See docs/profiling/experiments.md.
+# Requires root.
 set -euo pipefail
 mode=${1:?usage: validate_single_tc.sh MODE OBJECTS OUTPUT_DIRECTORY RUN_DIRECTORY}
 kind=${2:?specify base, split, or candidate objects}
@@ -116,7 +116,7 @@ if [[ $mode == pressure ]]; then
     rg -Fq 'Total dropped packets before exit: 18039' "$out/capture.log"
 else
     expected_rx=23
-    # Linux counts the fixture's unknown EtherType in rx_dropped after TC.
+    # Unknown EtherType increments rx_dropped after TC.
     expected_rx_drops=1
     check_counters ingress-ipv4 10 10 0
     check_counters ingress-ipv6 10 10 0

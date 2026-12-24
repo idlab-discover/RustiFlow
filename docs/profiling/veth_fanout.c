@@ -1,5 +1,4 @@
-// Optional generator for veth_throughput.py. Compile once for TC and once
-// for the loader inside the runner's private network namespace.
+// Isolated veth only.
 struct targets {
     unsigned forward, reverse;
 };
@@ -14,22 +13,19 @@ const volatile struct targets links;
 
 SEC("classifier")
 int fanout(struct __sk_buff *skb) {
-    // All fixtures are untagged, with 20- or 40-byte IP headers and two
-    // ports. Jumbo frames can have only the Ethernet header in linear data.
+    // Untagged frames, fixed IP headers. Linearize through both ports.
     if (bpf_skb_pull_data(skb, 58))
         return TC_ACT_SHOT;
 
     for (int i = 0; i < FANOUT; ++i) {
-        // clone_redirect invalidates packet pointers. Reload and recheck.
+        // Cloning invalidates packet pointers.
         unsigned char *p = (void *)(long)skb->data;
         if ((void *)(p + 58) > (void *)(long)skb->data_end)
             return TC_ACT_SHOT;
         unsigned out = p[11] == 1 ? links.forward : links.reverse;
         __u16 *ports = (void *)(p + (p[12] == 8 ? 34 : 54));
         if (i) {
-            // The smaller port starts 10,000 below the larger one. Move
-            // them towards each other to preserve the checksum and the
-            // unique sum of the seed pair, also on the reverse path.
+            // Preserve the checksum and unique port sum.
             __u16 a = bpf_ntohs(ports[0]);
             __u16 b = bpf_ntohs(ports[1]);
             int step = a < b ? 1 : -1;

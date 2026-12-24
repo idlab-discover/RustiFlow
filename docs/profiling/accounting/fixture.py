@@ -30,7 +30,7 @@ def send(groups, rate, offset, background):
     noise = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
     noise.bind(("send0", 0))
     noise_frame = MACS + bytes.fromhex("88b5") + bytes(46)
-    # Hash outside the timed window in transmission order.
+    # Exclude hashing from timing.
     for group in range(groups):
         for _, bodies in streams:
             digest.update(bodies[group])
@@ -60,7 +60,7 @@ def receive(groups):
     sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
     sock.bind(("sink0", 0))
-    sock.settimeout(10)  # Includes sender setup for the stopped-reader control.
+    sock.settimeout(10)  # Includes stopped-reader setup.
     seen = {4: set(), 6: set()}
     sizes = {4: 0, 6: 0}
     print("ready", flush=True)

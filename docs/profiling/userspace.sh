@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run from the repository root after building --profile profiling.
 set -euo pipefail
 unset RUST_LOG RUSTIFLOW_REALTIME_STATS RUSTIFLOW_PROFILE_FLAMEGRAPH
 out=${1:?usage: userspace.sh OUTPUT_DIRECTORY PCAP}
