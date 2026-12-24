@@ -60,8 +60,7 @@ where
         (expiration_check_interval * 1_000_000) as i64,
     )
     .await;
-    // No dispatchers remain, even on a read error. Let every worker finalize
-    // its valid prefix and check for a panic before accepting the export.
+    // Finalize the valid prefix before returning read errors.
     let processed = finish_shard_workers(workers).await?;
     let decoded = read.with_context(|| format!("stopped reading {path}"))?;
     anyhow::ensure!(
@@ -78,8 +77,6 @@ async fn dispatch_packets(
     capture_tcp_payload: bool,
     check_interval_us: i64,
 ) -> anyhow::Result<u64> {
-    // A corrupt record ends the read like end of file, but is reported once
-    // the packets before it have been dispatched.
     let mut decoded = 0;
     let mut next_check_time_us = None;
     let mut last_timestamp_us = None;
@@ -122,32 +119,20 @@ async fn dispatch_packets(
     result
 }
 
-/// libpcap's `MAXIMUM_SNAPLEN`: no Ethernet or Linux cooked capture record
-/// may be longer, and files that declare no snapshot length get this one.
+/// libpcap Ethernet/SLL limit.
 const MAXIMUM_SNAPLEN: u32 = 262_144;
-/// pcapng block type of the Packet Block that Enhanced Packet Blocks replaced.
 const OBSOLETE_PACKET_BLOCK: u32 = 2;
-/// Streaming read buffer. Each record must fit in it whole, so it is
-/// comfortably larger than `MAXIMUM_SNAPLEN` plus a record header.
+/// Must fit a whole record.
 const READ_BUFFER_BYTES: usize = 1 << 20;
 
-/// One captured frame, with the timestamp libpcap would have reported at its
-/// default microsecond precision.
 struct CapturedPacket<'a> {
     timestamp_us: i64,
     data: &'a [u8],
 }
 
-/// Streams the packets of a classic pcap or pcapng file through a fixed-size
-/// buffer, with the semantics of libpcap's `pcap_next_ex`: timestamps are
-/// truncated to microseconds and frames are cut to the snapshot length.
-///
-/// End of file and a truncated final record both end the stream; the latter
-/// with a warning. A record that cannot be framed is an error.
+/// Truncate to microseconds and snaplen like libpcap.
 struct CaptureReader {
     blocks: Box<dyn PcapReaderIterator + Send>,
-    /// Complete bytes in the current window. Commit them before the next
-    /// refill so a returned packet can borrow the underlying buffer.
     cursor: usize,
     format: CaptureFormat,
 }
@@ -160,20 +145,15 @@ enum CaptureFormat {
         snaplen: u32,
     },
     PcapNg {
-        /// Byte order of the current section.
         big_endian: bool,
-        /// Interfaces of the current section, indexed by interface ID.
         interfaces: Vec<PcapNgInterface>,
-        /// Snapshot length of the first interface in the file, which is what
-        /// libpcap applies to every packet.
+        /// The first interface's snaplen spans sections.
         snaplen: Option<u32>,
     },
 }
 
 struct PcapNgInterface {
-    /// Timestamp units per second, from `if_tsresol`.
     units_per_second: u64,
-    /// Seconds added to every timestamp, from `if_tsoffset`.
     offset_seconds: i64,
 }
 
@@ -188,8 +168,6 @@ impl CaptureReader {
         let file = prefetch::Reader::new(file);
         let mut blocks = create_reader(READ_BUFFER_BYTES, file)
             .map_err(|e| anyhow!("{path} is not a pcap or pcapng file: {e}"))?;
-        // The legacy reader yields its file header as the first block, and a
-        // pcapng file must start with a Section Header Block.
         let (len, format) = match blocks.next() {
             Ok((len, PcapBlockOwned::LegacyHeader(header))) => (
                 len,
@@ -221,23 +199,16 @@ impl CaptureReader {
         })
     }
 
-    /// The streaming parser handles refills, incomplete records and the
-    /// first frame. Borrow the same window for the following complete
-    /// classic pcap records or pcapng enhanced packets. Stop before any
-    /// change to a section or interface so the reader applies it in order.
+    /// The streaming parser handles incomplete records and metadata changes.
     fn next_window(
         &mut self,
     ) -> anyhow::Result<Option<impl Iterator<Item = anyhow::Result<CapturedPacket<'_>>> + '_>> {
         loop {
-            // Refill shifts only the incomplete tail. Shifting at half capacity
-            // copies the unread half of the buffer on every full read.
             self.blocks
                 .consume_noshift(std::mem::take(&mut self.cursor));
             let offset = self.blocks.consumed();
             let buffer_start = self.blocks.data().as_ptr() as usize;
-            // The borrow `next` returns cannot leave the loop iteration, so a
-            // packet's frame is recorded as a range of the read buffer and
-            // borrowed again below. `next` parses the buffer without moving it.
+            // `next` borrows without moving the buffer.
             let (timestamp_us, frame) = match self.blocks.next() {
                 Ok((len, block)) => {
                     self.cursor = len;
@@ -291,8 +262,6 @@ impl CaptureReader {
                     return format.next_enhanced(buffer, cursor, offset);
                 };
                 let bytes = &buffer[*cursor..];
-                // An incomplete frame must return to the streaming parser.
-                // Keep its bytes intact so refill and errors follow one path.
                 let (rest, record) = if big_endian {
                     pcap_parser::parse_pcap_frame_be(bytes)
                 } else {
@@ -351,8 +320,6 @@ fn enhanced_packet<'a>(
 }
 
 impl CaptureFormat {
-    /// Only walk complete enhanced packets. Every section, interface
-    /// change or short read goes back through the streaming parser.
     fn next_enhanced<'a>(
         &self,
         buffer: &'a [u8],
@@ -379,8 +346,6 @@ impl CaptureFormat {
         Some(enhanced_packet(epb, interfaces, snaplen, record_offset))
     }
 
-    /// Returns the packet a block carries, or updates the reader state for a
-    /// block that carries none.
     fn packet<'a>(
         &mut self,
         block: PcapBlockOwned<'a>,
@@ -425,8 +390,7 @@ impl CaptureFormat {
                 Block::EnhancedPacket(epb) => {
                     enhanced_packet(epb, interfaces, *snaplen, offset).map(Some)
                 }
-                // A Simple Packet Block belongs to interface 0 and carries no
-                // timestamp; libpcap reports it at the interface offset.
+                // Untimed blocks use interface zero's offset.
                 Block::SimplePacket(spb) => {
                     let interface = pcapng_interface(interfaces, 0, offset)?;
                     let timestamp_us = interface.timestamp_us(0, offset)?;
@@ -451,8 +415,6 @@ impl CaptureFormat {
                     } else {
                         unknown.block_type
                     };
-                    // libpcap still reads the obsolete Packet Block. Skipping
-                    // it would drop packets silently.
                     if block_type == OBSOLETE_PACKET_BLOCK {
                         bail!("unsupported obsolete pcapng Packet Block at offset {offset}");
                     }
@@ -469,9 +431,7 @@ impl CaptureFormat {
         }
     }
 
-    /// Fails if the record that runs past the end of the file was never a
-    /// plausible record, so that corruption is not mistaken for a capture that
-    /// was cut short while being written.
+    /// At EOF tolerate truncation, reject impossible lengths.
     fn check_truncated_record(&self, remaining: &[u8], offset: usize) -> anyhow::Result<()> {
         match self {
             CaptureFormat::Pcap { big_endian, .. } => {
@@ -486,24 +446,20 @@ impl CaptureFormat {
                 };
                 check_legacy_caplen(caplen, offset)
             }
-            // pcapng blocks carry their own length, which the parser has
-            // already checked against the block structure.
+            // The parser checks pcapng block lengths.
             CaptureFormat::PcapNg { .. } => Ok(()),
         }
     }
 }
 
 impl PcapNgInterface {
-    /// Convert interface ticks to epoch microseconds, truncating like libpcap.
-    /// Split before applying the signed offset so it can bring large unsigned
-    /// tick counts back into range.
+    /// Apply offsets before scaling to avoid overflow.
     fn timestamp_us(&self, units: u64, offset: usize) -> anyhow::Result<i64> {
         let (seconds, micros) = match self.units_per_second {
             1_000_000 => (units / 1_000_000, units % 1_000_000),
             1_000_000_000 => (units / 1_000_000_000, (units % 1_000_000_000) / 1_000),
             scale => {
-                // Other decimal and binary resolutions can overflow u64
-                // during scaling. The result is always below one million.
+                // Only the intermediate product needs u128.
                 let fraction = u128::from(units % scale);
                 let micros = fraction * 1_000_000 / u128::from(scale);
                 (units / scale, micros as u64)
@@ -515,20 +471,17 @@ impl PcapNgInterface {
             .with_context(|| {
                 format!("corrupt packet at offset {offset}: timestamp out of range")
             })?;
-        // Classic pcap seconds fit in u32. Only pcapng offsets and timestamp
-        // units can place a packet outside the exporter's UTC date range.
         if !(DateTime::<Utc>::MIN_UTC.timestamp()..=DateTime::<Utc>::MAX_UTC.timestamp())
             .contains(&seconds)
         {
             bail!("corrupt record at offset {offset}: timestamp out of range");
         }
-        // Chrono's entire supported range fits in i64 microseconds.
+        // Chrono dates fit i64 microseconds.
         Ok(seconds * 1_000_000 + micros as i64)
     }
 }
 
-/// Decodes `if_tsoffset` in the section's byte order. pcap-parser's own
-/// decoder always reads it as little-endian.
+/// pcap-parser assumes little-endian offsets.
 fn if_tsoffset(options: &[PcapNGOption], big_endian: bool) -> i64 {
     options
         .iter()
@@ -544,8 +497,7 @@ fn if_tsoffset(options: &[PcapNGOption], big_endian: bool) -> i64 {
         })
 }
 
-/// Decodes `if_tsresol`: 10^n units per second, or 2^n when the top bit is
-/// set. pcap-parser's own decoder rejects every binary resolution.
+/// pcap-parser rejects binary resolutions.
 fn units_per_second(if_tsresol: u8) -> Option<u64> {
     let exponent = u32::from(if_tsresol & 0x7f);
     if if_tsresol & 0x80 == 0 {
@@ -568,8 +520,6 @@ fn pcapng_interface(
         })
 }
 
-/// libpcap rejects a classic pcap record longer than `MAXIMUM_SNAPLEN` as
-/// corrupt instead of reading it.
 fn check_legacy_caplen(caplen: u32, offset: usize) -> anyhow::Result<()> {
     if caplen > MAXIMUM_SNAPLEN {
         bail!(
@@ -579,8 +529,6 @@ fn check_legacy_caplen(caplen: u32, offset: usize) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// libpcap treats a snapshot length of 0, or one above `MAXIMUM_SNAPLEN`, as
-/// `MAXIMUM_SNAPLEN`.
 fn effective_snaplen(snaplen: u32) -> u32 {
     if snaplen == 0 || snaplen > MAXIMUM_SNAPLEN {
         MAXIMUM_SNAPLEN
@@ -589,14 +537,11 @@ fn effective_snaplen(snaplen: u32) -> u32 {
     }
 }
 
-/// libpcap never returns more of a frame than the file's snapshot length.
 fn truncate_to_snaplen(data: &[u8], snaplen: u32) -> &[u8] {
     &data[..data.len().min(snaplen as usize)]
 }
 
-/// Packets routed to a shard per channel send.
 const SHARD_BATCH_SIZE: usize = 512;
-/// Batches that may wait for a shard (about 10k packets).
 const SHARD_QUEUE_CAPACITY: usize = 10_000 / SHARD_BATCH_SIZE;
 
 enum ShardMessage {
@@ -605,7 +550,6 @@ enum ShardMessage {
     Finish(i64),
 }
 
-/// Routes packets and capture-clock sweeps in the same order to every shard.
 struct ShardDispatcher {
     selector: ShardSelector,
     senders: Vec<mpsc::Sender<ShardMessage>>,
@@ -624,7 +568,6 @@ impl ShardDispatcher {
         }
     }
 
-    /// Only a full batch needs an asynchronous channel send.
     fn push(&mut self, packet_features: PacketFeatures) -> Option<usize> {
         let shard_index = self.selector.shard_index(&packet_features);
         let batch = &mut self.pending[shard_index];
@@ -632,7 +575,6 @@ impl ShardDispatcher {
         (batch.len() >= SHARD_BATCH_SIZE).then_some(shard_index)
     }
 
-    /// Sends every partially filled batch.
     async fn flush(&mut self) -> anyhow::Result<()> {
         for shard_index in 0..self.pending.len() {
             if !self.pending[shard_index].is_empty() {
@@ -642,7 +584,7 @@ impl ShardDispatcher {
         Ok(())
     }
 
-    /// Flush packets before sending the same capture-clock sweep to every shard.
+    /// Sweeps must never overtake queued packets.
     async fn expire(&mut self, timestamp_us: i64) -> anyhow::Result<()> {
         self.flush().await?;
         for sender in &self.senders {
@@ -666,8 +608,6 @@ impl ShardDispatcher {
     }
 }
 
-/// Locate the network header once, then decode Ethernet and Linux cooked
-/// frames through the same IP parser, including single-tag VLAN captures.
 pub(crate) fn decode_frame(
     data: &[u8],
     timestamp_us: i64,
@@ -709,7 +649,6 @@ pub(crate) fn decode_frame(
     }
 }
 
-/// Creates shard channels to FlowTables and spawns processing tasks for each shard.
 fn spawn_shard_workers<T>(
     num_shards: u8,
     exporter: impl FlowSink<T>,

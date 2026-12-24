@@ -1,5 +1,4 @@
-//! Overlap page-cache fills with parsing. All data still comes from ordered
-//! file reads, so unsupported hints cannot change a record or mask a read error.
+//! Only reads determine EOF and errors.
 use std::{
     fs::File,
     io::{self, Read},
@@ -8,8 +7,6 @@ use std::{
 
 use io_uring::{opcode, squeue, types, IoUring};
 
-// In the 8 MiB window, 512 KiB hints improved cold reads on both test
-// machines. Two 4 MiB requests slowed one of them.
 const CHUNK: u64 = 512 << 10;
 const DEPTH: u32 = 16;
 const MIN_FILE_BYTES: u64 = 256 << 20;
@@ -79,8 +76,6 @@ impl Hints {
                 return Err(io::Error::from_raw_os_error(-completion.result()));
             }
         }
-        // Never block the parser on an advisory request. Skip any range the
-        // reader passed while earlier hints were still in flight.
         self.next = self.next.max(position);
         let end = self.len.min(position + u64::from(DEPTH) * CHUNK);
         let mut queued = 0;
@@ -117,8 +112,6 @@ mod tests {
     fn hints_do_not_move_the_cursor_or_define_eof() -> io::Result<()> {
         let mut file = tempfile::tempfile()?;
         assert!(Reader::new(file.try_clone()?).hints.is_none());
-        // Make a sparse file large enough for the normal hint path, then
-        // shorten it after opening. Only read() may decide where EOF is.
         file.set_len(MIN_FILE_BYTES)?;
         let mut reader = Reader::new(file.try_clone()?);
         let len = (DEPTH as usize + 1) * CHUNK as usize + 23;
