@@ -1,18 +1,12 @@
-# RustiFlow realtime capture on one interface: rustiflow@<interface>.service.
-# The installer replaces @BINDIR@ and @LIBDIR@ with the install prefix paths.
-#
-# Required: /etc/rustiflow/<interface>.toml (start from
-#           share/rustiflow/config.toml.example).
-# Optional: /etc/rustiflow/<interface>.env (start from
-#           share/rustiflow/environment.example).
-# Relative export paths are written to /var/lib/rustiflow/<interface>/.
+# Copy config.toml.example to /etc/rustiflow/<interface>.toml.
+# Optional overrides in /etc/rustiflow/<interface>.env.
+# Archive prior outputs in /var/lib/rustiflow/<interface>/ before restarting.
 
 [Unit]
 Description=RustiFlow realtime flow extraction on %i
 Documentation=https://github.com/idlab-discover/RustiFlow
 Wants=network-online.target
 After=network-online.target
-# Stop retrying a unit that keeps failing, such as one without a config file.
 StartLimitIntervalSec=300
 StartLimitBurst=5
 
@@ -26,8 +20,6 @@ ConfigurationDirectoryMode=0755
 StateDirectory=rustiflow/%i
 WorkingDirectory=%S/rustiflow/%i
 
-# rustiflow would otherwise try to create a default config, and refuse to
-# start without the installed eBPF objects; fail early with a clear unit log.
 ExecStartPre=test -r /etc/rustiflow/%i.toml
 ExecStartPre=test -r @LIBDIR@/rustiflow/rustiflow-ebpf-ipv4
 ExecStartPre=test -r @LIBDIR@/rustiflow/rustiflow-ebpf-ipv6

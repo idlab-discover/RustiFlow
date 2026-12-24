@@ -1,8 +1,4 @@
 #!/usr/bin/make -f
-# Packages a release bundle produced by `cargo xtask dist`; it never builds.
-# Point RUSTIFLOW_BUNDLE at the tarball when it is not in target/dist:
-#   cargo xtask dist && dpkg-buildpackage -b -uc -us
-#   RUSTIFLOW_BUNDLE=/path/rustiflow-<version>-x86_64-linux.tar.gz dpkg-buildpackage -b -uc -us
 
 include /usr/share/dpkg/pkg-info.mk
 

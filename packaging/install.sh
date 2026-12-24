@@ -1,10 +1,5 @@
 #!/bin/sh
-# Installs the RustiFlow release bundle that contains this script.
-#
-# It verifies the bundle checksums, copies files into PREFIX (optionally
-# below DESTDIR for package staging), renders the systemd unit for PREFIX,
-# and records checksums of what it installed. It never builds anything and
-# never writes /etc: administrator configuration survives every reinstall.
+# Keep administrator configuration in /etc untouched.
 set -eu
 
 usage() {
@@ -44,9 +39,7 @@ bundle=$(cd -- "$(dirname -- "$0")" && pwd)
 (cd "$bundle" && sha256sum --quiet --strict -c SHA256SUMS) ||
     die "bundle checksum verification failed; refusing to install"
 
-# The binary uses the instructions of the CPU named in MANIFEST and dies with
-# SIGILL on an older one, so refuse to install it live on such a host. Staging
-# below --destdir happens on a build host, which is not the target.
+# DESTDIR can stage for a different CPU.
 target_cpu=$(sed -n 's/^target_cpu=//p' "$bundle/MANIFEST")
 if [ -z "$destdir" ]; then
     case $target_cpu in
@@ -66,8 +59,7 @@ fi
 root=$destdir$prefix
 installed=
 
-# Each file is written beside its destination and renamed into place, so a
-# running service never observes a partially written binary or object.
+# Rename beside the destination so running services see whole files.
 install_file() {
     mode=$1 source=$2 relative=$3
     target=$root/$relative
@@ -78,7 +70,6 @@ install_file() {
     mv -f -- "$tmp" "$target"
 }
 
-# Installs a file and records it in INSTALLED.sha256.
 place() {
     install_file "$@"
     installed="$installed $3"
@@ -90,8 +81,7 @@ place 0644 "$bundle/lib/rustiflow/rustiflow-ebpf-ipv6" lib/rustiflow/rustiflow-e
 place 0644 "$bundle/share/rustiflow/config.toml.example" share/rustiflow/config.toml.example
 place 0644 "$bundle/share/rustiflow/environment.example" share/rustiflow/environment.example
 place 0644 "$bundle/MANIFEST" share/rustiflow/MANIFEST
-# Documentation is not recorded: distributions compress it, and minimal images
-# drop share/doc entirely, which would make the installed check fail.
+# Distributions can compress or omit share/doc after installation.
 install_file 0644 "$bundle/share/doc/rustiflow/LICENSE" share/doc/rustiflow/LICENSE
 install_file 0644 "$bundle/share/doc/rustiflow/README.md" share/doc/rustiflow/README.md
 
@@ -101,7 +91,6 @@ sed -e "s|@BINDIR@|$prefix/bin|g" -e "s|@LIBDIR@|$prefix/lib|g" \
     "$bundle/share/rustiflow/rustiflow@.service.in" >"$unit"
 place 0644 "$unit" lib/systemd/system/rustiflow@.service
 
-# Verify later with: cd PREFIX && sha256sum -c share/rustiflow/INSTALLED.sha256
 # shellcheck disable=SC2086 # $installed is a space-separated list of relative paths.
 (cd "$root" && sha256sum $installed) >"$root/share/rustiflow/INSTALLED.sha256.tmp.$$"
 chmod 0644 "$root/share/rustiflow/INSTALLED.sha256.tmp.$$"

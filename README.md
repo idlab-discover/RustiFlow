@@ -90,56 +90,53 @@ Select `RUSTIFLOW_EXPERIMENT_INGRESS=verbs`, `--ingress-only` and
 
 ## Installing a release
 
-Every release channel installs the same bundle,
-`rustiflow-<version>-x86_64-linux.tar.gz`. It contains the binary, both eBPF
-objects, a systemd template unit, example configuration, `install.sh`, a build
-`MANIFEST`, and `SHA256SUMS`. Bundles need x86_64 Linux with glibc 2.36 or
-newer (Debian bookworm, Ubuntu 24.04 and later) and an x86-64-v3 CPU (Intel
-Haswell, AMD Zen, or newer).
+For the standard bookworm build, use x86-64-v3 Linux with glibc 2.36 or
+newer. Check the bundle’s `MANIFEST` for the CPU target. Locally built
+bundles may require a newer glibc. Set the version to match your archive.
 
 ```bash
-tar -xzf rustiflow-<version>-x86_64-linux.tar.gz
-sudo sh rustiflow-<version>-x86_64-linux/install.sh            # into /usr/local
-sudo sh rustiflow-<version>-x86_64-linux/install.sh --prefix /opt/rustiflow
-cd /usr/local && sha256sum -c share/rustiflow/INSTALLED.sha256  # verify later
+version=1.1.0
+bundle="rustiflow-$version-x86_64-linux"
+tar -xzf "$bundle.tar.gz"
+sudo sh "$bundle/install.sh"
+(cd /usr/local && sha256sum -c share/rustiflow/INSTALLED.sha256)
 ```
 
-The installer checks the bundle and refuses an unsupported CPU. It never writes
-to `/etc`. Set `RUSTIFLOW_EBPF_DIR` to override embedded and installed objects.
-A missing file in that directory is an error.
+The installer verifies checksums, accepts `--prefix DIR` and leaves
+`/etc` untouched. Set `RUSTIFLOW_EBPF_DIR` to override embedded and
+installed objects. A missing file in that directory is an error.
 
 ### Debian package
 
-`debian/` repackages a bundle into `/usr` without rebuilding. The bundle
-version must match `debian/changelog`, and the bundle must be built on
-bookworm.
+Use a bookworm bundle matching `debian/changelog`. From the repository root
+with the archive in the current directory, run
 
 ```bash
-RUSTIFLOW_BUNDLE=/path/to/rustiflow-<version>-x86_64-linux.tar.gz dpkg-buildpackage -b -uc -us
-sudo apt install ../rustiflow_<version>-1_amd64.deb
+RUSTIFLOW_BUNDLE="$PWD/$bundle.tar.gz" dpkg-buildpackage -b -uc -us
+sudo apt install "../rustiflow_$(dpkg-parsechangelog -SVersion)_amd64.deb"
 ```
 
 ### systemd service
 
-`rustiflow@<interface>.service` captures on one interface with only the
-capabilities it needs. It is installed but not enabled:
+Choose the capture interface explicitly. The unit starts disabled.
+For Debian packages set `prefix=/usr`. Review the example before enabling.
 
 ```bash
-sudo install -D -m 0644 /usr/share/rustiflow/config.toml.example /etc/rustiflow/eth0.toml
-sudo install -D -m 0644 /usr/share/rustiflow/environment.example /etc/rustiflow/eth0.env  # optional
+prefix=/usr/local
+iface=eth0
+conf="/etc/rustiflow/$iface.toml"
+sudo test -e "$conf" || sudo install -D -m 0644 "$prefix/share/rustiflow/config.toml.example" "$conf"
 sudo systemctl daemon-reload
-sudo systemctl enable --now rustiflow@eth0.service
+sudo systemctl enable --now "rustiflow@$iface.service"
 ```
 
-Set extra realtime flags, such as `--promiscuous`, with
-`RUSTIFLOW_REALTIME_ARGS` in the `.env` file. Relative export paths resolve
-under `/var/lib/rustiflow/<interface>/`. For a `/usr/local` install, use
-`/usr/local/share/rustiflow/...`.
+Set `RUSTIFLOW_REALTIME_ARGS` in the optional `/etc/rustiflow/$iface.env`.
+Relative paths resolve under `/var/lib/rustiflow/$iface/`. Archive the default
+`output.parquet` before restarting. RustiFlow refuses to replace it.
 
 ### Container
 
-Docker Desktop is not supported, because its `--network host` attaches to a VM
-rather than the host.
+Use a Linux host for live capture. Docker Desktop attaches to its VM.
 
 ```bash
 docker build -t rustiflow .                     # Ubuntu 24.04 runtime
@@ -153,7 +150,7 @@ docker run --rm --privileged --network host -v "$PWD:/app" rustiflow \
 
 ### Building a release bundle
 
-The canonical bundle comes from the Dockerfile's bookworm stage:
+Build the standard bundle with the Dockerfile’s bookworm stage.
 
 ```bash
 docker build --target bundle \
@@ -189,22 +186,18 @@ build, pass `--build-arg RUSTIFLOW_TARGET_CPU=<cpu>`.
 ### Build, run, test
 
 ```bash
-cargo build --release                            # includes standard TC on native Linux with prerequisites
+cargo build --release --locked
 cargo xtask run -- --help                        # build and show CLI options
-cargo test -p rustiflow
+cargo test --locked -p rustiflow
 ```
 
-Native Linux release builds embed both TC classifiers when `bpf-linker` is
-available. Install the pinned nightlies first. Compilation errors stop the build.
-Without the linker, Cargo warns and builds userspace. For external objects
-use `cargo xtask ebpf-ipv4 --release` and `cargo xtask ebpf-ipv6 --release`.
+Native Linux release builds embed TC classifiers with `bpf-linker` and the
+pinned nightlies. Without the linker, Cargo warns and builds userspace.
+For external objects use `cargo xtask ebpf-ipv4 --release` and `cargo xtask ebpf-ipv6 --release`.
 Debug and cross builds also use external files. RustiFlow checks
 `<prefix>/lib/rustiflow/` then the matching development target directory.
-Use `RUST_LOG=info` to see which objects load.
-
-`cargo xtask` enforces the committed lockfiles. Pass `--locked` to direct Cargo
-commands for the same guarantee. Set `RUST_LOG=info` or `RUST_LOG=debug` for
-logs.
+Use `RUST_LOG=info` to see which objects load. `cargo xtask` enforces the
+committed lockfiles.
 
 ![RustiFlow Architecture Offline](figures/offline.png)
 
