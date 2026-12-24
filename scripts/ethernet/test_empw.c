@@ -4,6 +4,7 @@
 #include "verbs_tx.c"
 #undef main
 #include <assert.h>
+#include <unistd.h>
 
 static struct ibv_qp_ex qp;
 static struct mlx5dv_qp_ex provider;
@@ -61,8 +62,47 @@ static void check_completions(void) {
     assert(w.completed == w.sent && w.completion_events == 2);
 }
 
+static void check_budget(void) {
+    char dir[] = "/tmp/rustiflow-tx-XXXXXX";
+    assert(mkdtemp(dir));
+    char path[sizeof(dir) + sizeof("/memory.current")];
+    sprintf(path, "%s/memory.max", dir);
+    FILE *f = fopen(path, "w");
+    assert(f && fprintf(f, "4096\n") > 0 && !fclose(f));
+    assert(cgroup_room(dir, "/worker", 8192) == 0);
+    sprintf(path, "%s/memory.current", dir);
+    f = fopen(path, "w");
+    assert(f && fprintf(f, "1024\n") > 0 && !fclose(f));
+    assert(cgroup_room(dir, "/worker", 8192) == 3072);
+    assert(cgroup_room(dir, "/worker", 512) == 512);
+    assert(!unlink(path));
+    sprintf(path, "%s/memory.max", dir);
+    assert(!unlink(path) && !rmdir(dir));
+
+    flows = MAX_FLOWS;
+    nworkers = MAX_WORKERS;
+    stride = 1536;
+    templates = flows;
+    uint64_t bytes = allocation_bytes(templates, 0);
+    assert(bytes == 1792000000);
+    assert(allocation_budget(3 * bytes) == bytes && allocation_budget(3 * bytes - 1) < bytes);
+    tagged = 1;
+    assert(allocation_bytes(nworkers * DEPTH, 0) == 354331648);
+    templates = 2 * flows;
+    profile = MIXED_STREAMS;
+    assert(allocation_bytes(nworkers * DEPTH, 1) == 578331648);
+    profile = MIXED_SESSIONS;
+    assert(allocation_bytes(nworkers * DEPTH, 1) == 586331904);
+    profile = TCP_PAIRS;
+    tagged = 0;
+    stride = 9024;
+    assert(allocation_bytes(templates, 0) == UINT64_C(18560000000));
+    assert(allocation_bytes(templates, 0) > allocation_budget(UINT64_MAX));
+}
+
 int main(void) {
     check_completions();
+    check_budget();
     qp.wr_start = begin;
     qp.wr_complete = end;
     provider.wr_raw_wqe = post;

@@ -101,7 +101,7 @@ class StreamsTest(unittest.TestCase):
 int main(void) {
     uint8_t bytes[9014] = {0};
     struct ether_header eth = {0};
-    unsigned ids[] = {0, 1, 299998, 299999, 524287, 524288, 524289, 599998, 599999};
+    unsigned ids[] = {0, 1, 299998, 299999, 524287, 524288, 524289, 999998, 999999};
     unsigned sizes[] = {82, 83, 91, 1501, 9014};
     for (unsigned j = 0; j < sizeof(ids) / sizeof(*ids); j++) {
         unsigned id = ids[j];
@@ -128,7 +128,7 @@ int main(void) {
         subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-I", Path(__file__).parent,
                         "-x", "c", "-", "-o", exe], input=source, text=True, check=True)
         frames = BytesIO(subprocess.check_output([exe]))
-        for index in (0, 1, 299998, 299999, 524287, 524288, 524289, 599998, 599999):
+        for index in (0, 1, 299998, 299999, 524287, 524288, 524289, 999998, 999999):
             tcp = bool(index & 1)
             v6 = bool(index & 2)
             for k, size in enumerate((82, 83, 91, 1501, 9014)):
@@ -181,7 +181,7 @@ int main(void) {
     unsigned char frame[9014] = {0};
     struct ether_header eth = {0};
     unsigned sizes[] = {77, 244, 749, 1243, 1499, 9014};
-    unsigned ids[] = {3, 0, 1, 2, 55536, 55537, 299998, 299999, 599996, 599997, 599998, 599999};
+    unsigned ids[] = {3, 0, 1, 2, 55536, 55537, 299998, 299999, 999996, 999997, 999998, 999999};
     for (unsigned i = 0; i < sizeof(sizes) / sizeof(*sizes); i++)
         for (unsigned j = 0; j < sizeof(ids) / sizeof(*ids); j++)
             for (unsigned r = 0; r < 2; r++) {
@@ -198,7 +198,7 @@ int main(void) {
                         "-x", "c", "-", "-o", exe], input=source, text=True, check=True)
         frames = BytesIO(subprocess.check_output([exe]))
         for size in (77, 244, 749, 1243, 1499, 9014):
-            for index in (3, 0, 1, 2, 55536, 55537, 299998, 299999, 599996, 599997, 599998, 599999):
+            for index in (3, 0, 1, 2, 55536, 55537, 299998, 299999, 999996, 999997, 999998, 999999):
                 for reverse in (False, True):
                     frame = frames.read(size)
                     packet = frame[14:]
@@ -535,9 +535,9 @@ int main(int argc, char **argv) {
                   "packet_len_total\n")
         rows = ("198.18.0.1,9,198.19.0.1,10000,17,1,1,0,0,0,8,0,8,8,36\n"
                 "198.18.0.10,9,198.19.0.1,34473,17,2,1,1,0,0,20,30,50,16,106\n"
-                "2001:db8:19::1,54649,2001:db8:18::9:27c0,9,6,3,2,1,3,0,500,40,540,60,720\n")
+                "2001:db8:19::1,10369,2001:db8:18::f:4240,9,6,3,2,1,3,0,500,40,540,60,720\n")
         path.write_text(header + rows)
-        flows = 600_000
+        flows = 1_000_000
         report = csv_summary(path, flows, "mixed-streams")
         expected = [0] * (2 * flows)
         expected[0] = expected[524288] = expected[flows + 524288] = expected[flows - 1] = 1

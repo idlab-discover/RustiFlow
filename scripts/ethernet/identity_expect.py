@@ -35,6 +35,8 @@ Controls have no tags. Their counts are checked by flags and direction only.
 import json
 import sys
 
+MAX_FLOWS = 1_000_000
+
 
 def expectations(tx):
     counts, payload = tx["counts"], tx["payload_bytes"]
@@ -43,13 +45,13 @@ def expectations(tx):
             or tx["completion_events"] * tx["post_batch"] != sent):
         raise ValueError("expected a successful tagged sender with full completion accounting")
     if (not isinstance(counts, list) or not isinstance(payload, list)
-            or not 0 < len(counts) == len(payload) <= 1200000
+            or not 0 < len(counts) == len(payload) <= 2 * MAX_FLOWS
             or any(type(n) is not int or n < 0 for values in (counts, payload) for n in values)
             or sum(counts) != sent):
         raise ValueError("expected raw per-direction counts and payload bytes")
     if tx.get("udp_worker_tags"):
         workers, size = tx["workers"], tx["frame_bytes"]
-        if (session or len(counts) > 600000 or not 1 <= len(workers) <= 32 or not 64 <= size <= 9018
+        if (session or len(counts) > MAX_FLOWS or not 1 <= len(workers) <= 32 or not 64 <= size <= 9018
                 or any(w["sent"] != w["completed"] or w["sent"] < 0 for w in workers)
                 or sum(w["sent"] for w in workers) != sent
                 or any(b != n * (size - 46) for n, b in zip(counts, payload))):

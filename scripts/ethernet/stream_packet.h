@@ -16,7 +16,7 @@
 enum packet_profile { UDP, TCP_PAIRS, MIXED_PAIRS, MIXED_STREAMS, MIXED_SESSIONS };
 enum window_profile { FIXED_WINDOW, ENDPOINT_WINDOWS, SLIDING_WINDOWS, ZERO_WINDOWS };
 enum option_profile { NO_OPTIONS, MSS_OPTIONS, TIMESTAMP_OPTIONS };
-enum { PORTS = 55535, SESSION_PACKETS = 1024, MAX_FLOWS = 600000, TAG_ORDINAL_BITS = 42 };
+enum { PORTS = 55535, SESSION_PACKETS = 1024, MAX_FLOWS = 1000000, TAG_ORDINAL_BITS = 42 };
 _Static_assert(MAX_FLOWS <= (1u << 20), "tuple ID exceeds the payload tag");
 
 struct segment {

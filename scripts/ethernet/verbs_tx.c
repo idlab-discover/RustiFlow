@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <infiniband/verbs.h>
+#include <limits.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdint.h>
@@ -13,7 +14,9 @@
 #include <string.h>
 #include <time.h>
 
-enum { BATCH = 32, DEPTH = 1024, MAX_WORKERS = 32 };
+enum { BATCH = 32, DEPTH = 1024, MAX_WORKERS = 32, MAX_SECONDS = 3600, MAX_PPS = 1200000000 };
+_Static_assert((uint64_t)MAX_PPS * MAX_SECONDS + MAX_WORKERS * BATCH <=
+               (UINT64_C(1) << TAG_ORDINAL_BITS), "fixed UDP tags must cover the entire run");
 #ifdef RUSTIFLOW_EMPW
 #include "empw.h"
 #else
@@ -75,6 +78,78 @@ static unsigned number(const char *text, unsigned min, unsigned max) {
         exit(1);
     }
     return val;
+}
+
+// A limit may apply to an ancestor while this worker's cgroup is unlimited.
+static uint64_t cgroup_room(const char *root, const char *group, uint64_t available) {
+    for (int n = strlen(group);; ) {
+        char path[PATH_MAX + 64];
+        int len = snprintf(path, sizeof(path), "%s%.*s", root, n, group);
+        if (len < 0 || (size_t)len + sizeof("/memory.current") > sizeof(path)) return 0;
+        strcpy(path + len, "/memory.max");
+        FILE *file = fopen(path, "r");
+        if (file) {
+            uint64_t limit, used;
+            int finite = fscanf(file, "%" SCNu64, &limit) == 1;
+            fclose(file);
+            if (finite) {
+                strcpy(path + len, "/memory.current");
+                file = fopen(path, "r");
+                if (!file) return 0;
+                int ok = fscanf(file, "%" SCNu64, &used) == 1;
+                fclose(file);
+                if (!ok || used >= limit) return 0;
+                if (limit - used < available) available = limit - used;
+            }
+        } else if (errno != ENOENT) {
+            return 0;
+        }
+        if (!n) return available;
+        while (n && group[--n] != '/') {}
+    }
+}
+
+static uint64_t available_memory(void) {
+    char line[PATH_MAX];
+    uint64_t kib = 0;
+    FILE *file = fopen("/proc/meminfo", "r");
+    if (!file) die("read /proc/meminfo");
+    while (fgets(line, sizeof(line), file))
+        if (sscanf(line, "MemAvailable: %" SCNu64, &kib) == 1) break;
+    fclose(file);
+    uint64_t available = kib * 1024;
+    file = fopen("/proc/self/cgroup", "r");
+    if (file) {
+        while (fgets(line, sizeof(line), file)) {
+            if (strncmp(line, "0::/", 4)) continue;
+            char *end = strchr(line, '\n');
+            if (!end) {
+                available = 0;
+                break;
+            }
+            *end = 0;
+            const char *group = strstr(line, "/..") ? "" : line + 3;
+            available = cgroup_room("/sys/fs/cgroup", group, available);
+            break;
+        }
+        fclose(file);
+    }
+    return available;
+}
+
+static uint64_t allocation_budget(uint64_t available) {
+    uint64_t cap = UINT64_C(12) << 30;
+    if (cap > SIZE_MAX) cap = SIZE_MAX;
+    return available / 3 < cap ? available / 3 : cap;
+}
+
+static uint64_t allocation_bytes(size_t slots, int dynamic) {
+    uint64_t bytes = (uint64_t)slots * stride + (uint64_t)nworkers * templates * sizeof(uint64_t);
+    if (dynamic) bytes += templates * sizeof(*payloads);
+    else if (tagged) bytes += flows * sizeof(*udp_headers);
+    if (profile == MIXED_SESSIONS)
+        bytes += nworkers * (flows / nworkers + 1) * sizeof(uint64_t);
+    return bytes;
 }
 
 // Parse the controller's Ethernet lengths including FCS and packet shares.
@@ -316,8 +391,8 @@ int main(int argc, char **argv) {
     mac(argv[2], eth.ether_shost);
     mac(argv[3], eth.ether_dhost);
     flows = number(argv[5], 1, MAX_FLOWS);
-    pps = number(argv[6], 1, 1200000000);
-    seconds = number(argv[7], 1, 300);
+    pps = number(argv[6], 1, MAX_PPS);
+    seconds = number(argv[7], 1, MAX_SECONDS);
     if (!strcmp(argv[8], "tcp-pairs")) profile = TCP_PAIRS;
     if (!strcmp(argv[8], "mixed-pairs")) profile = MIXED_PAIRS;
     if (!strcmp(argv[8], "mixed-streams")) profile = MIXED_STREAMS;
@@ -384,6 +459,13 @@ int main(int argc, char **argv) {
         return 2;
     }
     templates = flows * (profile == UDP ? 1 : 2);
+    size_t slots = dynamic || tagged ? nworkers * DEPTH : templates;
+    uint64_t needed = allocation_bytes(slots, dynamic), budget = allocation_budget(available_memory());
+    if (needed > budget) {
+        fprintf(stderr, "TX buffers need %" PRIu64 " bytes, budget %" PRIu64
+                        " bytes. Reduce flows, frame size or workers.\n", needed, budget);
+        return 2;
+    }
     struct ibv_device **devices = ibv_get_device_list(NULL);
     if (!devices) die("device list");
     struct ibv_context *ctx = NULL;
@@ -397,7 +479,6 @@ int main(int argc, char **argv) {
     ibv_free_device_list(devices);
     struct ibv_pd *pd = ibv_alloc_pd(ctx);
     if (!pd) die("pd");
-    size_t slots = dynamic || tagged ? nworkers * DEPTH : templates;
     uint8_t *buffer = calloc(slots, stride);
     if (!buffer) die("packets");
     if (dynamic) {
