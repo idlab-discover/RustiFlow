@@ -673,3 +673,6 @@ struct PacketLookup {
     #[cfg(feature = "staged-flow-lookup")]
     bucket_hint: Option<usize>,
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod subsystems;
