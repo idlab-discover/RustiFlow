@@ -24,7 +24,7 @@ from time import perf_counter_ns
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from scripts.verification.features import expected
-from scripts.verification.test_pcap import differences
+from scripts.verification.readback import differences
 from scripts.verification.traffic import BWD, FWD, TCP, UDP, Flow, Packet, frame
 
 

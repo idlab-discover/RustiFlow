@@ -125,7 +125,10 @@ Deploy a matching `--features verbs-ingress` build and pass `--binary NAME
 
 With both eBPF objects deployed, compare six flows in a 20-frame trace
 across pcap, TC and verbs. The check covers IPv4/IPv6 TCP, UDP and ICMP,
-a handshake, repeated data and a reset. Timing needs a separate oracle.
+a handshake, repeated data and a reset. All 203 fields must match the
+fixture. Offline times are exact. Live timing must be consistent with
+the observed endpoints, packet order and inter-arrival statistics.
+This cannot verify absolute clock accuracy or uniquely recover every gap.
 
 ```bash
 python3 -B scripts/ethernet/verify_ingress.py \

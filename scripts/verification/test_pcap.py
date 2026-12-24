@@ -8,16 +8,27 @@ import os
 import subprocess
 import unittest
 from dataclasses import replace
-from datetime import datetime
 from importlib.util import find_spec
 from itertools import product
-from math import isclose
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from scripts.ethernet.verify_ingress import SPACING_US, TRACE_EPOCH, frames, write_trace
 from scripts.verification.domains import trace_bytes, traces
 from scripts.verification.features import expected
-from scripts.verification.traffic import BWD, FWD, ICMP, ICMPV6, TCP, UDP, Flow, Packet, capture
+from scripts.verification.ingress import check_rows
+from scripts.verification.readback import differences, read_csv, read_parquet
+from scripts.verification.traffic import (
+    BWD,
+    FWD,
+    ICMP,
+    ICMPV6,
+    TCP,
+    UDP,
+    Flow,
+    Packet,
+    capture,
+)
 
 BINARY = Path(os.environ.get("RUSTIFLOW_BIN", "target/debug/rustiflow")).resolve()
 NORMAL = "TCP Normal Termination"
@@ -114,56 +125,8 @@ def cases():
     yield "snapshots", capture([live]), [*snapshots, live], ["--early-export", "2"]
 
 
-def read_csv(path, schema):
-    with path.open(newline="") as data:
-        reader = csv.reader(data, strict=True)
-        columns = next(reader)
-        if len(set(columns)) != len(columns) or set(columns) != schema.keys():
-            raise ValueError(f"CSV fields differ: {set(columns) ^ schema.keys()}")
-
-        def parse(name, value):
-            if schema[name] is datetime:
-                if not value.endswith(" UTC"):
-                    raise ValueError(f"expected UTC timestamp, got {value}")
-                return datetime.fromisoformat(value[:-4] + "+00:00")
-            return schema[name](value)
-
-        return [{k: parse(k, v) for k, v in zip(columns, row, strict=True)} for row in reader]
-
-
-def read_parquet(path, schema):
-    import duckdb
-
-    physical = {
-        int: "BIGINT",
-        str: "VARCHAR",
-        float: "DOUBLE",
-        datetime: "TIMESTAMP WITH TIME ZONE",
-    }
-    with duckdb.connect(config={"threads": 1}) as db:
-        data = db.read_parquet(str(path))
-        fields = dict(zip(data.columns, map(str, data.types), strict=True))
-        if fields != {k: physical[t] for k, t in schema.items()}:
-            raise ValueError(f"unexpected Parquet fields: {fields}")
-        return [dict(zip(data.columns, row, strict=True)) for row in data.fetchall()]
-
-
 def key(row):
     return row["ip_version"], row["protocol"], row["flow_duration_us"], row["packet_count"]
-
-
-def differences(got, want):
-    errors = {}
-    for field, value in want.items():
-        if (
-            isinstance(value, float)
-            and "timestamp" not in field
-            and isclose(value, got[field], rel_tol=1e-11, abs_tol=1e-10)
-        ):
-            continue
-        if value != got[field]:
-            errors[field] = (got[field], value)
-    return errors
 
 
 class PcapOracle(unittest.TestCase):
@@ -199,6 +162,64 @@ class PcapOracle(unittest.TestCase):
                 for got, want in zip(actual, wanted, strict=True):
                     with self.subTest(flow=key(want)):
                         self.assertEqual(differences(got, want), {})
+
+    def test_ingress(self):
+        with TemporaryDirectory() as work:
+            source = Path(work) / "trace.pcap"
+            path = Path(work) / "flows.csv"
+            write_trace(source, frames("02:00:00:00:00:01", "02:00:00:00:00:02"))
+            subprocess.run(
+                [
+                    BINARY,
+                    "-f",
+                    "rustiflow",
+                    "-o",
+                    "csv",
+                    "--header",
+                    "--export-path",
+                    path,
+                    "pcap",
+                    source,
+                ],
+                cwd=work,
+                check=True,
+                timeout=30,
+            )
+            with path.open(newline="") as stream:
+                header, *rows = csv.reader(stream, strict=True)
+
+        def verify(data, *, offline=False):
+            check_rows(
+                iter([header, *data]),
+                start_us=TRACE_EPOCH * 1_000_000,
+                spacing_us=SPACING_US,
+                offline=offline,
+            )
+
+        verify(rows, offline=True)
+        verify(rows)
+        with self.assertRaisesRegex(ValueError, "missing flows"):
+            verify(rows[1:])
+        with self.assertRaisesRegex(ValueError, "split flow"):
+            verify(rows + rows[:1])
+        tcp = next(r for r in rows if r[header.index("protocol")] == "6")
+        for field in (
+            "flow_duration_us",
+            "first_timestamp_bwd",
+            "iat_std",
+            "fwd_iat_max",
+            "bwd_iat_min",
+            "fwd_bulk_packets_std",
+            "fwd_bulk_bytes_std",
+            "flow_bytes_s",
+            "bwd_packets_s",
+            "active_mean",
+            "idle_total",
+        ):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "invalid"):
+                edited = tcp.copy()
+                edited[header.index(field)] = "42"
+                verify([edited if r is tcp else r for r in rows])
 
     def test_inputs(self):
         layout = {}
