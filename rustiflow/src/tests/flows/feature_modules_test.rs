@@ -37,7 +37,7 @@ mod tests {
         let mut stats = TcpFlagStats::new();
         let mut p = packet(0);
         p.protocol = ip_protocol::TCP;
-        // Make every bit distinguishable. CSV places CWR before ECE.
+        // CSV puts CWR before ECE.
         for bit in 0..8 {
             p.flags = 1 << bit;
             for sample in 0..9 {
@@ -291,7 +291,6 @@ mod tests {
                     packet.length = 100;
                     bulk.update(&packet, forward, timestamp);
                 }
-                // A direction switch finalizes the previous direction.
                 let mut other = packet(8 + gap);
                 other.length = 100;
                 bulk.update(&other, !forward, other.timestamp_us);
@@ -805,7 +804,6 @@ mod tests {
             f64::NEG_INFINITY,
             f64::NAN,
         ];
-        // Deterministic xorshift sweep over integral and fractional magnitudes.
         let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
         for _ in 0..10_000 {
             state ^= state << 13;

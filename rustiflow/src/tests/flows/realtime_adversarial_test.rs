@@ -1,9 +1,3 @@
-//! Adversarial scenarios built from synthetic eBPF events.
-//!
-//! Live capture drains ingress and egress from separate rings, so the shard
-//! sees the two directions of one biflow interleaved in whatever order the
-//! drain tasks happen to deliver. These tests feed decoded events to a flow
-//! table in such orders, for IPv4 and IPv6 alike.
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -64,8 +58,6 @@ mod tests {
         }
     }
 
-    /// Encodes a TCP segment like the eBPF programs and decodes it like the
-    /// realtime drain tasks.
     fn decode(family: Family, segment: &Segment) -> PacketFeatures {
         let (source_port, destination_port) = match segment.direction {
             ClientToServer => (CLIENT_PORT, SERVER_PORT),
@@ -134,7 +126,6 @@ mod tests {
         decode(family, &segment(0, ClientToServer, 0, 0, 0, 0)).source_ip
     }
 
-    /// What the scenarios assert about each exported flow.
     #[derive(Debug, PartialEq)]
     struct FlowSummary {
         source_ip: IpAddr,
@@ -160,8 +151,6 @@ mod tests {
         }
     }
 
-    /// Feeds the segments in the given arrival order, then shuts the table
-    /// down at the latest timestamp seen.
     async fn run(family: Family, arrivals: &[Segment]) -> Vec<RustiFlow> {
         let (tx, mut rx) = mpsc::channel::<RustiFlow>(arrivals.len() + 1);
         let mut flow_table = FlowTable::new(3600, 120, None, tx, 60);
@@ -181,8 +170,6 @@ mod tests {
         flows
     }
 
-    /// SYN handshake, one request and one response, then a four-segment close
-    /// initiated by the client: FIN, ACK, FIN, ACK.
     fn clean_connection(client_isn: u32, server_isn: u32) -> Vec<Segment> {
         let c = |offset: u32| client_isn.wrapping_add(offset);
         let s = |offset: u32| server_isn.wrapping_add(offset);
@@ -267,7 +254,6 @@ mod tests {
             segments.extend([
                 segment(1_000, ClientToServer, ACK_FLAG, 1, 2, 1),
                 segment(2_000, ServerToClient, ACK_FLAG, 2, 2, 0),
-                // Expire before the next sweep. The replacement starts in reverse.
                 segment(3_100_000, ServerToClient, ACK_FLAG, 5, 6, 1),
                 segment(4_100_000, ClientToServer, ACK_FLAG, 6, 6, 1),
                 segment(5_000_000, ServerToClient, ACK_FLAG, 6, 7, 0),
@@ -343,10 +329,7 @@ mod tests {
         output
     }
 
-    // Covers, among others: in-order delivery; the ingress ring delivering
-    // the SYN-ACK before the egress ring delivers its SYN; the server's ACK and
-    // FIN arriving before the client FIN they answer. Exercise zero as
-    // both handshake ACKs, both final ACKs and the sequence number of a FIN.
+    // Wrap handshake ACKs, FIN and final ACK to zero.
     #[tokio::test]
     async fn all_direction_preserving_interleavings_close_cleanly() {
         for family in FAMILIES {
@@ -423,9 +406,6 @@ mod tests {
 
     #[tokio::test]
     async fn one_direction_lagging_by_seconds_stays_one_flow() {
-        // The egress ring is drained 1.5 s ahead of the ingress ring: the
-        // client's data at t=2 s reaches the shard before the server's reply
-        // stamped t=0.5 s.
         for family in FAMILIES {
             let arrivals = [
                 segment(0, ClientToServer, ACK_FLAG | PSH_FLAG, 1, 1, 100),
@@ -474,8 +454,6 @@ mod tests {
 
     #[tokio::test]
     async fn straggler_fin_after_teardown_is_preserved_in_a_separate_flow() {
-        // The server retransmits its FIN because it has not seen the final ACK
-        // yet, after the four-way close already exported the flow.
         for family in FAMILIES {
             let mut arrivals = clean_connection(1000, 5000);
             arrivals.push(segment(
@@ -509,8 +487,6 @@ mod tests {
 
     #[tokio::test]
     async fn fin_ack_answer_to_a_fin_is_not_a_simultaneous_close() {
-        // The server acknowledges the client FIN in its own FIN|ACK, the usual
-        // three-segment close. Its FIN is sent after it saw the client's.
         for family in FAMILIES {
             let mut arrivals = clean_connection(1000, 5000);
             arrivals.remove(6);

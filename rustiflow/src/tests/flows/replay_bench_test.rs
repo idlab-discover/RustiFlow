@@ -10,13 +10,11 @@ mod tests {
         realtime::replay_bench,
     };
 
-    /// Replays a small workload and summarizes what reached the exporter.
     async fn replay_and_summarize(ipv6: bool) -> (usize, i64, i64, bool) {
         let replay_args = ReplayBenchArgs {
             packets: NonZeroU64::new(20_000).unwrap(),
             flows: 300,
             sources: NonZeroUsize::new(3).unwrap(),
-            // An odd burst size forces many partial-batch flushes.
             drain_burst: NonZeroUsize::new(7).unwrap(),
             payload_bytes: 100,
             virtual_pps: NonZeroU64::new(1_000_000).unwrap(),
@@ -36,8 +34,6 @@ mod tests {
             .await
             .expect("replay failed");
 
-        // The shards finish asynchronously; the channel closes once all have
-        // exported their flows.
         let mut flows = 0;
         let mut packets = 0;
         let mut retransmissions = 0;
@@ -55,8 +51,6 @@ mod tests {
 
     #[tokio::test]
     async fn replay_delivers_every_event_to_one_flow_per_synthetic_flow() {
-        // Every event arrives exactly once, flows stay whole across sources and
-        // shards, and the in-order TCP segments look like no retransmissions.
         assert_eq!(replay_and_summarize(false).await, (300, 20_000, 0, true));
         assert_eq!(replay_and_summarize(true).await, (300, 20_000, 0, true));
     }

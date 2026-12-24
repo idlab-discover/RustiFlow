@@ -348,7 +348,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn icmp_echo_packets_and_ebpf_events_produce_matching_features() {
-        // Echo request: type, code, checksum, identifier, sequence, 4 data bytes.
         let icmp = |icmp_type: u8| [icmp_type, 0, 0, 0, 0x12, 0x34, 0, 1, b'p', b'i', b'n', b'g'];
         let realtime_offset_us = 1_000_000;
         let timestamp_ns = 500_000_000;

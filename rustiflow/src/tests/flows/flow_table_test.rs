@@ -140,8 +140,7 @@ mod tests {
                 .await;
         }
 
-        // The channel cannot fit the whole sweep. Port 3 is one microsecond
-        // short of the idle deadline and must still be present at shutdown.
+        // Port 3 narrowly avoids idle expiry.
         let export = async move {
             table.export_expired_flows(5_000_000).await;
             table.export_expired_flows(5_000_000).await;
@@ -218,7 +217,6 @@ mod tests {
         }
 
         let canonical_initiator = build_packet(1_000_000);
-        // The higher endpoint initiates, so its key is the reverse of the canonical key.
         let reversed_initiator = reply_to(&canonical_initiator, 1_000_000);
 
         for initiator in [canonical_initiator, reversed_initiator] {
@@ -377,16 +375,13 @@ mod tests {
         };
         let batch = [
             build_packet(0),
-            // The replacement starts with the opposite endpoint.
             reply(3_100_000),
             build_packet(4_000_000),
             reply(4_100_000),
-            // This replacement terminates on its first packet.
             PacketFeatures {
                 flags: RST_FLAG,
                 ..build_packet(6_100_000)
             },
-            // A SYN-ACK as the first packet identifies the responder.
             PacketFeatures {
                 flags: SYN_FLAG | crate::packet_features::ACK_FLAG,
                 ..reply(6_200_000)
@@ -450,13 +445,11 @@ mod tests {
                 (earlier, (true, FlowExpireCause::ActiveTimeout))
             );
 
-            // Crossing the old bucket must not revisit a removed key.
             table.export_expired_flows(i64::MAX).await;
             assert!(rx.try_recv().is_err());
         }
 
-        // First move from second 12 to 11. Then start with both deadlines
-        // beyond i64::MAX and make just the active deadline reachable.
+        // Near i64::MAX only the active deadline becomes representable.
         for arrival in [10_010_000, i64::MAX - 1_990_000] {
             check::<BasicFlow>(arrival).await;
             check::<RustiFlow>(arrival).await;
@@ -470,8 +463,6 @@ mod tests {
         let (tx, mut rx) = mpsc::channel::<BasicFlow>(8);
         let mut table = FlowTable::new(5, 2, None, tx, 60);
 
-        // Refresh one flow shortly before its initial idle deadline. A
-        // reordered packet and sweep must preserve the last observed time.
         for timestamp_us in [250_000, 3_150_000] {
             table
                 .process_packet_without_expiration_scan(&build_packet(timestamp_us))
@@ -492,7 +483,6 @@ mod tests {
             (3_150_000, FlowExpireCause::IdleTimeout)
         );
 
-        // A quiet replacement is eligible for both timeouts after a jump.
         table
             .process_packet_without_expiration_scan(&build_packet(6_150_000))
             .await;
@@ -545,7 +535,6 @@ mod tests {
         let (tx, mut rx) = mpsc::channel::<BasicFlow>(8);
         let mut flow_table = FlowTable::new(3600, 120, early_export_every(2), tx, 60);
 
-        // 1,000 packets, 10 ms apart, from 1 s to 10.99 s.
         for i in 0..1_000 {
             flow_table
                 .process_packet(&build_packet(1_000_000 + i * 10_000))
@@ -581,12 +570,9 @@ mod tests {
         flow_table.process_packet(&build_packet(1_000_000)).await;
         flow_table.process_packet(&build_packet(1_500_000)).await;
 
-        // The flow is quiet past the 3 s, 5 s and 7 s boundaries; expiration
-        // sweeps must not produce snapshots for it.
         flow_table.export_expired_flows(7_500_000).await;
         assert!(rx.try_recv().is_err());
 
-        // One snapshot for the missed boundaries, then the schedule resumes at 9 s.
         for timestamp_us in [8_200_000, 8_500_000, 9_000_000] {
             flow_table.process_packet(&build_packet(timestamp_us)).await;
         }
@@ -669,7 +655,6 @@ mod tests {
             snapshot.basic_flow.tcp_close_style,
             TcpCloseStyle::HalfClose
         );
-        // The open active period is counted in the snapshot.
         let snapshot_active = &snapshot.active_idle_stats.active_stats;
         assert_eq!(
             (snapshot_active.get_count(), snapshot_active.get_max()),
@@ -679,7 +664,6 @@ mod tests {
         flow_table.process_packet(&build_packet(2_500_000)).await;
         flow_table.export_all_flows(3_000_000).await;
 
-        // Closing the snapshot did not close the live flow's active period.
         let final_export = rx.recv().await.expect("expected final export");
         assert_eq!(
             final_export.basic_flow.flow_expire_cause,
@@ -726,8 +710,7 @@ mod tests {
         let packets = [
             build_packet(0),
             reverse(100),
-            // A shard-local sweep here would split the first flow before
-            // its late packet. Offline sweeps arrive as separate messages.
+            // A local sweep here would split the first flow.
             PacketFeatures {
                 source_port: 4444,
                 ..build_packet(5_000_000)
@@ -748,7 +731,7 @@ mod tests {
             reverse(1_500_000),
         ];
         let expected = rows(&packets, None).await;
-        // An early snapshot, a reset, an idle timeout and a shutdown.
+        // Snapshot, reset, idle timeout, shutdown.
         assert_eq!(expected.len(), 4);
         for size in 1..=packets.len() {
             assert_eq!(
@@ -796,7 +779,6 @@ mod tests {
         while let Ok(flow) = realtime_rx.try_recv() {
             realtime_exports.push(flow.dump());
         }
-        // Two snapshots (at 2 s and 3.5 s) and the final export.
         assert_eq!(offline_exports.len(), 3);
         assert_eq!(offline_exports, realtime_exports);
     }

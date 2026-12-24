@@ -24,7 +24,6 @@ mod tests {
     fn malformed_short_frame_pcap() -> Vec<u8> {
         let mut bytes = Vec::new();
 
-        // pcap global header, little-endian, Ethernet linktype.
         bytes.extend_from_slice(&0xa1b2c3d4_u32.to_le_bytes());
         bytes.extend_from_slice(&2_u16.to_le_bytes());
         bytes.extend_from_slice(&4_u16.to_le_bytes());
@@ -36,8 +35,8 @@ mod tests {
         let packet_data = [
             0, 1, 2, 3, 4, 5, // dst mac
             6, 7, 8, 9, 10, 11, // src mac
-            0x12, 0x34, // unsupported ethertype, forces fallback branch
-            0x99, // only one byte after ethertype, so old code could panic at [15]
+            0x12, 0x34, // unknown EtherType
+            0x99, // one byte short for SLL
         ];
 
         bytes.extend_from_slice(&1_u32.to_le_bytes());
@@ -65,8 +64,6 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
-    /// One UDP packet, then a record whose capture length libpcap rejects,
-    /// then a second copy of the UDP packet.
     fn corrupt_record_after_one_packet_pcap() -> (Vec<u8>, usize) {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&0xa1b2c3d4_u32.to_le_bytes());
@@ -78,10 +75,10 @@ mod tests {
         bytes.extend_from_slice(&1_u32.to_le_bytes());
 
         let frame = [
-            2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0x08, 0x00, // Ethernet, IPv4
-            0x45, 0, 0, 28, 0, 1, 0, 0, 64, 17, 0, 0, // IPv4, 28 bytes, UDP
-            10, 99, 0, 1, 10, 99, 0, 2, // 10.99.0.1 -> 10.99.0.2
-            0x9c, 0x40, 0, 53, 0, 8, 0, 0, // UDP 40000 -> 53, no payload
+            2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0x08, 0x00, // Ethernet
+            0x45, 0, 0, 28, 0, 1, 0, 0, 64, 17, 0, 0, // IPv4
+            10, 99, 0, 1, 10, 99, 0, 2, // addresses
+            0x9c, 0x40, 0, 53, 0, 8, 0, 0, // UDP
         ];
         let record = |caplen: u32| {
             let mut header = Vec::new();
@@ -135,7 +132,6 @@ mod tests {
         let (source, end) = corrupt_record_after_one_packet_pcap();
         for (magic, extra_header) in [
             (0xa1b2_c3d4_u32, &[][..]),
-            // Modified pcap has eight additional bytes before the frame.
             (0xa1b2_cd34_u32, &[1, 0, 0, 0, 8, 0, 0, 0][..]),
         ] {
             let mut bytes = source[..24].to_vec();
@@ -164,8 +160,6 @@ mod tests {
     async fn refill_preserves_split_packets_and_absolute_error_offsets() {
         let (source, offset) = corrupt_record_after_one_packet_pcap();
         let mut bytes = source[..24].to_vec();
-        // Four maximum-size records straddle the 1 MiB read boundary.
-        // Leave the UDP header intact and pad the captured frame.
         let mut record = source[24..offset].to_vec();
         record[8..12].copy_from_slice(&262_144_u32.to_le_bytes());
         record[12..16].copy_from_slice(&262_144_u32.to_le_bytes());
@@ -193,8 +187,6 @@ mod tests {
     async fn offline_sweeps_and_shutdown_are_independent_of_shards() {
         let (source, offset) = corrupt_record_after_one_packet_pcap();
         let mut bytes = source[..24].to_vec();
-        // Many flows at time zero, one packet that advances the capture clock,
-        // then a late packet. Every shard must observe the same sweep ordering.
         for (seconds, port) in (0..64_u16)
             .map(|id| (0_u32, 40000 + id))
             .chain([(200, 40064), (1, 40000)])
@@ -237,9 +229,7 @@ mod tests {
             (0xa1b23c4d, 1_000_000_000),
             (0xa1b23c4d, u32::MAX),
         ] {
-            // The streaming parser handles the first packet. The next
-            // packet, the bad timestamp and an otherwise valid tail all
-            // fit in the same borrowed window.
+            // Malformed record and valid tail share a window.
             let (source, end) = corrupt_record_after_one_packet_pcap();
             let mut bytes = source[..end].to_vec();
             let record = &source[24..end];
@@ -286,7 +276,6 @@ mod tests {
     #[tokio::test]
     async fn pcapng_windows_observe_interface_changes_and_export_only_the_valid_prefix() {
         let (source, end) = corrupt_record_after_one_packet_pcap();
-        // Reuse the UDP frame after the classic pcap file and record headers.
         let frame = &source[24 + 16..end];
         let packet = |interface, ticks| {
             let len = frame.len() as u32;
@@ -303,8 +292,7 @@ mod tests {
         append_block(&mut bytes, 1, &[1, 65535]);
         append_block(&mut bytes, 6, &packet(0, 2_000_001));
         append_block(&mut bytes, 6, &packet(0, 2_000_002));
-        // A second interface switches to nanoseconds. Both the first and
-        // subsequent enhanced packets must use the new resolution.
+        // Interface 1 uses nanoseconds.
         append_block(&mut bytes, 1, &[1, 65535, 0x0001_0009, 9, 0]);
         append_block(&mut bytes, 6, &packet(1, 2_000_003_999));
         append_block(&mut bytes, 6, &packet(1, 2_000_004_999));
@@ -338,7 +326,6 @@ mod tests {
     #[tokio::test]
     async fn pcapng_timestamp_range_and_offset_overflow_are_errors() {
         for offset_seconds in [i64::MAX, 10_000_000_000_000] {
-            // A section, an interface with if_tsoffset, and a packet at one second.
             let mut bytes = Vec::new();
             for (kind, body) in [
                 (0x0a0d0d0a_u32, vec![0x1a2b3c4d, 1, u32::MAX, u32::MAX]),
