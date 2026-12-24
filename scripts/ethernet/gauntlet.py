@@ -280,11 +280,39 @@ def start_capture(args, cleanup):
     return proc
 
 
+TC_COUNTERS = r"matched_packets=(\d+), submitted_events=(\d+), dropped_packets=(\d+)"
+
+
+def tc_segments(log, counters, hooks):
+    if "TC segments " not in log:
+        return {}
+    labels = {f"{hook}-ipv{version}" for hook in hooks for version in (4, 6)}
+    matched = re.findall(r"eBPF counters (\S+): " + TC_COUNTERS + "$", log, re.M)
+    segments = re.findall(r"TC segments (\S+) grouped_skbs=(\d+) extra_segments=(\d+)$", log, re.M)
+    if (len(matched) != len(counters) or len(matched) != len(labels)
+            or {k for k, *_ in matched} != labels or len(segments) != len(labels)
+            or log.count("TC segments ") != len(labels) or {k for k, _, _ in segments} != labels):
+        raise RuntimeError("expected one TC counter and segment report per hook and family")
+    events = {}
+    for label, total, submitted, dropped in matched:
+        if int(total) != int(submitted) + int(dropped):
+            raise RuntimeError(f"inconsistent eBPF counters for {label}")
+        events[label] = int(total)
+    grouped = extra = 0
+    for label, count, additional in segments:
+        n, m = int(count), int(additional)
+        if n > events[label] or n > m or (n == 0) != (m == 0):
+            raise RuntimeError(f"inconsistent TC segment counts for {label}")
+        grouped += n
+        extra += m
+    return dict(grouped_skbs=grouped, extra_segments=extra)
+
+
 def capture_summary(args):
     if args.export == "baseline":
         return {}
     log = (args.out / "capture.log").read_text(errors="replace")
-    counters = re.findall(r"matched_packets=(\d+), submitted_events=(\d+), dropped_packets=(\d+)", log)
+    counters = re.findall(TC_COUNTERS, log)
     base = export_path(args)
     export = (export_manifest(base) if getattr(args, "rotate_mib", None)
               else dict(export_bytes=base.stat().st_size))
@@ -296,6 +324,9 @@ def capture_summary(args):
     if verbs:
         totals = dict(received_frames=int(verbs[1]), processed_packets=int(verbs[2]),
                       port_buffer_misses=int(verbs[3]))
+    else:
+        hooks = ("ingress", "egress") if getattr(args, "send_to_peer", False) else ("ingress",)
+        totals.update(tc_segments(log, counters, hooks))
     return {**totals, **export,
             **json.loads((args.out / "capture-usage.json").read_text())}
 

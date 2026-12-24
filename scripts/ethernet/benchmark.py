@@ -846,7 +846,10 @@ def summarize(case, out, tx, rx, metrics, refresh=None):
         else:
             summary["reconciled"] = (metrics["csv_packets"] == metrics["submitted"] and
                                      metrics["matched"] == metrics["submitted"] + metrics["ring_dropped"])
+            summary["single_segment_events"] = all(
+                type(metrics.get(k)) is int and metrics[k] == 0 for k in ("grouped_skbs", "extra_segments"))
         summary["complete"] = (summary["qualified"] and summary["reconciled"] and
+                               summary.get("single_segment_events", True) and
                                not metrics["direction_errors"] and not metrics["duplicate_shutdown_rows"] and
                                not summary["buffer_misses"] and not metrics.get("ring_dropped") and
                                not summary.get("priority_discards") and not rx.get("rx_discards_phy") and

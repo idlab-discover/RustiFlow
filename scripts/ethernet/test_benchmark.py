@@ -235,7 +235,7 @@ class BenchmarkTest(unittest.TestCase):
         case = dict(prime="fe80::1", refresh_prime_at=150, sender="s", receiver="r",
                     worker="helper", rx="rx", seconds=300)
         capture.return_value = nullcontext(checked_export(exported=10, csv_packets=10, matched=10,
-                                                submitted=10, ring_dropped=0))
+                                                submitted=10, ring_dropped=0, grouped_skbs=0, extra_segments=0))
         with patch("builtins.print"):
             result = trial(case, self.args.out, live=True)
         self.assertEqual((result["qualified"], result["complete"], result["reconciled"]), (False, False, True))
@@ -512,7 +512,8 @@ class BenchmarkTest(unittest.TestCase):
                 query.side_effect = ["", f'{{"sent": {sent}}}', ""]
                 capture.return_value = nullcontext(checked_export(exported=100, csv_packets=102,
                                                         matched=102 + dropped, submitted=102,
-                                                        ring_dropped=dropped))
+                                                        ring_dropped=dropped, grouped_skbs=0,
+                                                        extra_segments=0))
                 assess.return_value = dict(qualified=qualified, buffer_misses=missed)
                 with patch("builtins.print"):
                     result = trial(case, self.args.out.with_name(f"{sent}-{missed}-{dropped}-{qualified}"), live=True)
@@ -624,7 +625,7 @@ class BenchmarkTest(unittest.TestCase):
             data = dict(wire_samples=[first, second])
             if live:
                 data.update(checked_export(exported=100, csv_packets=100, matched=100,
-                                           submitted=100, ring_dropped=0))
+                                           submitted=100, ring_dropped=0, grouped_skbs=0, extra_segments=0))
             helper = 'import sys; print("ready", flush=True); sys.stdin.read(); print(sys.argv[1])'
             ssh.return_value = [sys.executable, "-c", helper, json.dumps(data)]
             query.side_effect = ["", '{"sent": 100}', ""]
@@ -680,6 +681,53 @@ class BenchmarkTest(unittest.TestCase):
         (args.out / "capture-usage.json").write_text("{}")
         self.assertEqual(capture_summary(args), dict(received_frames=47, processed_packets=42,
                                                      port_buffer_misses=3, export_bytes=4))
+
+    def test_tc_groups_require_one_valid_report_per_hook_and_family(self):
+        from argparse import Namespace
+        from gauntlet import capture_summary
+        args = Namespace(out=self.args.out, export="full-csv")
+        args.out.mkdir()
+        (args.out / "flows.csv").write_text("data")
+        (args.out / "capture-usage.json").write_text("{}")
+        path = args.out / "capture.log"
+        v4 = "TC segments ingress-ipv4 grouped_skbs=1 extra_segments=3\n"
+        v6 = "TC segments ingress-ipv6 grouped_skbs=2 extra_segments=2\n"
+        log = ("eBPF counters ingress-ipv4: matched_packets=1, submitted_events=1, dropped_packets=0\n"
+               "eBPF counters ingress-ipv6: matched_packets=3, submitted_events=2, dropped_packets=1\n"
+               + v4 + v6 + "Total dropped packets: 1\n")
+        path.write_text(log)
+        self.assertEqual(capture_summary(args), dict(matched=4, submitted=3, ring_dropped=1,
+                                                     grouped_skbs=3, extra_segments=5, export_bytes=4))
+        for bad in ("", v4, v6 + v6, v6.replace("ingress", "egress"),
+                    v6.replace("=2", "=4"), v6.replace("skbs=2", "skbs=0"),
+                    v6.replace("segments=2", "segments=1"), v6.replace("segments=2", "segments=2.1")):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                path.write_text(log.replace(v6, bad))
+                capture_summary(args)
+        path.write_text(log.replace("submitted_events=1", "submitted_events=2")
+                       .replace("submitted_events=2, dropped_packets=1", "submitted_events=1, dropped_packets=1"))
+        with self.assertRaises(RuntimeError):
+            capture_summary(args)
+        args.send_to_peer = True
+        path.write_text(log.split("Total")[0] + log.replace("ingress", "egress")
+                        .replace("Total dropped packets: 1", "Total dropped packets: 2"))
+        self.assertEqual(capture_summary(args), dict(matched=8, submitted=6, ring_dropped=2,
+                                                     grouped_skbs=6, extra_segments=10, export_bytes=4))
+
+    @patch("builtins.print")
+    @patch("benchmark.assess")
+    def test_tc_complete_requires_observed_single_segments(self, assess, _print):
+        self.args.out.mkdir()
+        metrics = checked_export(exported=10, csv_packets=10, matched=10, submitted=10,
+                                 ring_dropped=0)
+        for segments, complete in [({}, False), (dict(grouped_skbs=0, extra_segments=0), True),
+                                   (dict(grouped_skbs=2, extra_segments=3), False),
+                                   (dict(grouped_skbs=False, extra_segments=0), False)]:
+            with self.subTest(segments=segments):
+                assess.return_value = dict(qualified=True, buffer_misses=0)
+                result = summarize({}, self.args.out, dict(sent=10), {}, {**metrics, **segments})
+                self.assertEqual((result["qualified"], result["reconciled"], result["complete"]),
+                                 (True, True, complete))
 
     def test_live_turnover_counts_final_records_only_for_test_traffic(self):
         from argparse import Namespace
@@ -744,7 +792,8 @@ class BenchmarkTest(unittest.TestCase):
                   workers=[dict(cpu=2, sent=100, completed=100, drain_ns=0)])
         query.side_effect = ["", json.dumps(tx), ""]
         capture.return_value = nullcontext(checked_export(exported=100, csv_packets=100, matched=100,
-                                                submitted=100, ring_dropped=0, counts_sha256="wrong"))
+                                                submitted=100, ring_dropped=0, grouped_skbs=0,
+                                                extra_segments=0, counts_sha256="wrong"))
         assess.return_value = dict(qualified=True, buffer_misses=0)
         with patch("builtins.print"):
             result = trial(case, self.args.out, live=True)

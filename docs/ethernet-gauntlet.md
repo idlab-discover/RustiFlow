@@ -226,7 +226,13 @@ direction. This measures two receivers.
 | `reconciled` | TC matches equal submissions plus ring drops. Exported packets equal submissions. Direct verbs bypasses the ring. Exports must equal parsed updates and cannot exceed completed receives. |
 | `tx_complete` | Verbs only. Demand matches the requested pacing unit. Ordered batch completions, per-worker CPU and packet counts, elapsed time and drain accounting agree. Required for qualification. |
 | `coverage` | Finalized test packets divided by successful sends. Review requested, generated, submitted and completed work separately. Ordered completions retire batches. |
-| `complete` | Qualified, reconciled, exact test total, no reported buffer misses, ring drops, physical or priority discards. Verbs TX also checks per-tuple digests and applicable session and length checks. |
+| `complete` | Qualified, reconciled, exact test total, no reported buffer misses, ring drops, physical or priority discards. TC requires single-segment events. Verbs TX also checks per-tuple digests and applicable session and length checks. |
+
+TC reports `grouped_skbs` and `extra_segments` across matched events,
+including ring drops. A three-segment event adds one group and two extra
+segments. Grouping prevents per-packet verification even with matching
+payload totals. Missing counters also fail `single_segment_events`.
+Use matching receiver scripts, RustiFlow and TC objects.
 
 Read physical, vport, capture, parser and export counts in order. Separate
 background traffic. Direct verbs uses the port miss counter. Kernel netdev

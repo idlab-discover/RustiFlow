@@ -7,10 +7,14 @@ import unittest
 
 import duckdb
 
-from history import inspect_export
+from history import inspect_export, observations
 
 
 class ExportIndexTest(unittest.TestCase):
+    def test_grouped_events_are_visible_without_drops(self):
+        self.assertEqual(observations(dict(offered_fraction_of_target=1, grouped_skbs=2)),
+                         "TC observed grouped segments. Compare packet counts before aggregation.")
+
     def test_peer_snapshots_and_background(self):
         args = Namespace(peer="peer", peer_ip="192.0.2.1", local_ip="192.0.2.2")
         with tempfile.TemporaryDirectory() as temp, duckdb.connect() as db:

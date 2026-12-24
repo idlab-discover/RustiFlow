@@ -92,6 +92,8 @@ def observations(metrics):
                      "check RX queue drops and socket buffers.")
     if metrics.get("ring_dropped"):
         hints.append("eBPF reported ring drops. Profile the userspace drain workers and ring capacity.")
+    if metrics.get("grouped_skbs"):
+        hints.append("TC observed grouped segments. Compare packet counts before aggregation.")
     return " ".join(hints) or "No bottleneck evident in the recorded counters at this offered load."
 
 
