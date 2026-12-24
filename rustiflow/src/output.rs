@@ -237,6 +237,30 @@ fn text_queue_capacity() -> Result<usize> {
     Ok(queue_capacity("RUSTIFLOW_TEXT_QUEUE_CAPACITY")?.unwrap_or(SHARD_FLOW_QUEUE_CAPACITY))
 }
 
+trait ExportDestination: Write + Send {
+    fn sync_output(&self) -> Result<()>;
+}
+
+impl ExportDestination for File {
+    fn sync_output(&self) -> Result<()> {
+        // Check delayed errors only on regular files. This does not sync the parent directory.
+        if self
+            .metadata()
+            .context("checking output file type")?
+            .is_file()
+        {
+            self.sync_all().context("syncing output file")?;
+        }
+        Ok(())
+    }
+}
+
+impl ExportDestination for std::io::Stdout {
+    fn sync_output(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
 fn spawn_writer<T: Flow>(
     output: OutputConfig,
 ) -> Result<(FlowExporter<T>, JoinHandle<Result<()>>)> {
@@ -252,7 +276,7 @@ fn spawn_writer<T: Flow>(
             format!("creating {default_path} (set --export-path to choose a destination)")
         }),
     };
-    let (destination, queue_capacity): (Box<dyn Write + Send>, _) = match output.output {
+    let (destination, queue_capacity): (Box<dyn ExportDestination>, _) = match output.output {
         ExportMethodType::Parquet => {
             let capacity = queue_capacity("RUSTIFLOW_PARQUET_QUEUE_CAPACITY")?;
             if let Some(capacity) = capacity {
@@ -301,7 +325,7 @@ fn spawn_writer<T: Flow>(
             runtime.block_on(encoder).context("text encoder failed")?;
         }
         writer.flush()?;
-        Ok(())
+        writer.get_ref().sync_output()
     });
     Ok((
         FlowExporter::Csv {
@@ -319,6 +343,15 @@ mod tests {
     use super::*;
     use crate::flows::basic_flow::BasicFlow;
     use std::time::Duration;
+
+    #[cfg(unix)]
+    #[test]
+    fn streams_do_not_require_file_sync() {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let file = File::from(std::os::fd::OwnedFd::from(writer));
+        file.sync_output().unwrap();
+        drop(reader);
+    }
 
     #[tokio::test]
     async fn cancelled_text_encoder_invalidates_the_export() {

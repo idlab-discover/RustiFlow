@@ -27,7 +27,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-use super::{project, FlowExporter, ShardOutput};
+use super::{project, ExportDestination, FlowExporter, ShardOutput};
 use crate::{
     export_profile,
     flow_key::write_address,
@@ -349,6 +349,7 @@ fn write_groups(
         "Parquet shard stopped before its final flush"
     );
     file.finish()?;
+    file.inner().sync_output()?;
     export_profile::record_write(start.elapsed());
     export_profile::record_file_bytes(file.bytes_written());
     Ok(())
