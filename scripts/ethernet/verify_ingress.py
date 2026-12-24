@@ -9,7 +9,6 @@ from struct import pack
 import subprocess
 import time
 
-from benchmark import capture, parse_args, prepare, query, write_json
 
 # Time fields depend on the clock and the actual spacing on the cable.
 TIMED = ("timestamp", "duration", "iat_", "active_", "idle_", "rate_s", "bytes_s", "packets_s")
@@ -35,6 +34,16 @@ def checksum(data):
     while total >> 16:
         total = (total & 65535) + (total >> 16)
     return 65535 - total
+
+
+def warmup_frame(tx_mac, rx_mac):
+    """Match the UDP generator's IP pair without using a measured port."""
+    ethernet = bytes.fromhex((rx_mac + tx_mac).replace(":", ""))
+    ip = pack("!BBHHHBBHII", 69, 0, 46, 0, 0, 64, 17, 0, 0xc6120001, 0xc6130001)
+    ip = ip[:10] + pack("!H", checksum(ip)) + ip[12:]
+    data = pack("!HHHH", 10, 9001, 26, 0) + b"RustiFlow_warmup_1"
+    check = checksum(ip[12:] + pack("!BBH", 0, 17, len(data)) + data) or 65535
+    return ethernet + pack("!H", 0x0800) + ip + data[:6] + pack("!H", check) + data[8:]
 
 
 def transport(version, proto, index, reverse):
@@ -101,6 +110,8 @@ def stable(path):
 
 
 def verify(case, out, offline):
+    from benchmark import capture, query, write_json
+
     out.mkdir(parents=True, exist_ok=False)
     packets = list(frames(case["tx_mac"], case["rx_mac"]))
     trace, csv_path = out / "fixture.pcap", out / "pcap.csv"
@@ -133,6 +144,8 @@ def verify(case, out, offline):
 
 
 def main():
+    from benchmark import parse_args, prepare
+
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("sender", "receiver", "tx", "rx", "workdir", "out"):
         parser.add_argument("--" + option, required=True)

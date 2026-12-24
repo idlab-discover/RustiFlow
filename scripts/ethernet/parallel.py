@@ -92,8 +92,7 @@ def trial(cases, out, live):
     for path, c in zip(paths, cases, strict=True):
         path.mkdir()
         write_json(path / "case.json", c)
-        if c["prime"]:
-            bench.query(c["receiver"], "ping", "-6", "-I", c["rx"], "-c1", "-W2", c["prime"])
+        bench.prime_link(c, path)
 
     def read(c):
         return counters(bench.query(c["receiver"], "sudo", "-n", "ethtool", "-S", c["rx"]))

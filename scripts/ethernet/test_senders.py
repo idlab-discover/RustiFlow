@@ -33,3 +33,25 @@ class SenderTests(unittest.TestCase):
                      outbound_pci_stalled_rd_events=2, rx_prio0_discards=1)
         raw = "".join(f"     {key}: {value}\n" for key, value in stats.items())
         self.assertEqual(counters(raw + "     rx1_packets: 14\n"), stats)
+
+    def test_warmup_is_valid_and_separate_from_test_tuples(self):
+        from verify_ingress import checksum, warmup_frame
+
+        data = warmup_frame("02:00:00:00:00:01", "02:00:00:00:00:02")
+        self.assertEqual(len(data), 60)
+        self.assertEqual(data[:14].hex(), "0200000000020200000000010800")
+        self.assertEqual(data[26:40].hex(), "c6120001c6130001000a2329001a")
+        self.assertEqual(checksum(data[14:34]), 0)
+        self.assertEqual(checksum(data[26:34] + bytes.fromhex("0011001a") + data[34:]), 0)
+
+    def test_warmup_is_not_implicit(self):
+        from unittest.mock import patch
+        from benchmark import parse_args, prime_link
+
+        args = "--tx eth0 --rx eth1 --sender a --receiver b --workdir w --out out --rate 1".split()
+        with patch("benchmark.query") as query:
+            prime_link(vars(parse_args(args)), Path("unused"))
+            query.assert_not_called()
+        for more in ["--duplex --cpus 0", "--verbs-profile mixed-streams"]:
+            with self.assertRaises(SystemExit), patch("sys.stderr"):
+                parse_args(args + "--size 1518 --verbs-flows 100 --warmup-udp".split() + more.split())

@@ -65,6 +65,13 @@ frames can make it false. Neither proves packet identity. The receiver
 times file and directory fsync separately after shutdown and hashes each
 export. Preserve failed trials and investigate differences before qualifying.
 
+For one-way IPv4 UDP, compare cold starts with `--warmup-udp`. This sends
+four 64-byte frames (including FCS) at 25 ms spacing on each selected link
+before priming, capture and counter snapshots. They use ports 10 and 9001
+outside the test tuples. `warmup.json` records submissions only. Preserve
+the cold results and report both conditions separately. An IPv6 reverse
+ping alone may leave the IPv4 data path cold.
+
 ## Defaults and workload
 
 Each of three repetitions starts with a five-second capture-off calibration. A passing calibration triggers another five-second trial with the same sender settings and full-feature ingress capture to CSV. `--prime` sends one reverse ping before each window. Both windows have independent load checks. Use `--seconds` for longer runs and `--repeat` for additional pairs.

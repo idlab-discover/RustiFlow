@@ -565,12 +565,25 @@ def send_load(case, out):
     return tx, refresh
 
 
+def prime_link(case, out):
+    if case.get("warmup_udp"):
+        from verify_ingress import SEND, warmup_frame
+
+        frame = warmup_frame(case["tx_mac"], case["rx_mac"])
+        start = time.monotonic()
+        query(case["sender"], "sudo", "-n", "python3", "-c", SEND, case["tx"],
+              "25000", *([frame.hex()] * 4))
+        write_json(out / "warmup.json", dict(frame=frame.hex(), submitted=4, spacing_us=25000,
+                                              controller_s=time.monotonic() - start))
+    if case["prime"]:
+        query(case["receiver"], "ping", "-6", "-I", case["rx"], "-c1", "-W2", case["prime"])
+
+
 def trial(case, out, *, live):
     case = dict(case, capture=live)
     out.mkdir()
     write_json(out / "case.json", case)
-    if case["prime"]:
-        query(case["receiver"], "ping", "-6", "-I", case["rx"], "-c1", "-W2", case["prime"])
+    prime_link(case, out)
     if case.get("duplex"):
         return duplex_trial(case, out, live)
     stats = ("sudo", "-n", "ethtool", "-S", case["rx"])
@@ -760,6 +773,8 @@ def parse_args(argv):
                         help="duration of each capture-off window (default: same as --seconds)")
     parser.add_argument("--active-timeout", type=int,
                         help="force periodic flow turnover during capture (whole seconds)")
+    parser.add_argument("--warmup-udp", action="store_true",
+                        help="send four distinct-port IPv4 UDP warm-up frames before each window")
     parser.add_argument("--prime", help="sender link-local IPv6 to ping from RX before sampling")
     parser.add_argument("--refresh-prime-at", type=int, metavar="SECONDS",
                         help="repeat --prime this many seconds into each live sender command")
@@ -894,6 +909,8 @@ def parse_args(argv):
         parser.error("select distinct nonnegative CPUs")
     if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", args.binary):
         parser.error("--binary must be a filename inside the receiver workdir")
+    if args.warmup_udp and (args.duplex or args.verbs_profile != "udp"):
+        parser.error("--warmup-udp requires one-way IPv4 UDP traffic")
     if args.prime and not ipaddress.IPv6Address(args.prime).is_link_local:
         parser.error("--prime requires the sender's link-local IPv6 address")
     if args.refresh_prime_at is not None:
