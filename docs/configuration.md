@@ -4,26 +4,18 @@
 
 ### User settings
 
-Open the TUI with `rustiflow` or use one settings source before the input,
-e.g. `rustiflow -f rustiflow pcap trace.pcap` or `rustiflow -c config.toml
-realtime eth0 --ingress-only`. [TOML](../config.toml) uses underscore names
-under `[config]` and `[output]`. Always select capture scope on the CLI.
-Missing files and unknown keys fail before output opens. Check old files
-for ignored options, including misspellings of `drop_contaminant_features`.
-The legacy `performance_mode` alias for `packet_graph` remains valid.
+[TOML](../config.toml) replaces [global flags](../README.md#quick-start).
+Use underscores under `[config]` and `[output]`. Specify capture inputs
+on the CLI. Unknown keys fail. The `performance_mode` alias for
+`packet_graph` remains valid. Graphs need realtime file output without debug logging.
 
 * Active and idle timeouts default to 3600 and 120 seconds. Whole seconds
-  must exceed the threshold. Sweeps default to 60 seconds. `--early-export`
-  requires a positive interval below the active timeout. Snapshots are cumulative.
-* Default output is Snappy Parquet. Implicit paths protect existing files.
-  **Explicit paths can truncate files.** RustiFlow checks the capture header
-  and rejects output aliases of open inputs before truncating a regular file.
-  Use unique paths per process,
-  `-o csv --header` for CSV or `-o print` for stdout. Use
-  `--drop-contaminant-features` to omit identifiers. `--packet-graph`
-  requires realtime file output without debug logging.
-* `--threads` must be positive. Defaults are five workers offline or twelve for realtime and
-  replay, capped by available logical CPUs.
+  must exceed the threshold. Sweeps default to 60 seconds. [Cumulative
+  snapshots](../README.md#flow-semantics) need a positive interval below the active timeout.
+* Positive worker counts are capped by available CPUs. Defaults are five
+  for pcap and twelve for realtime and replay.
+* Use a distinct [output](../README.md#output) per process. Explicit paths
+  can overwrite files. Use `drop_contaminant_features = true` to omit identifiers.
 
 ### File rotation
 
@@ -41,10 +33,9 @@ Check exit status and readback. Directory changes are not synced.
 
 ### Build and state
 
-Native Linux builds with `bpf-linker` embed standard TC objects. TC observes
-both hooks unless `--ingress-only` is set. `--promiscuous` changes interface
-reception and requires privileges. Use [verbs](profiling/verbs.md) only on
-isolated ports because steering diverts traffic away from the kernel.
+See [Linux capture](../README.md#realtime-capture) for hooks and privileges.
+Use [direct steering](profiling/verbs.md) only on isolated ports. It diverts
+traffic away from the kernel.
 
 Cargo features add to [compact-biflow](profiling/experiments.md#compact-flow-state).
 Use `--no-default-features` for scalar state. Add `--features compact-flow`

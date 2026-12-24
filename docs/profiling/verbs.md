@@ -3,8 +3,8 @@
 **Use an isolated receive port. Never select a management or service
 interface.** Steering diverts unicast traffic addressed to the port MAC
 away from the kernel, including IPv6 control packets. Use untagged
-Ethernet, IPv4 TCP/UDP/ICMP or IPv6. Promiscuity and packet graphs are
-unsupported.
+Ethernet with unfragmented IPv4 TCP/UDP/ICMP or IPv6. Promiscuity and
+packet graphs are unsupported.
 
 ## Run
 
@@ -37,7 +37,9 @@ releasing all frames, including reordered packets.
 ## Semantics and checks
 
 * Symmetric Toeplitz hashing includes ports for IPv4 TCP and UDP.
-  Other address-only hashes can overload one queue. Verify both directions.
+  Address-only hashing can overload one queue. Verify both directions.
+  IPv4 fragments can bypass protocol steering, including initial fragments.
+  Use a pcap containing them. RustiFlow does no reassembly.
 * The pcap decoder skips unsupported traffic. TCP payload collection stays
   off. Hardware timestamps use a fixed startup offset to UTC. Watch for drift.
 * Stop sending and allow delivery before Ctrl-C removes steering, drains
@@ -56,5 +58,6 @@ deferred work and export separately.
 
 `RUSTIFLOW_VERBS_REORDER_NS` accepts 0 (off) through 1000000. Each queue
 retains up to 64 frames between polls and preserves completion order for
-ties. Compare delay, `late` arrivals and `forced` early releases.
+ties. Hardware timestamps can regress within a flow. Sorting can change
+packet order. Compare delay, `late` arrivals and `forced` early releases.
 `remaining` must be zero at exit. No cross-queue ordering is guaranteed.
