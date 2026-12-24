@@ -47,8 +47,7 @@ impl FlowKey {
         self.canonicalize().0
     }
 
-    /// Returns the canonical biflow key together with the orientation `self`
-    /// had relative to it. A key whose endpoints are equal is canonical.
+    /// Equal endpoints have canonical orientation.
     #[inline]
     pub fn canonicalize(self) -> (Self, KeyOrientation) {
         if self.source <= self.destination {
@@ -59,15 +58,12 @@ impl FlowKey {
     }
 }
 
-/// Direction of a packet's 5-tuple relative to its canonical biflow key.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum KeyOrientation {
     Canonical,
     Reversed,
 }
 
-/// Write the common decimal IPv4 form directly into the row buffer.
-/// Let std handle IPv6 compression and mapped addresses.
 pub(crate) fn write_address(output: &mut impl fmt::Write, ip: IpAddr) -> fmt::Result {
     match ip {
         IpAddr::V4(addr) => {
@@ -103,12 +99,7 @@ impl fmt::Display for FlowKey {
     }
 }
 
-/// Hash builder for flow-keyed state.
-///
-/// Every instance draws its own seed on top of a random per-process seed, so
-/// remote traffic cannot precompute colliding keys, and independently built
-/// instances (for example a shard selector and a shard's flow map) do not
-/// correlate their bucket choices.
+/// Seed shard selection and each shard's table independently.
 pub type FlowKeyHashBuilder = foldhash::quality::RandomState;
 
 /// Assigns both directions of a flow to the same shard.
@@ -134,8 +125,7 @@ impl ShardSelector {
         }
         let hash = match (packet.source_ip, packet.destination_ip) {
             (IpAddr::V4(src), IpAddr::V4(dst)) => {
-                // Each endpoint fits in 48 bits. Sort with a single integer
-                // comparison and use the spare high bits for the protocol.
+                // Sort the 48-bit endpoints before packing the protocol.
                 let a = (u64::from(src.to_bits()) << 16) | u64::from(packet.source_port);
                 let b = (u64::from(dst.to_bits()) << 16) | u64::from(packet.destination_port);
                 let first = a.min(b) | (u64::from(packet.protocol) << 48);
@@ -152,7 +142,7 @@ impl ShardSelector {
                 .hash_builder
                 .hash_one(packet.flow_key_value().canonical()),
         };
-        // Scale a uniform 64-bit hash into the shard range without division.
+        // Multiply-high range reduction.
         ((u128::from(hash) * self.shard_count.get() as u128) >> 64) as usize
     }
 }

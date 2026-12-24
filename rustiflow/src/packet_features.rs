@@ -14,7 +14,6 @@ use zerocopy::FromBytes;
 
 use crate::flow_key::FlowKey;
 
-// Define TCP flags
 pub const FIN_FLAG: u8 = 0b00000001;
 pub const SYN_FLAG: u8 = 0b00000010;
 pub const RST_FLAG: u8 = 0b00000100;
@@ -76,7 +75,6 @@ pub struct PacketFeatures {
 
 impl PacketFeatures {
     #[cfg(target_os = "linux")]
-    // Constructor to create PacketFeatures from EbpfEventIpv4
     pub fn from_ebpf_event_ipv4(event: &EbpfEventIpv4, realtime_offset_us: i64) -> Self {
         PacketFeatures {
             source_ip: IpAddr::V4(Ipv4Addr::from(event.ipv4_source)),
@@ -109,7 +107,6 @@ impl PacketFeatures {
     }
 
     #[cfg(target_os = "linux")]
-    // Constructor to create PacketFeatures from EbpfEventIpv6
     pub fn from_ebpf_event_ipv6(event: &EbpfEventIpv6, realtime_offset_us: i64) -> Self {
         PacketFeatures {
             source_ip: IpAddr::V6(Ipv6Addr::from(event.ipv6_source)),
@@ -141,8 +138,7 @@ impl PacketFeatures {
         }
     }
 
-    /// Decodes an IPv4 packet that starts at `packet`. Bytes past the
-    /// declared total length, such as Ethernet padding, are ignored.
+    /// Ignore padding beyond the IPv4 total length.
     pub fn from_ipv4_packet(
         packet: &[u8],
         timestamp_us: i64,
@@ -184,8 +180,7 @@ impl PacketFeatures {
         )
     }
 
-    /// Decodes an IPv6 packet that starts at `packet`. Bytes past the
-    /// declared payload length are ignored.
+    /// Ignore padding beyond the IPv6 payload length.
     pub fn from_ipv6_packet(
         packet: &[u8],
         timestamp_us: i64,
@@ -259,8 +254,6 @@ fn skip_ipv6_extension_headers(
     Some((next_header, payload, fragmented))
 }
 
-// Both IP parsers pass a partially filled PacketFeatures by value. Inline
-// the transport step so they can build the result in one place.
 #[inline(always)]
 fn extract_packet_features_transport(
     mut features: PacketFeatures,
@@ -312,8 +305,7 @@ fn extract_packet_features_transport(
             features.header_length = 8;
         }
         ip_protocol::ICMP | ip_protocol::ICMPV6 => {
-            // Like the realtime programs, require and count the full 8-byte
-            // header, including its message-specific second word.
+            // Count the message-specific second word in both capture modes.
             let (icmp, payload) = IcmpMessageHeader::ref_from_prefix(packet).ok()?;
             features.data_length = payload.len() as u16;
             features.header_length = size_of::<IcmpMessageHeader>() as u8;
