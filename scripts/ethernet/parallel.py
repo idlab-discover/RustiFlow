@@ -108,6 +108,9 @@ def trial(cases, out, live):
         after = list(map(read, cases))
         for i, path in enumerate(paths):
             write_json(path / "rx-counters.json", dict(before=before[i], after=after[i]))
+    if live:
+        for path, metrics in zip(paths, captures, strict=True):
+            write_json(path / "capture.json", metrics)
     if cases[0]["wire_samples"]:
         bench.save_intervals(zip(paths, captures, strict=True))
     rx = [delta(left, right) for left, right in zip(before, after, strict=True)]

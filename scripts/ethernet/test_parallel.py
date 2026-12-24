@@ -1,9 +1,12 @@
-from contextlib import redirect_stderr
+from contextlib import nullcontext, redirect_stderr
 from io import StringIO
+import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
-from parallel import aggregate, lanes
+from parallel import aggregate, lanes, trial
 from benchmark import refresh_during
 
 
@@ -51,6 +54,22 @@ class ParallelTests(unittest.TestCase):
                                      seconds=2, overlap_s=0, start_skew_ns=1000000000,
                                      qualified=False, sent=200, completed=200, physical_tx=200,
                                      physical_rx=200, complete=False, exact_stage_counts=False, exported=200, reconciled=True))
+
+    @patch("parallel.bench.summarize", side_effect=ValueError("invalid projection"))
+    @patch("parallel.bench.query", return_value="rx_packets_phy: 23")
+    @patch("parallel.bench.synchronized_senders", return_value=([{}, {}], .25))
+    @patch("parallel.bench.capture")
+    def test_bad_first_readback_retains_both_receivers(self, capture, *_):
+        cases = [dict(rx=k, receiver="r", prime=None, wire_samples=False) for k in ("a", "b")]
+        metrics = [dict(remote_dir=k, processed_packets=n) for n, k in enumerate(("trial-x", "trial-y"))]
+        capture.side_effect = [nullcontext(m) for m in metrics]
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "trial"
+            with self.assertRaisesRegex(ValueError, "invalid projection"):
+                trial(cases, path, live=True)
+            self.assertEqual([json.loads((path / f"lane{i}/capture.json").read_text())
+                              for i in range(2)], metrics)
+            self.assertFalse((path / "summary.json").exists())
 
     def test_no_cancellation_between_lanes(self):
         tx = dict(sent=100, completed=100, generated=100, post_batch=10,

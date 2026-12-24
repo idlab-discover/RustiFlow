@@ -624,6 +624,8 @@ def trial(case, out, *, live):
         # A long calibration can wrap mlx5's 32-bit rx_out_of_buffer.
         # Retain both readings even when the delta cannot be trusted.
         write_json(out / "rx-counters.json", dict(before=before, after=after))
+    if live:
+        write_json(out / "capture.json", metrics)
     if case.get("wire_samples"):
         save_intervals([(out, metrics)])
     rx = delta(before, after)
@@ -736,6 +738,9 @@ def duplex_trial(case, out, live):
             write_json(path / "case.json", cases[i])
             write_json(path / "tx.json", transmitters[i])
             write_json(path / "rx.json", transmitters[1 - i]["counters"])
+    if live:
+        for path, metrics in zip(directions, captures, strict=True):
+            write_json(path / "capture.json", metrics)
     if case.get("wire_samples"):
         save_intervals(zip(directions, captures, strict=True))
     results = [summarize(cases[i], path, transmitters[i],
