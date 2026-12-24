@@ -480,7 +480,8 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
     peers = {"198.19.0.1", "2001:db8:19::1"} if streams else {"198.19.0.1"}
     first_v6 = int(ipaddress.IPv6Address("2001:db8:18::1"))
     tcp_packets = retransmissions = invalid_rows = ipv6_packets = 0
-    row_count = direction_errors = 0
+    row_count = direction_errors = duplicate_shutdown_rows = 0
+    shutdown_seen = bytearray(flows or 65536) if projection else None
     with closing(csv_rows(path, projection == "csv")) as rows:
         header = next(rows)
         src, dst, proto, sport, count = [header.index(k) for k in
@@ -488,7 +489,7 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
         dport = header.index("destination_port")
         if paired or projection:
             fwd, bwd = header.index("fwd_packet_count"), header.index("bwd_packet_count")
-        if active_timeout is not None or sessions:
+        if projection or active_timeout is not None or sessions:
             cause = header.index("flow_expire_cause")
         if check_options:
             fwd_header, bwd_header, minimum, maximum = [header.index(k) for k in (
@@ -511,7 +512,8 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
             packets = int(row[count])
             if paired or projection:
                 forward, backward = int(row[fwd]), int(row[bwd])
-                direction_errors += min(forward, backward) < 0 or forward + backward != packets
+                valid = packets > 0 and min(forward, backward) >= 0 and forward + backward == packets
+                direction_errors += not valid
             total += packets
             reverse = paired and row[src] in peers
             a, b, p, q = (dst, src, dport, sport) if reverse else (src, dst, sport, dport)
@@ -597,6 +599,15 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
                             invalid_rows += 1
             elif row[src] != "198.18.0.1":
                 continue
+            if shutdown_seen is not None:
+                if not paired and valid and backward:
+                    direction_errors += 1
+                if row[cause] == "Exporter Shutdown":
+                    key = index if counts else int(row[q])
+                    if not 0 <= key < len(shutdown_seen):
+                        raise ValueError("unexpected test tuple")
+                    duplicate_shutdown_rows += shutdown_seen[key]
+                    shutdown_seen[key] = 1
             test += packets
             test_rows += 1
             if active_timeout is not None and row[cause] == "Active Timeout":
@@ -604,7 +615,8 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
                 active_packets += packets
     summary = dict(csv_packets=total, exported=test)
     if projection:
-        summary.update(export_rows=row_count, direction_errors=direction_errors)
+        summary.update(export_rows=row_count, test_rows=test_rows, direction_errors=direction_errors,
+                       duplicate_shutdown_rows=duplicate_shutdown_rows)
     if projection == "csv":
         summary["export_schema_sha256"] = FULL_HEADER_SHA256
     if sessions:
@@ -819,7 +831,8 @@ def summarize(case, out, tx, rx, metrics, refresh=None):
             metrics.update(export_summary(paths, case))
         if (metrics.get("export_schema_sha256") != FULL_HEADER_SHA256
                 or any(type(metrics.get(k)) is not int or metrics[k] < 0
-                       for k in ("export_rows", "direction_errors"))):
+                       for k in ("export_rows", "test_rows", "direction_errors", "duplicate_shutdown_rows"))
+                or metrics["test_rows"] > metrics["export_rows"]):
             raise ValueError("missing full export validation, check receiver script version")
         summary.update(metrics, sent=tx["sent"], coverage=metrics["exported"] / tx["sent"])
         if "received_frames" in metrics:
@@ -834,7 +847,7 @@ def summarize(case, out, tx, rx, metrics, refresh=None):
             summary["reconciled"] = (metrics["csv_packets"] == metrics["submitted"] and
                                      metrics["matched"] == metrics["submitted"] + metrics["ring_dropped"])
         summary["complete"] = (summary["qualified"] and summary["reconciled"] and
-                               not metrics["direction_errors"] and
+                               not metrics["direction_errors"] and not metrics["duplicate_shutdown_rows"] and
                                not summary["buffer_misses"] and not metrics.get("ring_dropped") and
                                not summary.get("priority_discards") and not rx.get("rx_discards_phy") and
                                metrics["exported"] == tx["sent"])

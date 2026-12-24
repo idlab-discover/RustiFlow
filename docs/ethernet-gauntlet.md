@@ -231,6 +231,12 @@ background traffic. Direct verbs uses the port miss counter. Kernel netdev
 counters describe the bypassed path. Report PAUSE and PCIe stalls even
 when counts agree. Aggregate counts cannot establish identity.
 
+`test_rows` excludes unrelated flows. Multiple timed expirations are valid.
+A second shutdown for the same tuple across any rotation in one domain
+increments `duplicate_shutdown_rows` and disqualifies the trial. A forward-only
+UDP row with backward packets or a row with no packets fails the direction
+check. Keep receiver and controller scripts at the same revision.
+
 * `--wire-samples` records roughly one-second snapshots, including reverse
   traffic. Inspect actual intervals. Reject decreases or ambiguous 32-bit
   miss deltas. Keep evidence of resets and retry in a fresh directory.

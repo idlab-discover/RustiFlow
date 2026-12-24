@@ -16,7 +16,8 @@ from benchmark import (FULL_HEADER_SHA256, age_summary, campaign, csv_visibility
 
 
 def checked_export(**metrics):
-    return dict(export_schema_sha256=FULL_HEADER_SHA256, export_rows=1, direction_errors=0, **metrics)
+    return dict(export_schema_sha256=FULL_HEADER_SHA256, export_rows=1, test_rows=1, direction_errors=0,
+                duplicate_shutdown_rows=0, **metrics)
 
 
 class BenchmarkTest(unittest.TestCase):
@@ -74,6 +75,23 @@ class BenchmarkTest(unittest.TestCase):
             inconsistent[8] = "0"
             paths[1].write_text(header + "\n" + ",".join(inconsistent) + "\n")
             self.assertEqual(export_summary(paths, case)["direction_errors"], 1)
+            shutdown = row.copy()
+            shutdown[7] = "Exporter Shutdown"
+            paths[0].write_text(header + "\n" + ",".join(shutdown) + "\n")
+            for tail, errors in [
+                (["2", row[6], "Exporter Shutdown", "2", "0"], (1, 0)),
+                (["2", row[6], "Active Timeout", "2", "0"], (0, 0)),
+                (["2", row[6], "Idle Timeout", "1", "1"], (0, 1)),
+                (["0", row[6], "Idle Timeout", "0", "0"], (0, 1)),
+            ]:
+                other = row.copy()
+                other[5:10] = tail
+                paths[1].write_text(header + "\n" + ",".join(other) + "\n")
+                for flows in (1, None):
+                    with self.subTest(tail=tail, flows=flows):
+                        result = export_summary(paths, dict(case, verbs_flows=flows, active_timeout=None))
+                        self.assertEqual((result["duplicate_shutdown_rows"], result["direction_errors"]), errors)
+                        self.assertEqual((result["test_rows"], result["export_rows"]), (2, 2))
             for index, value in [(0, ""), (5, "1.5"), (5, str(1 << 63)), (6, "2024-02-31 00:00:00 UTC"),
                                  (-1, ""), (-1, "bad"), (-1, "NaN"), (-1, "inf")]:
                 damaged = row.copy()
@@ -794,8 +812,11 @@ class BenchmarkTest(unittest.TestCase):
             self.assertTrue(passed["complete"])
             with self.assertRaisesRegex(ValueError, "receiver script"):
                 summarize(case, self.args.out, tx, rx, dict(metrics, export_schema_sha256=None))
-            mismatch = summarize(case, self.args.out, tx, rx, dict(metrics, direction_errors=1))
-            self.assertEqual((mismatch["reconciled"], mismatch["complete"]), (True, False))
+            for error in ("duplicate_shutdown_rows", "direction_errors"):
+                mismatch = summarize(case, self.args.out, tx, rx, dict(metrics, **{error: 1}))
+                self.assertEqual((mismatch["reconciled"], mismatch["complete"]), (True, False))
+                with self.assertRaisesRegex(ValueError, "receiver script"):
+                    summarize(case, self.args.out, tx, rx, {k: v for k, v in metrics.items() if k != error})
             for key, value in [("completed", n-32), ("completion_events", 1), ("post_batch", 0),
                                ("generated", n+1), ("requested", n), ("workers", []),
                                ("workers", workers[::-1]), ("drain_ns", 28),
