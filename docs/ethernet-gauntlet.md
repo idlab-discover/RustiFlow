@@ -84,8 +84,9 @@ only. The controller records timing, status and ping output in
 `N-capture/refresh.json`. A diverted reply can cause a ping timeout, so the
 controller checks that one request was transmitted and that the command
 finished before the sender returned. A failed or late refresh disqualifies
-the trial. Report this option and any extra physical frames. All test-packet
-and wire checks still apply.
+the trial. With `parallel.py`, give each lane a prime address. Each lane
+records its own `refresh.json` relative to the sender barrier. Report this
+option and any extra physical frames. All packet and wire checks still apply.
 
 The sender selects up to 32 CPUs from its affinity set, one per available TX queue. Override with `--cpus 0,1,2,3`. Keep `--burst 1` for independently randomized packets. Larger bursts share a packet within a group, changing tuple locality and arrival spacing. Label them separately. At 512 B and 200 Gb/s, try `--size 512 --burst 4` if single-packet pacing cannot deliver the target.
 

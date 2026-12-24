@@ -33,7 +33,7 @@ def lanes(argv):
         if prime != "-":
             options += ["--prime", prime]
         case = bench.parse_args(shared + options)
-        if not case.verbs_flows or case.duplex or case.refresh_prime_at:
+        if not case.verbs_flows or case.duplex:
             parser.error("use one-way verbs senders and per-lane priming")
         if any(other.tx == tx or other.rx == rx for other in args):
             parser.error("each interface can participate only once per host")
@@ -101,7 +101,7 @@ def trial(cases, out, live):
         captures = [stack.enter_context(bench.capture(c, stops)) if live or c["wire_samples"]
                     else None for c in cases]
         before = list(map(read, cases))
-        tx, elapsed = bench.synchronized_senders(cases)
+        tx, elapsed = bench.synchronized_senders(cases, paths)
         write_json(out / "controller.json", dict(elapsed=elapsed))
         for path, sender in zip(paths, tx, strict=True):
             write_json(path / "tx.json", sender)
@@ -113,7 +113,8 @@ def trial(cases, out, live):
     rx = [delta(left, right) for left, right in zip(before, after, strict=True)]
     for path, counters_rx in zip(paths, rx, strict=True):
         write_json(path / "rx.json", counters_rx)
-    results = [bench.summarize(c, paths[i], tx[i], rx[i], captures[i] if live else None)
+    results = [bench.summarize(c, paths[i], tx[i], rx[i], captures[i] if live else None,
+                               tx[i].get("refresh"))
                for i, c in enumerate(cases)]
     summary = aggregate(tx, rx, results, cases[0]["seconds"])
     write_json(out / "summary.json", summary)

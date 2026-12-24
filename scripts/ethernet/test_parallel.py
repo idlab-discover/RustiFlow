@@ -1,8 +1,10 @@
 from contextlib import redirect_stderr
 from io import StringIO
 import unittest
+from unittest.mock import patch
 
 from parallel import aggregate, lanes
+from benchmark import refresh_during
 
 
 class ParallelTests(unittest.TestCase):
@@ -14,6 +16,22 @@ class ParallelTests(unittest.TestCase):
         settings = lanes(self.shared + "--lane a1 b1 fe80::1 2,3 3,4 5".split())
         self.assertEqual([(a.cpus, a.receiver_mask, a.prime) for a in settings],
                          [([0, 1], [0, 2, 1], None), ([2, 3], [3, 4, 5], "fe80::1")])
+
+    def test_reverse_refresh_requires_every_lane_to_have_a_prime(self):
+        opts = self.shared + "--refresh-prime-at 2".split()
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            lanes(opts)
+        opts[opts.index("-")] = "fe80::1"
+        settings = lanes(opts + "--lane a1 b1 fe80::2 2,3 3,4 5".split())
+        self.assertEqual([a.refresh_prime_at for a in settings], [2, 2])
+
+    @patch("benchmark.refresh_prime")
+    def test_refresh_evidence_follows_lane_order_and_skips_calibration(self, ping):
+        ping.side_effect = lambda case, stop, start: dict(ok=case["rx"] == "b0")
+        cases = [dict(refresh_prime_at=1, rx=f"b{i}", capture=i != 1) for i in range(3)]
+        with refresh_during(cases) as records:
+            pass
+        self.assertEqual((ping.call_count, records), (2, [dict(ok=True), None, dict(ok=False)]))
 
     def test_reject_conflicts_before_contacting_hosts(self):
         for lane in ["a0 b1 - 2 3 4", "a1 b0 - 2 3 4", "a1 b1 - 1 3 4",

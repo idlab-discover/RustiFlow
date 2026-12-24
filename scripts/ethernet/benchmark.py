@@ -562,23 +562,32 @@ def refresh_prime(case, stop, start):
     return record
 
 
-def send_load(case, out):
-    def send():
-        return json.loads(query(case["sender"], "sudo", "-n", "python3", "-B", case["worker"],
-                                "--send", json.dumps(case), timeout=case["seconds"] + 40))
-
-    if not case["capture"] or case.get("refresh_prime_at") is None:
-        return send(), None
+@contextmanager
+def refresh_during(cases, paths=None):
+    records = [None] * len(cases)
+    active = [i for i, c in enumerate(cases) if c.get("capture") and c.get("refresh_prime_at")]
+    if not active:
+        yield records
+        return
     stop = Event()
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        pending = pool.submit(refresh_prime, case, stop, time.monotonic())
+    with ThreadPoolExecutor(max_workers=len(active)) as pool:
+        start = time.monotonic()
+        pending = {i: pool.submit(refresh_prime, cases[i], stop, start) for i in active}
         try:
-            tx = send()
+            yield records
         finally:
             stop.set()
-            refresh = pending.result()
-            write_json(out / "refresh.json", refresh)
-    return tx, refresh
+            for i, future in pending.items():
+                records[i] = future.result()
+                if paths is not None:
+                    write_json(paths[i] / "refresh.json", records[i])
+
+
+def send_load(case, out):
+    with refresh_during([case], [out]) as records:
+        tx = json.loads(query(case["sender"], "sudo", "-n", "python3", "-B", case["worker"],
+                              "--send", json.dumps(case), timeout=case["seconds"] + 40))
+    return tx, records[0]
 
 
 def prime_link(case, out):
@@ -672,7 +681,7 @@ def summarize(case, out, tx, rx, metrics, refresh=None):
     return summary
 
 
-def synchronized_senders(cases):
+def synchronized_senders(cases, paths=None):
     with ExitStack() as stack:
         senders = []
         for case in cases:
@@ -685,22 +694,26 @@ def synchronized_senders(cases):
             senders.append(proc)
         for proc in senders:
             if not select.select([proc.stdout], [], [], 40)[0] or proc.stdout.readline() != b"ready\n":
-                raise RuntimeError("duplex sender failed to start")
-        start = time.monotonic()
-        for proc in senders:
-            proc.stdin.write(b"\n")
-            proc.stdin.flush()
-        for proc in senders:
-            if (not select.select([proc.stdout], [], [], cases[0]["seconds"] + 30)[0] or
-                    proc.stdout.readline() != b"done\n"):
-                raise RuntimeError("duplex sender failed to finish")
-        elapsed = time.monotonic() - start
+                raise RuntimeError("synchronized sender failed to start")
+        with refresh_during(cases, paths) as records:
+            start = time.monotonic()
+            for proc in senders:
+                proc.stdin.write(b"\n")
+                proc.stdin.flush()
+            for proc in senders:
+                if (not select.select([proc.stdout], [], [], cases[0]["seconds"] + 30)[0] or
+                        proc.stdout.readline() != b"done\n"):
+                    raise RuntimeError("synchronized sender failed to finish")
+            elapsed = time.monotonic() - start
         results = []
-        for proc in senders:
+        for proc, record in zip(senders, records, strict=True):
             output, _ = proc.communicate(timeout=20)
             if proc.returncode:
-                raise RuntimeError("invalid duplex result")
-            results.append(json.loads(output))
+                raise RuntimeError("invalid synchronized result")
+            tx = json.loads(output)
+            if record is not None:
+                tx["refresh"] = record
+            results.append(tx)
         return results, elapsed
 
 
