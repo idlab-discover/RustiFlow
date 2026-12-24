@@ -99,8 +99,7 @@ static uint32_t next_choice(uint32_t state) {
     return state ^ (state << 5);
 }
 
-// Fixed UDP picks from all tuples on every TX worker. Index the seeded
-// xorshift stream sparsely so out-of-order frames can be checked independently.
+// Sparse checkpoints let each poller verify out-of-order xorshift selections.
 static unsigned udp_tuple(unsigned worker, unsigned ordinal) {
     uint32_t state = states[(size_t)worker * checkpoints + ordinal / CHECKPOINT];
     for (unsigned i = 0; i < ordinal % CHECKPOINT; i++) state = next_choice(state);
@@ -139,8 +138,7 @@ static void observe_order(struct poller *q, struct order *t, unsigned reverse,
         t->high_direction = reverse;
         return;
     }
-    // Compare the first copy of a late ordinal to the highest ordinal so far.
-    // Timestamp sorting can recover this pair only with a strictly earlier time.
+    // A strictly earlier timestamp resolves this pair. Ties are ambiguous.
     q->counts[REORDERED]++;
     q->counts[SAME_DIRECTION] += reverse == t->high_direction;
     maximum(&q->max_gap, t->end - 1 - ordinal);

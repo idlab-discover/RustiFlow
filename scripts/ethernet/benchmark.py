@@ -92,7 +92,6 @@ def latency_summary(log):
 
 
 def age_summary(log, queues, expected):
-    """Validate packet-weighted group bounds, including any empty queues."""
     counts = [0] * 32
     groups = maximum = 0
     workers = set()
@@ -138,7 +137,6 @@ def striding_summary(log, queues, layout):
 
 
 def place_receiver(pid, queues, rx_cpus, separate_aux, poll_nice=None):
-    """At readiness each verbs poller owns one of the first N allowed CPUs."""
     allowed = os.sched_getaffinity(pid)
     original = sorted(allowed)[:queues]
     target = rx_cpus or original
@@ -162,8 +160,7 @@ def place_receiver(pid, queues, rx_cpus, separate_aux, poll_nice=None):
         if old != new:
             os.sched_setaffinity(pollers[old], {new})
     if poll_nice is not None:
-        # On Linux nice values are per thread. Keep the controller, export
-        # workers and all unrelated tasks at their original priority.
+        # Linux nice is per thread. Change only the pollers.
         for tid in pollers.values():
             os.setpriority(os.PRIO_PROCESS, tid, poll_nice)
             if os.getpriority(os.PRIO_PROCESS, tid) != poll_nice:
@@ -202,7 +199,6 @@ def export_counter(path, rotating):
 
 
 def observe_window(case, export_size=None):
-    """Sample the same port around either window. Only live windows have an export."""
     samples = []
     port = []
     track_live_file = export_size is not None and (
@@ -238,7 +234,7 @@ def observe_window(case, export_size=None):
 
 
 def sample_csv(samples, path, clock_id):
-    """Bracket a visible file size using the same clock as the RX timestamps."""
+    # Bracket visibility in the RX clock domain.
     before = time.clock_gettime_ns(clock_id) // 1_000
     size = path.stat().st_size
     after = time.clock_gettime_ns(clock_id) // 1_000
@@ -315,7 +311,6 @@ def receive(case):
                               out=Path(tempfile.mkdtemp(dir=work, prefix="trial-")))
     print(f"Receiver artifacts: {args.out}", file=sys.stderr)
     placement = {}
-    # Keep the optional file observer alive while the receiver flushes.
     with ExitStack() as probes, ExitStack() as cleanup:
         child = start_capture(args, cleanup)
         if case.get("rx_cpus") or case.get("separate_aux") or case.get("poll_nice") is not None:
@@ -518,7 +513,6 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
                 forward, backward = int(row[fwd]), int(row[bwd])
                 direction_errors += min(forward, backward) < 0 or forward + backward != packets
             total += packets
-            # RustiFlow takes the orientation of the first data packet.
             reverse = paired and row[src] in peers
             a, b, p, q = (dst, src, dport, sport) if reverse else (src, dst, sport, dport)
             if row[b] not in peers or row[p] != "9":
@@ -543,8 +537,7 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
                         forward, backward = backward, forward
                     counts[index] += forward
                     counts[flows + index] += backward
-                    # Paired templates repeat one TCP segment. Streams
-                    # advance the sequence space on every data packet.
+                    # Only paired templates repeat the same segment.
                     repeats = 0 if streams else packets - bool(forward) - bool(backward)
                     expected_ack = packets if tcp else 0
                     controls = 0
@@ -556,9 +549,7 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
                         handshakes += int(row[handshake])
                         tail = max(0, packets - (session_packets - 4))
                         controls = min(3, packets) + tail
-                        # Both clocks advance from the first observed packet.
-                        # A late packet can move the minimum timestamp earlier,
-                        # so use total IAT instead of the extreme-to-extreme span.
+                        # Late arrivals can widen the timestamp span without advancing IAT.
                         covered = float(row[active]) + float(row[idle])
                         bad_session = (
                             reverse or not 1 <= packets <= session_packets
@@ -577,7 +568,6 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
                         payloads[flows + index] += bb
                         transport = packets * (20 if tcp else 8)
                         if check_options and tcp:
-                            # SYN leads each direction, even for incomplete handshakes.
                             normal, syn_size = (20, 24) if tcp_options == "mss" else (32, 40)
                             excess = syn_size - normal
                             transport = packets * normal + min(2, packets) * excess
@@ -648,8 +638,7 @@ def capture(case, stop_together=None):
             if not select.select([proc.stdout], [], [], 40)[0] or proc.stdout.readline() != "ready\n":
                 raise RuntimeError("receiver failed to start")
             if stop_together is not None:
-                # Tell both receivers to stop before waiting for either file
-                # readback. A large export can take longer than the trial.
+                # Stop both receivers before either readback.
                 @stop_together.callback
                 def request_stop():
                     proc.stdin.write("\n")
@@ -757,8 +746,7 @@ def trial(case, out, *, live):
         tx, refresh = send_load(case, out)
         write_json(out / "tx.json", tx)
         after = counters(query(case["receiver"], *stats))
-        # A long calibration can wrap mlx5's 32-bit rx_out_of_buffer.
-        # Retain both readings even when the delta cannot be trusted.
+        # Retain raw counters across 32-bit rx_out_of_buffer wraps.
         write_json(out / "rx-counters.json", dict(before=before, after=after))
     if live:
         write_json(out / "capture.json", metrics)
@@ -770,7 +758,6 @@ def trial(case, out, *, live):
 
 
 def save_intervals(recordings):
-    # Keep both directions even if a decrease invalidates the first.
     windows = [(out, metrics.pop("wire_samples")) for out, metrics in recordings]
     for out, samples in windows:
         write_json(out / "wire-samples.json", samples)
@@ -781,7 +768,6 @@ def save_intervals(recordings):
 
 
 def completed_transmission(case, tx):
-    """Check paced demand, ordered CQ completions and every worker before qualifying a window."""
     try:
         batch = tx["post_batch"]
         workers = tx["workers"]
@@ -873,8 +859,7 @@ def synchronized_senders(cases, paths=None):
         for case in cases:
             cmd = ssh(case["sender"], "sudo", "-n", "python3", "-B", case["worker"],
                       "--send", json.dumps(case))
-            # Keep protocol lines unbuffered. A TextIOWrapper can read ahead
-            # into the JSON result that communicate() must still collect.
+            # Buffered reads can steal JSON from communicate().
             proc = stack.enter_context(subprocess.Popen(
                 cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0))
             senders.append(proc)
@@ -927,8 +912,7 @@ def duplex_trial(case, out, live):
     results = [summarize(cases[i], path, transmitters[i],
                          transmitters[1 - i]["counters"], captures[i] if live else None)
                for i, path in enumerate(directions)]
-    # Use one controller clock around both runs. This includes SSH latency
-    # and makes no assumption that the remote clocks are synchronized.
+    # Controller time includes SSH latency but avoids host clock skew.
     wire_bytes = sum(tx["counters"]["rx_bytes_phy"] + 20 * tx["counters"]["rx_packets_phy"]
                      for tx in transmitters)
     overlap = max(0, sum(tx["seconds"] for tx in transmitters) - elapsed)
@@ -953,7 +937,6 @@ def campaign(args):
         case = prepare(args)
         calibration = case
         if args.calibration_seconds is not None:
-            # Keep the requested live duration even when calibration fails.
             calibration = dict(case, seconds=args.calibration_seconds, capture_seconds=args.seconds)
         baseline = trial(calibration, args.out / f"{index}-baseline", live=False)
         if not baseline["qualified"]:

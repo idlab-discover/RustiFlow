@@ -22,7 +22,6 @@ SIZES = {
     "min": [(64, 100)],
     "256": [(256, 100)],
     "364": [(364, 100)],
-    # Same mean as the fixed-size packet-rate probe, across five RX buckets.
     "mix-364": [(100, 50), (250, 20), (500, 10), (622, 10), (1518, 10)],
     "512": [(512, 100)],
     "mtu": [(1518, 100)],
@@ -48,8 +47,7 @@ def guarded(rules, device, destination, length):
         rank = candidate["priority"]
         if candidate != dict(drop, iif=device, priority=rank):
             continue
-        # A rule at the same priority can run first. Accept only the standard
-        # local lookup and identical test drops for other dedicated ports.
+        # Equal priorities can precede this drop. Allow only local or equivalent drops.
         return all(r["priority"] > rank or r == dict(priority=0, src="all", table="local")
                    or r == dict(drop, iif=r.get("iif"), priority=r["priority"]) for r in rules)
     return False
@@ -84,7 +82,6 @@ def check_isolation(device, net=NET, sysctl=Path("/proc/sys/net")):
 
 
 def frame_mix(size):
-    """Resolve a profile or an exact untagged frame size, including FCS."""
     if size in SIZES:
         return SIZES[size]
     if re.fullmatch(r"[1-9][0-9]{1,3}", size) and 64 <= int(size) <= 9018:
@@ -103,7 +100,6 @@ def target_pps(rate, size):
 def create_output(path):
     path.mkdir(parents=True, exist_ok=False)
     if os.geteuid() == 0 and "SUDO_UID" in os.environ:
-        # Let the invoking researcher manage the generated files without sudo.
         fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             os.fchown(fd, int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"]))
@@ -130,10 +126,10 @@ def configure_pktgen(case, cpu, queue, stack, *, port_min):
     size = ("pkt_size " + str(mix[0][0] - 4) if len(mix) == 1 else
             "imix_weights " + " ".join(f"{n-4},{weight}" for n, weight in mix))
     burst = case["burst"]
-    # Pktgen paces groups. Keep the aggregate packet budget constant.
+    # pktgen paces groups.
     groups = round(target_pps(case["rate"], case["size"]) / burst)
     pps = (groups + queue) // len(case["cpus"])
-    # Backstop if the controlling process disappears before timed stop.
+    # Bound TX even if the controller exits.
     count = pps * burst * (case["seconds"] + 2)
     for cmd in ("clone_skb 0", f"burst {burst}", size, f"count {count}", f"ratep {pps}",
                 f"queue_map_min {queue}", f"queue_map_max {queue}", f"dst_mac {case['rx_mac']}",

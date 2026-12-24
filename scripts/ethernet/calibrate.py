@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Measure split-host Ethernet delivery on an isolated, directly cabled link."""
 from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
@@ -21,7 +20,6 @@ PRIORITY_DISCARD = re.compile(r"rx_prio\d+_(?:buf|cong)_discard")
 
 
 def session_totals(counts, session_packets=SESSION_PACKETS, tcp_options=None):
-    """Derive control-frame counts from TX counts, including unfinished sessions."""
     flows = len(counts) // 2
     controls = [0, 0]
     syns = [0, 0]
@@ -41,7 +39,6 @@ def session_totals(counts, session_packets=SESSION_PACKETS, tcp_options=None):
 
 
 def control_frames(tx, tcp_options):
-    """Ethernet bytes including FCS and packet share of each control size."""
     if not tx["sent"]:
         return []
     sizes = {"mss": (4, 0), "timestamp": (20, 12)}
@@ -114,7 +111,6 @@ def wire_intervals(samples):
 
 
 def check_histogram(size, rx, controls=()):
-    """Match mlx5 physical size buckets, coalescing bins shared by two IMIX sizes."""
     bins = {64: "64", 127: "65_to_127", 255: "128_to_255", 511: "256_to_511",
             1023: "512_to_1023", 1518: "1024_to_1518", 2047: "1519_to_2047",
             4095: "2048_to_4095", 8191: "4096_to_8191", 10239: "8192_to_10239"}
@@ -127,8 +123,7 @@ def check_histogram(size, rx, controls=()):
         key = f"rx_{bucket}_bytes_phy"
         expected[key] = expected.get(key, 0) + share
     count = rx["rx_packets_phy"]
-    # These buckets are disjoint. A per-bucket tolerance alone can hide a
-    # stale counter or a sizeable unexpected tail spread across a mix.
+    # Also bound aggregate error across disjoint buckets.
     observed = {f"rx_{label}_bytes_phy": rx.get(f"rx_{label}_bytes_phy", 0)
                 for label in bins.values()}
     return (count > 0 and sum(observed.values()) == count and expected.keys() <= rx.keys()
@@ -137,7 +132,6 @@ def check_histogram(size, rx, controls=()):
 
 
 def pktgen_flags_match(case, reports):
-    """Verify opt-in sender settings on every queue, including older remote workers."""
     if set(reports) != {f"{case['tx']}@{cpu}" for cpu in case["cpus"]}:
         return False
     for report in reports.values():
@@ -181,8 +175,7 @@ def assess(case, tx, rx):
             if not tx.get("udp_worker_tags") or tx.get("frame_bytes") != frame_mix(case["size"])[0][0]:
                 issues.append("unexpected UDP tag format")
         if case.get("verbs_profile") == "mixed-sessions":
-            # Older senders always used 1,024 packets. Require an explicit
-            # response whenever the controller requests a different length.
+            # Legacy workers always used 1024 packets.
             requested = case.get("verbs_session_packets") or SESSION_PACKETS
             if tx.get("session_packets", SESSION_PACKETS) != requested:
                 issues.append("unexpected TCP session length")
@@ -216,7 +209,6 @@ def assess(case, tx, rx):
 
 
 def default_cpus(allowed, queues):
-    """Use one worker per available CPU and queue, up to the calibrated 32."""
     selected = sorted(allowed)[:min(32, queues)]
     if not selected:
         raise ValueError("no eligible CPU/TX queue pairs")
@@ -265,8 +257,7 @@ def send_verbs(case):
     before = counters(subprocess.check_output(stats, text=True))
     timeout = case["seconds"] + 20
     if case.get("duplex") or case.get("synchronized"):
-        # The child inherits the SSH input stream. Only the controller can
-        # release its barrier after both machines report readiness.
+        # The controller releases both workers through inherited stdin.
         with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True,
                               env={**os.environ, "RUSTIFLOW_TX_SYNC": "1"}) as proc:
             if proc.stdout.readline() != "ready\n":

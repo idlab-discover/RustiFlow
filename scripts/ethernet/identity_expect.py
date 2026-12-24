@@ -1,36 +1,15 @@
 #!/usr/bin/env python3
-"""Convert a completed tagged verbs_tx JSON stream to identity_rx expectations.
+"""Pipe raw tagged TX JSON through this filter into identity_rx after ready.
 
-On a dedicated test port, start the receiver and wait for its ready line.
-Pass 0 for mixed-streams, or the matching TCP session length. The remaining
-arguments select a striding depth (0 for 2048-byte ordinary slots) and RX CPUs.
+Use isolated, preflighted links only. See docs/ethernet-gauntlet.md.
+Build with cc -O3 -march=native -pthread -Irustiflow/src/realtime/verbs
+scripts/ethernet/identity_rx.c -libverbs -lmlx5 -o identity_rx (one line).
+Run identity_rx without arguments for its interface. Supply raw per-worker
+counts before calibrate.py replaces them with digests. Exit 4 signals a mismatch.
 
-    cc -O3 -march=native -pthread -Irustiflow/src/realtime/verbs \\
-        scripts/ethernet/identity_rx.c -libverbs -lmlx5 -o identity_rx
-    identity_rx mlx5_0 "$TX_MAC" "$RX_MAC" 10000 65536 0 262144 0 1 2 3
-
-Use the raw sender JSON before calibrate.py reduces counts to digests.
-
-    verbs_tx_empw mlx5_1 "$TX_MAC" "$RX_MAC" 1518x100 10000 500000 5 \\
-        mixed-streams --tagged 0 1 2 3 > tx.json
-    python3 identity_expect.py < tx.json
-
-For fixed IPv4 UDP, use udp:N with N TX workers. The limit (700000 here)
-now bounds packets per TX worker. Gaps refer to that worker's packet stream.
-Order is checked within each tuple and worker, since multiple workers can
-send the same tuple. The eight-byte tag precedes a zero-filled payload tail.
-
-    identity_rx mlx5_0 "$TX_MAC" "$RX_MAC" 10000 700000 udp:4 262144 0 1 2 3
-    verbs_tx_empw mlx5_1 "$TX_MAC" "$RX_MAC" 64 10000 500000 5 --tagged 0 1 2 3
-
-Feed the converted text to the open receiver's stdin. It waits up to 360 s,
-allows 250 ms for flight, detaches and drains. A mismatch emits JSON and exits 4.
-Queue IDs are indexed by tuple, with -1 for unseen and -2 for split flows.
-Reordering counts first observations below the largest data ordinal seen.
-For each such pair, ordering compares directions and NIC timestamps.
-An earlier timestamp on the late packet recovers that pair under timestamp
-sorting. A tie cannot resolve it. A later timestamp preserves the inversion.
-Controls have no tags. Their counts are checked by flags and direction only.
+For fixed UDP use udp:N with N TX workers. LIMIT is per worker for
+UDP, per tuple for streams. Queue -1 means unseen and -2 split.
+Ordering uses first observations. Untagged TCP controls are count-only.
 """
 import json
 import sys

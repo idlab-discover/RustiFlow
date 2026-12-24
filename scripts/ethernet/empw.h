@@ -1,5 +1,4 @@
-// Optional enhanced multi-packet send on mlx5. Each data segment describes
-// a separate Ethernet frame, with its own address and length.
+// Each eMPW data segment describes a separate frame.
 #pragma once
 #include <errno.h>
 #include <infiniband/mlx5dv.h>

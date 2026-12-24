@@ -1,5 +1,4 @@
 // Tier 2 Ethernet source for an isolated test cable.
-// Randomized flows with batched doorbells. Stream TX assigns each flow to one worker.
 #define _GNU_SOURCE
 #include "stream_packet.h"
 #include <errno.h>
@@ -154,7 +153,7 @@ static uint64_t allocation_bytes(size_t slots, int dynamic) {
     return bytes;
 }
 
-// Parse the controller's Ethernet lengths including FCS and packet shares.
+// Controller lengths include FCS.
 static void parse_mix(char *text) {
     unsigned used = 0;
     for (char *item = strtok(text, ","); item; item = strtok(NULL, ",")) {
@@ -176,7 +175,6 @@ static void parse_mix(char *text) {
         exit(1);
     }
     if (size < max_stream_header(options)) size = max_stream_header(options);
-    // When control packets replace data, pace the actual Ethernet bytes.
     uint64_t total = 0;
     for (unsigned i = 0; i < used; i++)
         total += mix[i] + 24; // FCS, preamble and interframe gap
@@ -229,8 +227,7 @@ static void setup(struct worker *w, struct ibv_pd *pd) {
     }
 }
 
-// A successful signaled WR retires the ordered batch on this QP. Physical
-// delivery still has to be checked with port counters and receiver output.
+// A signaled completion retires the ordered batch on this QP, without proving delivery.
 static int retire(struct worker *w, const struct ibv_wc *wc) {
     if (wc->status != IBV_WC_SUCCESS || wc->wr_id != w->completed + BATCH ||
         wc->wr_id > w->sent)
@@ -284,7 +281,6 @@ static void *send_loop(void *arg) {
                                      .next = i == BATCH - 1 ? NULL : &wr[i + 1]};
     }
 #endif
-    // The main thread sets the common start after every worker has pinned.
     pthread_barrier_wait(&ready);
     pthread_barrier_wait(&ready);
     uint64_t end = start + (uint64_t)seconds * 1000000000;
@@ -318,9 +314,7 @@ static void *send_loop(void *arg) {
             if (payloads) {
                 unsigned pick = (choice * (2 * owned)) >> 32;
                 if (w->eligible) {
-                    // A control exchange needs time between opposite directions.
-                    // Exclude the last few tuples, keeping at least half the
-                    // worker's partition eligible even on very small runs.
+                    // Space opposite directions while retaining half the partition.
                     uint64_t position = w->sent + i;
                     while (w->eligible[pick / 2] > position)
                         pick = ((uint64_t)random_value(&x) * (2 * owned)) >> 32;
@@ -495,8 +489,7 @@ int main(int argc, char **argv) {
         return 2;
     for (unsigned i = 0; i < nworkers; i++)
         workers[i].cpu = number(argv[first_cpu + i], 0, CPU_SETSIZE - 1);
-    // At least 84 wire bytes per frame, plus at most one final batch per
-    // worker. Also guard direct invocations above the controller's 800 Gb/s.
+    // Budget 84 wire bytes minimum and one final batch per worker.
     uint64_t packet_bound = profile == MIXED_SESSIONS ? bytes_per_second * seconds / (ETH_ZLEN + 24)
                                                      : pps * seconds;
     packet_bound += nworkers * BATCH;
