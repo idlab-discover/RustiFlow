@@ -1,15 +1,15 @@
 [config]
-features = "CIC"         # FlowType can be one of: Basic, CIC, CIDDS, Nfstream, UnswNb15, Rustiflow, Custom
-active_timeout = 3600    # Maximum time a flow is allowed to last in seconds
-idle_timeout = 120       # Maximum time with no packets for a flow in seconds
-early_export = 300       # Optional, print interval for open flows in seconds
-expiration_check_interval = 60  # How often the flow table is scanned for expired flows, in seconds
-# threads = 4            # Omit for CPU-capped defaults
+features = "CIC" # Basic, CIC, CIDDS, Nfstream, UnswNb15, Rustiflow, Custom
+# All intervals are seconds.
+active_timeout = 3600
+idle_timeout = 120
+early_export = 300 # Optional cumulative snapshots
+expiration_check_interval = 60
+# threads = 4
 
 [output]
-output = "Parquet"                   # Parquet (default), Csv, or Print
-# export_path = "flows.parquet"      # Explicit paths overwrite. Defaults protect output.parquet or output.csv
-# rotate_mib = 256                   # Numbered, create-only CSV or Parquet files
-header = true                        # Include headers for Csv or Print
-drop_contaminant_features = false    # Whether to drop contaminant features
-
+output = "Parquet" # Parquet, Csv, Print
+# export_path = "flows.parquet" # Explicit paths can overwrite files.
+# rotate_mib = 256 # Create numbered files without overwriting.
+header = true
+drop_contaminant_features = false # Set true to omit identifiers.

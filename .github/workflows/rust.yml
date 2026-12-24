@@ -21,8 +21,6 @@ jobs:
       working-directory: scripts/ethernet
       run: python3 -B -m unittest test_calibrate test_benchmark test_senders test_parallel
 
-    # rust-toolchain.toml files pin the userspace stable and eBPF nightly
-    # toolchains; install exactly those instead of a floating channel.
     - name: Install pinned Rust toolchains
       run: |
         rustup toolchain install
@@ -59,8 +57,6 @@ jobs:
         "$python" -m pip install --only-binary=:all: duckdb==2.0.1
         "$python" -B -m unittest -v scripts.verification.test_pcap
 
-    # Opt-in experiments (docs/profiling/experiments.md) are not in default
-    # builds; build and test them here so they cannot break silently.
     - name: Build the experimental eBPF object
       working-directory: ebpf-ipv6
       run: |
@@ -72,7 +68,6 @@ jobs:
     - name: Run Clippy with portable experiments and profiling
       run: cargo clippy --locked -p rustiflow --all-targets --features profiling,io-uring-prefetch,experiment-deadline-index,staged-flow-lookup,deferred-biflow -- -D warnings
 
-    # Documentation is only published from main; pull requests just build it.
     - name: Fetch gh-pages branch
       if: github.event_name == 'push'
       run: git fetch origin gh-pages:gh-pages

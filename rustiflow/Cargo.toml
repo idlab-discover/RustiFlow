@@ -4,8 +4,6 @@ version = "1.1.0"
 edition = "2021"
 publish = false
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
 [dependencies]
 clap = { version = "4.5.0", features = ["derive"] }
 serde = { version = "1.0.196", features = ["derive"] }
@@ -54,15 +52,10 @@ cc = { version = "1", optional = true }
 default = ["compact-biflow"]
 compact-flow = []
 compact-biflow = ["compact-flow"]
-# Batch ordered measurements in each compact flow while tracking TCP live.
 deferred-biflow = ["compact-biflow"]
-# Keep ordinary bidirectional updates and a staged key within two cache lines.
 dense-biflow = ["deferred-biflow"]
-# Track sparse TCP sequence coverage independently of measurement folds.
 sparse-biflow = ["dense-biflow"]
-# Track changing TCP windows and header layouts independently of timing.
 variable-biflow = ["sparse-biflow"]
-# Runtime opt-in for the separately built CUDA measurement worker.
 gpu-fold = ["deferred-biflow"]
 verbs-ingress = ["dep:cc"]
 io-uring-prefetch = ["dep:io-uring"]
