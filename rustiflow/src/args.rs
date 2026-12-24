@@ -1,3 +1,4 @@
+use anyhow::Context;
 use clap::{ArgGroup, Args, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -176,6 +177,7 @@ impl fmt::Display for Commands {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct ExportConfig {
     pub features: FlowType,
     #[serde(default = "default_active_timeout")]
@@ -189,7 +191,7 @@ pub struct ExportConfig {
 }
 
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct OutputConfig {
     pub output: ExportMethodType,
     pub export_path: Option<String>,
@@ -266,10 +268,28 @@ impl FlowType {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct ConfigFile {
     pub config: ExportConfig,
     #[serde(default)]
     pub output: OutputConfig,
+}
+
+impl ConfigFile {
+    pub fn load(path: &str) -> anyhow::Result<Self> {
+        let contents = std::fs::read_to_string(path)
+            .with_context(|| format!("Cannot read configuration {path}"))?;
+        toml::from_str(&contents).with_context(|| format!("Invalid configuration {path}"))
+    }
+
+    pub fn save(&self, path: &str) -> anyhow::Result<()> {
+        let contents = toml::to_string_pretty(self)?;
+        if let Some(parent) = std::path::Path::new(path).parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, contents)?;
+        Ok(())
+    }
 }
 
 impl Default for ConfigFile {
@@ -292,8 +312,7 @@ impl Default for ConfigFile {
 mod tests {
     use super::{Cli, CliCommand, Commands, FlowType};
     use clap::{error::ErrorKind, Parser, ValueEnum};
-    use serde::{Deserialize, Serialize};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use serde::Deserialize;
 
     fn parse_capture_command(args: &[&str]) -> Commands {
         let cli = Cli::try_parse_from(
@@ -330,33 +349,20 @@ mod tests {
 
     #[test]
     fn saved_realtime_command_without_promiscuous_loads_as_disabled() {
-        // confy needs a default to fall back to; `None` means the file was
-        // not read.
-        #[derive(Serialize, Deserialize, Default)]
+        #[derive(Deserialize)]
         struct Saved {
-            command: Option<Commands>,
+            command: Commands,
         }
-
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("rustiflow-old-command-{unique}.toml"));
-        std::fs::write(
-            &path,
-            "[command.Realtime]\ninterface = \"eth1\"\ningress_only = true\n",
-        )
-        .unwrap();
-        let saved = confy::load_path::<Saved>(&path);
-        std::fs::remove_file(&path).unwrap();
-
+        let saved: Saved =
+            toml::from_str("[command.Realtime]\ninterface = \"eth1\"\ningress_only = true\n")
+                .unwrap();
         assert_eq!(
-            saved.unwrap().command,
-            Some(Commands::Realtime {
+            saved.command,
+            Commands::Realtime {
                 interface: "eth1".to_owned(),
                 ingress_only: true,
                 promiscuous: false,
-            })
+            }
         );
     }
 

@@ -11,11 +11,12 @@ interfaces. Use a [release](#installing-a-release) or [build from source](#devel
 rustiflow -f rustiflow pcap trace.pcap
 rustiflow -f basic -o csv --header --export-path flows.csv pcap trace.pcap
 sudo rustiflow -f rustiflow --rotate-mib 256 realtime eth0 --ingress-only
-rustiflow -c config.toml pcap trace.pcap
 ```
 
 Open the settings editor with `rustiflow` or see `rustiflow --help`.
-Use [TOML](config.toml) in place of global CLI settings. Capture options
+To load [TOML](config.toml) instead of global settings, run
+`rustiflow -c config.toml pcap trace.pcap` in a fresh output directory.
+Missing files and unknown options fail before export. Capture options
 follow the command. See [configuration and resource limits](docs/configuration.md).
 
 ## Feature sets

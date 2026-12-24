@@ -70,18 +70,10 @@ async fn main() -> anyhow::Result<()> {
     } else {
         let cli = Cli::parse();
 
-        // If a config file is provided, load it
-        let (config, output) = if let Some(config_path) = cli.config_file {
-            // Try to load config from file
-            match confy::load_path::<ConfigFile>(config_path) {
-                Ok(cfg_file) => (cfg_file.config, cfg_file.output),
-                Err(e) => {
-                    error!("Error loading configuration file: {e:?}");
-                    std::process::exit(1);
-                }
-            }
+        let (config, output) = if let Some(path) = cli.config_file {
+            let file = ConfigFile::load(&path)?;
+            (file.config, file.output)
         } else {
-            // No config file: build config from CLI arguments
             (
                 ExportConfig {
                     features: cli.features.unwrap(),

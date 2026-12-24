@@ -1,4 +1,3 @@
-use log::error;
 use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent,
@@ -14,8 +13,8 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragra
 use ratatui::{Frame, Terminal};
 use serde::{Deserialize, Serialize};
 use std::error::Error;
+use std::io;
 use std::num::NonZeroU64;
-use std::{fs, io};
 
 use crate::args::{Commands, ConfigFile, ExportConfig, ExportMethodType, FlowType, OutputConfig};
 
@@ -74,7 +73,7 @@ pub async fn launch_tui() -> Result<Option<Config>, Box<dyn Error>> {
 
 struct App {
     config: Config,
-    config_file: Option<String>,
+    config_error: Option<String>,
     config_file_input: String,
     focus: AppFocus,
     title_bar_state: ListState,
@@ -107,9 +106,6 @@ impl App {
         let mut title_bar_state = ListState::default();
         title_bar_state.select(Some(0));
 
-        let mut config_file_focus = ListState::default();
-        config_file_focus.select(Some(0));
-
         let main_menu_items = vec![
             "Feature Set",
             "Mode",
@@ -125,7 +121,7 @@ impl App {
 
         App {
             config,
-            config_file: None,
+            config_error: None,
             config_file_input: String::new(),
             focus: AppFocus::Menu,
             title_bar_state,
@@ -203,11 +199,8 @@ where
                     | AppFocus::DropContaminantFeaturesInput => {
                         handle_boolean_input(key, app, app.focus)?
                     }
-                    AppFocus::ConfigFileInput => {
-                        handle_config_file_input(key, app)?;
-                    }
-                    AppFocus::ConfigFileSaveInput => {
-                        handle_config_file_save_input(key, app)?;
+                    AppFocus::ConfigFileInput | AppFocus::ConfigFileSaveInput => {
+                        handle_config_file_input(key, app);
                     }
                 }
             }
@@ -630,72 +623,37 @@ fn handle_output_argument_input(key: KeyEvent, app: &mut App) -> Result<(), Box<
     Ok(())
 }
 
-fn handle_config_file_input(key: KeyEvent, app: &mut App) -> Result<(), Box<dyn Error>> {
+fn handle_config_file_input(key: KeyEvent, app: &mut App) {
     match key.code {
-        KeyCode::Char(c) => {
-            app.config_file_input.push(c); // Add character to input
-        }
-        KeyCode::Backspace => {
-            app.config_file_input.pop(); // Remove last character from input
-        }
-        KeyCode::Enter => {
-            // Attempt to load the configuration file
-            if fs::metadata(&app.config_file_input).is_ok() {
-                app.config_file = Some(app.config_file_input.clone());
-                let config = match confy::load_path::<ConfigFile>(app.config_file_input.clone()) {
-                    Ok(config_file) => Config {
-                        config: config_file.config,
-                        output: config_file.output,
-                        command: Commands::Realtime {
-                            interface: String::from("eth0"),
-                            ingress_only: false,
-                            promiscuous: false,
-                        },
-                    },
-                    Err(_) => Config::reset(),
-                };
-                app.config = config;
-                app.focus = AppFocus::Menu;
-            } else {
-                app.focus = AppFocus::Menu;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn handle_config_file_save_input(key: KeyEvent, app: &mut App) -> Result<(), Box<dyn Error>> {
-    match key.code {
-        KeyCode::Char(c) => {
-            app.config_file_input.push(c);
-        }
+        KeyCode::Char(c) => app.config_file_input.push(c),
         KeyCode::Backspace => {
             app.config_file_input.pop();
         }
         KeyCode::Enter => {
-            let config_file_name = app.config_file_input.clone();
-
-            if let Err(e) = confy::store_path(
-                &config_file_name,
-                ConfigFile {
+            let path = &app.config_file_input;
+            let result = match app.focus {
+                AppFocus::ConfigFileSaveInput => ConfigFile {
                     config: app.config.config.clone(),
                     output: app.config.output.clone(),
-                },
-            ) {
-                error!(
-                    "Error saving configuration to file: {} \nError: {} \nPlease try again.",
-                    config_file_name, e
-                );
-            } else {
-                app.config_file = Some(config_file_name);
+                }
+                .save(path),
+                AppFocus::ConfigFileInput if path.is_empty() => Ok(()),
+                AppFocus::ConfigFileInput => ConfigFile::load(path).map(|file| {
+                    app.config.config = file.config;
+                    app.config.output = file.output;
+                }),
+                _ => unreachable!(),
+            };
+            if let Err(error) = result {
+                app.config_error = Some(format!("{error:#}"));
+                return;
             }
-
             app.focus = AppFocus::Menu;
         }
-        _ => {}
+        KeyCode::Esc => app.focus = AppFocus::Menu,
+        _ => return,
     }
-    Ok(())
+    app.config_error = None;
 }
 
 fn ui_main_screen(f: &mut Frame, app: &App) {
@@ -706,13 +664,11 @@ fn ui_main_screen(f: &mut Frame, app: &App) {
     // Render the background block over the entire terminal area
     f.render_widget(background, size);
 
-    if matches!(app.focus, AppFocus::ConfigFileInput) {
-        render_config_file_input(f, app, centered_rect(80, 15, size));
-        return; // Skip the rest of the UI rendering for other elements
-    }
-
-    if matches!(app.focus, AppFocus::ConfigFileSaveInput) {
-        render_config_file_save(f, app, centered_rect(80, 15, size));
+    if matches!(
+        app.focus,
+        AppFocus::ConfigFileInput | AppFocus::ConfigFileSaveInput
+    ) {
+        render_config_file_input(f, app, centered_rect(80, 25, size));
         return;
     }
 
@@ -1310,55 +1266,59 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
 }
 
 fn render_config_file_input(f: &mut Frame, app: &App, area: Rect) {
-    let config_file_input = Paragraph::new(app.config_file_input.as_str())
-        .block(
-            Block::default()
-                .title("Enter Configuration File Path or press ENTER to start clean")
-                .borders(Borders::ALL)
-                .border_style(
-                    Style::default()
-                        .fg(if matches!(app.focus, AppFocus::ConfigFileInput) {
-                            Color::Yellow
-                        } else {
-                            Color::Cyan
-                        })
-                        .add_modifier(Modifier::BOLD),
-                ),
-        )
+    let title = match app.focus {
+        AppFocus::ConfigFileInput => "Load TOML or press Enter for defaults",
+        AppFocus::ConfigFileSaveInput => "Save TOML",
+        _ => unreachable!(),
+    };
+    let mut lines = vec![Line::from(app.config_file_input.as_str())];
+    if let Some(error) = &app.config_error {
+        lines.extend(
+            error
+                .lines()
+                .map(|message| Line::styled(message, Style::default().fg(Color::Red))),
+        );
+    }
+    let input = Paragraph::new(lines)
+        .wrap(ratatui::widgets::Wrap { trim: false })
+        .block(Block::default().title(title).borders(Borders::ALL))
         .style(Style::default().fg(Color::Yellow));
-
-    f.render_widget(config_file_input, area);
-}
-
-fn render_config_file_save(f: &mut Frame, app: &App, area: Rect) {
-    let config_file_save = Paragraph::new(app.config_file_input.as_str())
-        .block(
-            Block::default()
-                .title("Enter Configuration File Path to Save")
-                .borders(Borders::ALL)
-                .border_style(
-                    Style::default()
-                        .fg(if matches!(app.focus, AppFocus::ConfigFileSaveInput) {
-                            Color::Yellow
-                        } else {
-                            Color::Cyan
-                        })
-                        .add_modifier(Modifier::BOLD),
-                ),
-        )
-        .style(Style::default().fg(Color::Yellow));
-
-    f.render_widget(config_file_save, area);
+    f.render_widget(input, area);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{handle_boolean_input, App, AppFocus, Config};
+    use super::{handle_boolean_input, handle_config_file_input, App, AppFocus, Config};
     use crate::args::Commands;
     use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
     fn press(app: &mut App, code: KeyCode) {
         handle_boolean_input(KeyEvent::from(code), app, app.focus).unwrap();
+    }
+
+    #[test]
+    fn loading_a_missing_file_stays_in_the_editor_until_a_valid_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested/settings.toml");
+        let mut app = App::new(Config::default());
+        app.config.output.drop_contaminant_features = true;
+        app.focus = AppFocus::ConfigFileInput;
+        app.config_file_input = path.to_str().unwrap().to_owned();
+        let enter = KeyEvent::from(KeyCode::Enter);
+        handle_config_file_input(enter, &mut app);
+        assert!(app.config_error.is_some());
+        assert_eq!(app.focus, AppFocus::ConfigFileInput);
+        assert!(app.config.output.drop_contaminant_features);
+        assert!(!path.exists());
+        app.focus = AppFocus::ConfigFileSaveInput;
+        handle_config_file_input(enter, &mut app);
+        assert_eq!(app.focus, AppFocus::Menu);
+        assert_eq!(app.config_error, None);
+        app.config.output.drop_contaminant_features = false;
+        app.focus = AppFocus::ConfigFileInput;
+        handle_config_file_input(enter, &mut app);
+        assert_eq!(app.focus, AppFocus::Menu);
+        assert!(app.config.output.drop_contaminant_features);
     }
 
     #[test]

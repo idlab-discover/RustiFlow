@@ -8,6 +8,9 @@ Open the TUI with `rustiflow` or use one settings source before the input,
 e.g. `rustiflow -f rustiflow pcap trace.pcap` or `rustiflow -c config.toml
 realtime eth0 --ingress-only`. [TOML](../config.toml) uses underscore names
 under `[config]` and `[output]`. Always select capture scope on the CLI.
+Missing files and unknown keys fail before output opens. Check old files
+for ignored options, including misspellings of `drop_contaminant_features`.
+The legacy `performance_mode` alias for `packet_graph` remains valid.
 
 * Active and idle timeouts default to 3600 and 120 seconds. Whole seconds
   must exceed the threshold. Sweeps default to 60 seconds. `--early-export`
