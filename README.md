@@ -55,7 +55,9 @@ regular files. Directory entries are unsynced. Pipes and stdout are flushed.
   a warning. A corrupt record or invalid timestamp fails with an offset
   after flushing preceding packets.
 * The first source is forward, except a first SYN-ACK makes its destination
-  forward. Handshake and FIN tracking use wrapping sequence numbers.
+  forward. Handshake detection checks that the peer acknowledges the SYN
+  within its sequence space, including Fast Open data, and the client
+  acknowledges the peer SYN. Sequence numbers can wrap.
   `four_way_fin` includes FIN, FIN-ACK, ACK closes. With simultaneous FINs
   neither ACK covers the other FIN. Later packets start a new flow after
   export. Retransmission tracking retains up to 1,024 merged ranges per
