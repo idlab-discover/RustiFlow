@@ -1,5 +1,4 @@
-//! Retain both full addresses and both family tags in 38 bytes.
-//! Hashing and canonicalization use the original FlowKey unchanged.
+//! Retain both address families. Hash the original canonical key.
 use crate::flow_key::FlowKey;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 

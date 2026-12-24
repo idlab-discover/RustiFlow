@@ -4,17 +4,12 @@ use super::{FlowTable, PacketLookup, Sweep};
 use crate::{packet_features::PacketFeatures, Flow};
 
 const LOOKAHEAD: usize = 3;
-// Bound speculative traffic for large entries. Eleven cache lines cover
-// RustiFlow's key and common measurements through interarrival and window
-// statistics on x86-64, leaving the colder tail to demand loads.
 const PREFETCH_BYTES: usize = 11 * 64;
 
 impl<T: Flow> FlowTable<T> {
     fn stage_lookup(&self, packet: &PacketFeatures) -> PacketLookup {
         let mut lookup = self.packet_lookup(packet);
-        // Probe the compact control bytes only. Comparing keys here would wait
-        // for the very cache miss we want to overlap with earlier updates.
-        // apply_lookup checks the full key and retries on a stale or false hint.
+        // Defer full key comparison to apply_lookup.
         lookup.bucket_hint = self.flow_map.iter_hash_buckets(lookup.hash).next();
         if let Some(entry) = lookup.bucket_hint.and_then(|i| self.flow_map.get_bucket(i)) {
             let address = std::ptr::from_ref(entry).cast::<i8>();
@@ -28,8 +23,7 @@ impl<T: Flow> FlowTable<T> {
     }
 
     pub(super) async fn process_staged_batch(&mut self, packets: &[PacketFeatures], sweep: Sweep) {
-        // Stage packet i + LOOKAHEAD before applying packet i. Only keys and
-        // bucket indices survive a table mutation, never entry references.
+        // Never retain entry references across mutations.
         let mut future = packets.iter();
         let mut pending: [Option<PacketLookup>; LOOKAHEAD] =
             std::array::from_fn(|_| future.next().map(|packet| self.stage_lookup(packet)));
@@ -70,8 +64,7 @@ mod tests {
     async fn export_sequence(staged: bool) -> Vec<(String, FlowExpireCause)> {
         let (sender, mut receiver) = mpsc::channel(32);
         let mut table = FlowTable::<RustiFlow>::new(3, 1, NonZeroU64::new(1), sender, 1);
-        // Fill the initial three usable buckets so the leading miss must grow
-        // the table before any of the remaining hints can be consumed.
+        // Force growth before consuming the hints.
         for flow in 1..=3 {
             table.process_packet(&packet(flow, i64::from(flow))).await;
         }
@@ -87,11 +80,11 @@ mod tests {
             reset,
             reverse,
             packet(1, 20),
-            packet(2, 1_000_003), // early export and scheduled sweep
-            packet(3, 2_000_004), // sweep removes the hinted flow before this hit
+            packet(2, 1_000_003),
+            packet(3, 2_000_004),
             packet(3, 2_000_005),
-            packet(4, 2_000_020), // idle expiration without a sweep
-            packet(1, 2_100_000), // final pending lookup
+            packet(4, 2_000_020),
+            packet(1, 2_100_000),
         ];
         if staged {
             table.process_staged_batch(&batch, Sweep::PerPacket).await;
@@ -117,7 +110,6 @@ mod tests {
         let second = packet(2, 1);
         table.process_packet(&first).await;
         let wrong_slot = table.stage_lookup(&first).bucket_hint.unwrap();
-        // Force a partial hash match even with a random per-table seed.
         let mut lookup = table.packet_lookup(&second);
         lookup.bucket_hint = Some(wrong_slot);
         table.apply_lookup(&second, lookup, []).await;
@@ -142,8 +134,7 @@ mod tests {
         let (sender, mut receiver) = mpsc::channel(4);
         let mut table = FlowTable::<RustiFlow>::new(60, 2, None, sender, 1);
         table.staged_lookup = true;
-        // A shard-local scan at five seconds would split flow 1 before
-        // its late packet. Offline sweeps arrive as separate messages.
+        // A local sweep would split flow 1 before its late packet.
         table
             .process_offline_batch(&[packet(1, 0), packet(2, 5_000_000), packet(1, 500_000)])
             .await;

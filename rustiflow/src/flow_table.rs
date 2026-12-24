@@ -33,8 +33,7 @@ mod staged_lookup;
 #[cfg(feature = "experiment-deadline-index")]
 use deadline_index::{DeadlineBucket, DeadlineIndex};
 
-/// Keep draining the remaining shards after a failure so their writers can
-/// finalize. A panic or cancellation must invalidate the packet count.
+/// Drain every shard for finalization. Any failed join invalidates the total.
 pub(crate) async fn finish_shard_workers(mut workers: JoinSet<u64>) -> anyhow::Result<u64> {
     let mut processed = 0;
     let mut failure = None;
@@ -64,9 +63,6 @@ enum FlowUpdate {
     Terminated,
 }
 
-/// A tracked flow, stored under its canonical biflow key.
-/// Keep the orientation with the key. A hit can then check direction without
-/// loading the far end of a large entry.
 #[repr(C)]
 #[cfg_attr(
     all(feature = "dense-biflow", feature = "staged-flow-lookup"),
@@ -75,10 +71,8 @@ enum FlowUpdate {
 struct FlowEntry<T> {
     #[cfg(feature = "staged-flow-lookup")]
     key: StoredKey,
-    /// Orientation of the initiator inferred at creation; packets with the same
-    /// orientation travel in the flow's forward direction.
+    /// Forward relative to the canonical key.
     forward_orientation: KeyOrientation,
-    /// First arrival, advanced by whole intervals after each early export.
     early_export_boundary_us: i64,
     #[cfg(feature = "experiment-deadline-index")]
     deadline_bucket: Option<DeadlineBucket>,
@@ -121,8 +115,8 @@ pub struct FlowTable<T> {
     idle_timeout: u64,
     early_export_us: Option<u64>,
     output: ShardOutput<T>,
-    next_check_time_us: Option<i64>, // Track the next time we check for flow expirations
-    expiration_check_interval_us: i64, // Check for expired flows every x seconds
+    next_check_time_us: Option<i64>,
+    expiration_check_interval_us: i64,
 }
 
 impl<T> FlowTable<T>
@@ -154,7 +148,7 @@ where
             deadlines: DeadlineIndex::default(),
             active_timeout,
             idle_timeout,
-            // An interval wider than the timestamp domain is unreachable.
+            // Overflow makes the interval unreachable.
             early_export_us: early_export.and_then(|seconds| seconds.get().checked_mul(1_000_000)),
             output: output.into(),
             next_check_time_us: None,
@@ -162,7 +156,6 @@ where
         }
     }
 
-    /// Avoid moving large flow entries while a hardware receive queue fills.
     #[cfg(all(feature = "verbs-ingress", target_os = "linux"))]
     pub(crate) fn reserve_flows(&mut self, additional: usize) -> anyhow::Result<()> {
         #[cfg(not(feature = "staged-flow-lookup"))]
@@ -176,17 +169,13 @@ where
         Ok(())
     }
 
-    /// Processes a packet (either IPv4 or IPv6) and updates the flow map.
-    ///
-    /// Both directions of a biflow share one canonical map entry.
     pub async fn process_packet(&mut self, packet: &PacketFeatures) {
-        // Check if enough virtual time has passed to trigger flow expiration checks
         self.check_and_export_expired_flows(packet.timestamp_us)
             .await;
         self.process_packet_without_expiration_scan(packet).await;
     }
 
-    /// Processes a packet when the caller schedules expiration scans separately.
+    /// The caller schedules expiration.
     pub(crate) async fn process_packet_without_expiration_scan(&mut self, packet: &PacketFeatures) {
         let lookup = self.packet_lookup(packet);
         self.apply_lookup(packet, lookup, []).await;
@@ -209,9 +198,6 @@ where
         mut packets: &'p [PacketFeatures],
         sweep: Sweep,
     ) -> &'p [PacketFeatures] {
-        // A queue dominated by one flow often delivers long runs of
-        // adjacent packets for the same key. Keep their table entry live
-        // until a key change, export or scheduled sweep.
         while let [first, second, ..] = packets {
             let lookup = self.packet_lookup(first);
             if lookup.key != second.flow_key_value().canonical() {
@@ -232,7 +218,7 @@ where
         packets
     }
 
-    /// Offline workers receive explicit capture-clock sweeps between batches.
+    /// Offline sweeps arrive separately between batches.
     pub(crate) async fn process_offline_batch(&mut self, packets: &[PacketFeatures]) {
         let packets = self.process_runs(packets, Sweep::External).await;
         #[cfg(all(
@@ -249,7 +235,7 @@ where
         }
     }
 
-    /// Processes one already ordered realtime shard batch.
+    /// Requires an ordered shard batch.
     #[cfg(target_os = "linux")]
     pub(crate) async fn process_batch(
         &mut self,
@@ -288,9 +274,7 @@ where
         }
     }
 
-    /// Reuse an occupied entry for adjacent packets of either direction.
-    /// The caller checks the first sweep boundary. An empty array of
-    /// successors specializes this to a single update for ordinary lookups.
+    /// Check the first sweep boundary before reusing this entry.
     async fn apply_lookup<'a>(
         &mut self,
         mut packet: &'a PacketFeatures,
@@ -307,8 +291,7 @@ where
             bucket_hint,
             ..
         } = lookup;
-        // An earlier packet or expiration sweep may have moved or removed the
-        // entry. Validate the hinted slot against the full key before using it.
+        // Sweeps and growth can invalidate hints. Recheck the full key.
         #[cfg(feature = "staged-flow-lookup")]
         let valid_hint = bucket_hint.filter(|&index| {
             self.flow_map
@@ -355,8 +338,7 @@ where
                 let update =
                     Self::apply_packet_to_flow(entry, packet, is_forward, self.early_export_us);
 
-                // A late packet can move the active deadline into an earlier
-                // bucket or bring a previously unreachable deadline into range.
+                // Late packets can advance deadlines or bring them into range.
                 #[cfg(feature = "experiment-deadline-index")]
                 if earlier_start && !matches!(update, FlowUpdate::Terminated) {
                     let next_bucket = entry
@@ -375,17 +357,13 @@ where
                         let Some(next) = following.next() else {
                             break;
                         };
-                        // Offline workers receive explicit sweeps and
-                        // never schedule one from the next packet.
                         if self
                             .next_check_time_us
                             .is_some_and(|t| next.timestamp_us >= t)
                         {
                             break;
                         }
-                        // The occupied entry is already canonical. A match
-                        // in either direction saves sorting the endpoints.
-                        // Equal endpoints always take the first branch.
+                        // Equal endpoints are canonical.
                         let key = next.flow_key_value();
                         let direction = if key == biflow_key {
                             KeyOrientation::Canonical
@@ -423,14 +401,13 @@ where
         consumed
     }
 
-    /// Create a flow for the given packet and insert it unless it terminated immediately.
     async fn create_and_insert_flow(&mut self, packet: &PacketFeatures, lookup: PacketLookup) {
         let PacketLookup {
             key: biflow_key,
             orientation,
             ..
         } = lookup;
-        // A first SYN-ACK identifies the responder even if its SYN is still queued.
+        // An initial SYN-ACK identifies the responder.
         let packet_key = packet.flow_key_value();
         let is_forward =
             !(packet.protocol == 6 && packet.has_flag(SYN_FLAG) && packet.has_flag(ACK_FLAG));
@@ -484,7 +461,6 @@ where
                 .map(DeadlineBucket::containing);
             self.deadlines.insert(biflow_key, entry.deadline_bucket);
         }
-        // The authoritative lookup found a miss or removed the expired entry.
         #[cfg(not(feature = "staged-flow-lookup"))]
         self.flow_map.insert(biflow_key, entry);
         #[cfg(feature = "staged-flow-lookup")]
@@ -496,12 +472,7 @@ where
         }
     }
 
-    /// Applies a packet to a flow and decides whether it terminated the flow or
-    /// reached the flow's next early-export boundary.
-    ///
-    /// Early exports are cumulative snapshots of the flow so far, closed like a
-    /// final export but with cause `None`. Only packets trigger them, so a flow
-    /// that goes quiet gets no further snapshots until it expires.
+    /// Only packets trigger cumulative snapshots. Close the copy with cause `None`.
     fn apply_packet_to_flow(
         entry: &mut FlowEntry<T>,
         packet: &PacketFeatures,
@@ -519,8 +490,7 @@ where
             return FlowUpdate::Active;
         }
 
-        // A late packet can move the flow's minimum timestamp. Keep the
-        // original schedule and skip any boundaries crossed in silence.
+        // Skip quiet intervals without moving the schedule for late packets.
         entry.early_export_boundary_us = packet
             .timestamp_us
             .saturating_sub_unsigned(elapsed_us % interval_us);
@@ -537,10 +507,8 @@ where
         snapshot
     }
 
-    /// Export all flows in the flow map in order of first packet arrival.
+    /// Flush in ascending first-timestamp order within this shard.
     pub async fn export_all_flows(&mut self, timestamp_us: i64) {
-        // Sort small (timestamp, key) pairs rather than the flows themselves, so
-        // each flow is moved exactly once, out of the map for export.
         let mut export_order: Vec<_> = self
             .entries()
             .map(|(key, entry)| (entry.flow.get_first_timestamp_us(), key))
@@ -556,7 +524,6 @@ where
         self.output.flush().await;
     }
 
-    /// Checks if enough time has passed to trigger flow expiration checks and exports expired flows.
     async fn check_and_export_expired_flows(&mut self, current_time_us: i64) {
         if self
             .next_check_time_us
@@ -571,9 +538,6 @@ where
         }
     }
 
-    /// Close and take expired entries during the scan. The table already
-    /// has the matching bucket, so a sweep needs neither a key buffer nor
-    /// another lookup per expired flow.
     #[cfg(not(feature = "experiment-deadline-index"))]
     pub async fn export_expired_flows(&mut self, timestamp_us: i64) {
         let close_if_expired = |entry: &mut FlowEntry<T>| {
@@ -615,7 +579,7 @@ where
     }
 
     pub async fn publish_offline_watermark(&self, timestamp_us: i64) {
-        // Expiration works in whole seconds with a strict greater-than test.
+        // Strict whole-second expiry adds one second.
         let delay = self.active_timeout.min(self.idle_timeout).saturating_add(1);
         let delay_us = i64::try_from(delay.saturating_mul(1_000_000)).unwrap_or(i64::MAX);
         self.output
@@ -652,8 +616,7 @@ where
                     return Some((key, cause));
                 }
 
-                // Ordinary updates can push the idle deadline later. Refresh
-                // it lazily here. Earlier starts are handled at packet time.
+                // Later deadlines can wait for a sweep. Earlier ones require immediate rescheduling.
                 let next_bucket = entry
                     .flow
                     .expiration_deadline_us(self.active_timeout, self.idle_timeout)

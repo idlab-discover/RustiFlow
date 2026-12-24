@@ -1,5 +1,3 @@
-//! Orders endpoints in pairs while preserving the order of the input packets.
-
 #[cfg(target_arch = "x86_64")]
 mod avx2;
 

@@ -11,9 +11,7 @@ impl DeadlineBucket {
     }
 }
 
-/// One key per scheduled flow, bucketed by a lower bound on its deadline.
-/// The bucket containing the check timestamp is eligible for exact checks too.
-/// This keeps expiry precise at arbitrary sweep times and after clock jumps.
+/// Buckets bound deadlines from below. Check the current bucket too.
 #[derive(Default)]
 pub(super) struct DeadlineIndex {
     buckets: BTreeMap<DeadlineBucket, HashSet<FlowKey, FlowKeyHashBuilder>>,

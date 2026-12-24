@@ -5,7 +5,7 @@ use std::{
 
 use crate::{flow_key::KeyOrientation, packet_features::PacketFeatures};
 
-/// Expects a result slot for each packet. Only call on CPUs with AVX2.
+/// Requires AVX2 and one output slot per packet.
 #[target_feature(enable = "avx2")]
 pub(super) fn orientations(packets: &[PacketFeatures], output: &mut [KeyOrientation]) {
     let (pairs, tail) = packets.as_chunks::<2>();
@@ -14,7 +14,6 @@ pub(super) fn orientations(packets: &[PacketFeatures], output: &mut [KeyOrientat
         if let (Some((first_src, first_dst)), Some((second_src, second_dst))) =
             (addresses(first), addresses(second))
         {
-            // Each address occupies one 128-bit lane.
             let src: __m256i = zerocopy::transmute!([first_src, second_src]);
             let dst: __m256i = zerocopy::transmute!([first_dst, second_dst]);
 
@@ -53,7 +52,7 @@ fn orientation(packet: &PacketFeatures, differences: u16, src_greater: u16) -> K
     let reversed = if differences == 0 {
         packet.source_port > packet.destination_port
     } else {
-        // Address octet zero is the least significant mask bit.
+        // Mask bit zero represents the first octet.
         src_greater & (1 << differences.trailing_zeros()) != 0
     };
     if reversed {
@@ -91,8 +90,6 @@ mod tests {
             }
         };
 
-        // Exercise each possible first differing IPv6 octet, an opposing
-        // later difference, unsigned ordering and the address-equality tie.
         let base = [127; 16];
         let v6 = IpAddr::from(Ipv6Addr::from(base));
         for index in 0..16 {
