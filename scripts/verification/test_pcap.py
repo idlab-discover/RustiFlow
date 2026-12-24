@@ -15,6 +15,7 @@ from math import isclose
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from scripts.verification.domains import trace_bytes, traces
 from scripts.verification.features import expected
 from scripts.verification.traffic import BWD, FWD, ICMP, ICMPV6, TCP, UDP, Flow, Packet, capture
 
@@ -88,6 +89,9 @@ def mixed():
 
 
 def cases():
+    for name, flows, records in traces():
+        yield name, trace_bytes(records), flows, []
+
     sessions = mixed()
     for kind in ("pcap", "fcs", "pcapng"):
         yield kind, capture(sessions, kind), sessions, []
@@ -195,6 +199,24 @@ class PcapOracle(unittest.TestCase):
                 for got, want in zip(actual, wanted, strict=True):
                     with self.subTest(flow=key(want)):
                         self.assertEqual(differences(got, want), {})
+
+    def test_inputs(self):
+        layout = {}
+        for case, _, records in traces():
+            layout[case] = tuple(
+                sum(lane == n and p.direction == direction for lane, _, p in records)
+                for n, direction in product((0, 1), (FWD, BWD))
+            )
+        self.assertEqual(
+            layout,
+            {
+                "independent-0": (23, 13, 0, 0),
+                "independent-1": (0, 0, 23, 15),
+                "asymmetric": (23, 0, 0, 13),
+                "striped": (14, 5, 9, 8),
+                "mirrored": (10, 4, 10, 4),
+            },
+        )
 
     def test_csv(self):
         self.compare("csv", read_csv)

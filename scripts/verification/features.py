@@ -86,9 +86,9 @@ def expected(flow, clean=False):
     row.update(
         protocol=flow.protocol,
         ip_version=flow.version,
-        source_ip_scope="private",
-        destination_ip_scope="private",
-        path_locality="private",
+        source_ip_scope=flow.ip_scope,
+        destination_ip_scope=flow.ip_scope,
+        path_locality=flow.locality,
         flow_duration_us=duration,
         flow_expire_cause=flow.cause,
         tcp_handshake_completed=int(flow.handshake),

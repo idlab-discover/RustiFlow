@@ -35,6 +35,9 @@ class Flow:
     handshake: bool = False
     close: str = "none"
 
+    ip_scope = "private"
+    locality = "private"
+
     @property
     def addresses(self):
         return {4: ("10.42.0.91", "10.42.0.1"), 6: ("fd42::91", "fd42::1")}[self.version]
