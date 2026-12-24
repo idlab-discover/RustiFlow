@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Measure isolated RustiFlow stages on one Linux CPU. Requires Python 3.10+ and DuckDB.
+"""Time independent one-core stages on Linux with Python 3.10+ and DuckDB.
 
-Run from the repository root. JSON lines include a warmup (run zero) and raw timings.
-The parser cycles over checksummed first frames. Steady updates reuse decoded templates
-in round-robin flow order. Lookup probes resident keys, update uses consecutive states,
-and batch processes real 64-packet chunks. Scan keeps all flows. Expire closes and
-enqueues all flows on idle timeout. Finalize only closes the consecutive states.
-csv_fields times projection into memory. Both writers take the same finalized rows,
-including setup, queues and file close without fsync. Tail starts after the last send.
+Run from the repository root. JSON run zero is warmup. Parse cycles through
+checksummed frames. Round-robin updates use decoded templates. Lookup hits
+resident keys. Batch uses 64 packets. Scan retains flows, expire enqueues
+idle flows and finalize only closes state. csv_fields projects into memory.
+Writer time includes setup through close, including regular-file sync in
+current builds. Tail begins after the last send. Default scratch is tmpfs.
 """
 
 import argparse
