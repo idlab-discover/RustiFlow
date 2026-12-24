@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Measure split-host Ethernet delivery on an isolated, directly cabled link."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
 import json
@@ -59,7 +59,11 @@ def counters(raw):
     return {name: int(value) for name, value in
             re.findall(r"^\s*(\w+): (\d+)$", raw, re.M)
             if name.endswith("_phy") or PRIORITY_DISCARD.fullmatch(name)
-            or name in ("rx_packets", "tx_packets", "rx_out_of_buffer", "rx_steer_missed_packets")}
+            or re.fullmatch(r"(?:rx|tx)_vport_(?:uni|multi|broad)cast_(?:packets|bytes)", name)
+            or re.fullmatch(r"rx_prio\d+_discards", name)
+            or name in ("rx_packets", "tx_packets", "rx_out_of_buffer", "rx_steer_missed_packets",
+                        "rx_global_pause_duration", "tx_global_pause_duration",
+                        "outbound_pci_stalled_rd_events", "outbound_pci_stalled_wr_events")}
 
 
 def delta(before, after):
@@ -322,6 +326,24 @@ def send(case):
                 counters=delta(before, after), reports=reports)
 
 
+@contextmanager
+def sender_lock(case, root=Path("/run")):
+    """pktgen controls the entire namespace. Verbs owns one interface."""
+    verbs = case.get("verbs_flows")
+    interface = case["tx"]
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", interface):
+        raise ValueError("invalid interface")
+    with ExitStack() as stack:
+        def acquire(name, mode):
+            lock = stack.enter_context((root / name).open("a"))
+            fcntl.flock(lock, mode | fcntl.LOCK_NB)
+
+        acquire("rustiflow-pktgen.lock", fcntl.LOCK_SH if verbs else fcntl.LOCK_EX)
+        if verbs:
+            acquire(f"rustiflow-verbs-{interface}.lock", fcntl.LOCK_EX)
+        yield
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--cpus"]:
         queues = len(list((NET / sys.argv[2] / "queues").glob("tx-*")))
@@ -329,8 +351,8 @@ if __name__ == "__main__":
     elif sys.argv[1:2] == ["--send"]:
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
         signal.signal(signal.SIGHUP, lambda *_: sys.exit(129))
-        with open("/run/rustiflow-pktgen.lock", "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            print(json.dumps(send(json.loads(sys.argv[2]))))
+        case = json.loads(sys.argv[2])
+        with sender_lock(case):
+            print(json.dumps(send(case)))
     else:
         sys.exit("Use benchmark.py to run Tier 2 trials")
