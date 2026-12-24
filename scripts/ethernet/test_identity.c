@@ -103,6 +103,22 @@ static void integrity(void) {
     assert(!summarize(stdout));
 }
 
+static void check_payload_tails(void) {
+    for (unsigned len = 8; len <= 128; len++) {
+        struct segment s = {42 + len, 0, 1, 1, TH_ACK};
+        unsigned n = build_frame(packet, (struct ether_header){0}, MIXED_STREAMS, 0, s);
+        tag_payload(packet, 0, s, len, n);
+        uint64_t tag = (UINT64_C(1) << 63) | len;
+        uint8_t *body = packet + 42;
+        assert(valid_body(body, n, tag));
+        for (unsigned i = 8; i < len; i++) {
+            body[i] ^= 1;
+            assert(!valid_body(body, n, tag));
+            body[i] ^= 1;
+        }
+    }
+}
+
 static void ordering(void) {
     setup(1, 9, 0);
     assert(read_targets("RFTX1 1 0 9\n4 5 388 485\n"));
@@ -124,6 +140,7 @@ int main(void) {
     sessions(32, NO_OPTIONS, 1, stdout);
     gaps();
     integrity();
+    check_payload_tails();
     ordering();
     setup(524291, 5, 0);
     for (unsigned id = 524287; id <= 524290; id++) {

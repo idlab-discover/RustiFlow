@@ -64,15 +64,24 @@ static int valid_checksum(uint32_t sum) {
     return sum == 65535;
 }
 
+static uint64_t payload_word(uint64_t tag, unsigned index) {
+    uint64_t x = tag + index * UINT64_C(0x9e3779b97f4a7c15);
+    x = (x ^ (x >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+    x = (x ^ (x >> 27)) * UINT64_C(0x94d049bb133111eb);
+    return htobe64(x ^ (x >> 31));
+}
+
 static int valid_body(const uint8_t *data, unsigned len, uint64_t tag) {
-    for (unsigned i = 8; i < len; i += 8) {
-        tag += UINT64_C(0x9e3779b97f4a7c15);
-        uint64_t x = (tag ^ (tag >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
-        x = (x ^ (x >> 27)) * UINT64_C(0x94d049bb133111eb);
-        x = htobe64(x ^ (x >> 31));
-        if (memcmp(data + i, &x, len - i < 8 ? len - i : 8)) return 0;
+    uint64_t differences = 0;
+    for (unsigned i = 1; i < len / 8; i++) {
+        uint64_t received;
+        memcpy(&received, data + i * 8, 8);
+        differences |= received ^ payload_word(tag, i);
     }
-    return 1;
+    if (differences) return 0;
+    if (!(len % 8)) return 1;
+    uint64_t tail = payload_word(tag, len / 8);
+    return !memcmp(data + len / 8 * 8, &tail, len % 8);
 }
 
 // Two direction bits for each ordinal. A tuple can span queues if symmetric
