@@ -110,8 +110,13 @@ mv -f -- "$root/share/rustiflow/INSTALLED.sha256.tmp.$$" "$root/share/rustiflow/
 version=$(sed -n 's/^version=//p' "$bundle/MANIFEST")
 echo "Installed RustiFlow $version into $root"
 if [ -z "$destdir" ]; then
+    echo "Run \"$prefix/bin/rustiflow\" --help or read $prefix/share/doc/rustiflow/README.md"
+    case $prefix in
+        /usr|/usr/local) ;;
+        *) exit 0 ;;
+    esac
     cat <<EOF
-To run realtime capture as a service on an interface such as eth0:
+For systemd, replace eth0 with your capture interface and review the settings before starting.
   sudo install -D -m 0644 $prefix/share/rustiflow/config.toml.example /etc/rustiflow/eth0.toml
   sudo systemctl daemon-reload
   sudo systemctl enable --now rustiflow@eth0.service

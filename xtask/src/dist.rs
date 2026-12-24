@@ -212,6 +212,31 @@ impl Provenance {
     }
 }
 
+// The release build context omits docs/ and figures/. Keep usage local and
+// point optional source and reference links at the upstream tree.
+fn installed_guide(readme: &str) -> anyhow::Result<String> {
+    let (_, usage) = readme
+        .split_once("\n## Quick start\n")
+        .context("README.md is missing the Quick start section")?;
+    let (usage, _) = usage
+        .split_once("\n## Installing a release\n")
+        .context("README.md is missing the end of the usage guide")?;
+    let mut usage = usage.replace("](config.toml)", "](../../rustiflow/config.toml.example)");
+    for dir in ["docs", "rustiflow"] {
+        usage = usage.replace(
+            &format!("]({dir}/"),
+            &format!("](https://github.com/idlab-discover/RustiFlow/blob/main/{dir}/"),
+        );
+    }
+    Ok(format!(
+        "# RustiFlow\n\n\
+         Choose your own capture file and interface. For the TOML example,\n\
+         copy the linked settings file to `config.toml`.\n\n\
+         ## Quick start\n{usage}\n\
+         [Service environment example](../../rustiflow/environment.example) · [License](LICENSE)\n"
+    ))
+}
+
 fn stage(bundle: &Path) -> Result<(), anyhow::Error> {
     let ebpf_ipv4 = format!("target/{EBPF_TARGET}/release/rustiflow-ebpf-ipv4");
     let ebpf_ipv6 = format!("target/{EBPF_TARGET}/release/rustiflow-ebpf-ipv6");
@@ -239,7 +264,6 @@ fn stage(bundle: &Path) -> Result<(), anyhow::Error> {
             0o644,
         ),
         ("LICENSE", "share/doc/rustiflow/LICENSE", 0o644),
-        ("README.md", "share/doc/rustiflow/README.md", 0o644),
         ("packaging/install.sh", "install.sh", 0o755),
     ];
 
@@ -252,6 +276,10 @@ fn stage(bundle: &Path) -> Result<(), anyhow::Error> {
             .with_context(|| format!("failed to copy {source} into the bundle"))?;
         set_mode(&target, mode)?;
     }
+    let guide = bundle.join("share/doc/rustiflow/README.md");
+    let readme = fs::read_to_string("README.md").context("reading README.md")?;
+    fs::write(&guide, installed_guide(&readme)?).context("writing the installed usage guide")?;
+    set_mode(&guide, 0o644)?;
     for dir in [
         "",
         "bin",
@@ -390,5 +418,27 @@ mod tests {
     #[test]
     fn bundle_name_includes_version_and_platform() {
         assert_eq!(bundle_name("1.2.3"), "rustiflow-1.2.3-x86_64-linux");
+    }
+
+    #[test]
+    fn installed_guide_needs_only_packaged_files() {
+        let guide = installed_guide(include_str!("../../README.md")).unwrap();
+        let local: Vec<_> = guide
+            .split("](")
+            .skip(1)
+            .map(|link| link.split_once(')').unwrap().0)
+            .filter(|target| !target.starts_with("https://"))
+            .collect();
+        assert_eq!(
+            local,
+            [
+                "../../rustiflow/config.toml.example",
+                "../../rustiflow/environment.example",
+                "LICENSE",
+            ]
+        );
+        assert!(guide.contains("rustiflow -f rustiflow pcap"));
+        assert!(guide.contains("## Flow semantics"));
+        assert!(!guide.contains("cargo build"));
     }
 }
