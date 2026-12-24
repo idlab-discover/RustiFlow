@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 clap = { version = "4.5.0", features = ["derive"] }
 serde = { version = "1.0.196", features = ["derive"] }
+serde_json = "1"
 common = { path = "../common" }
 zerocopy = { workspace = true, features = ["simd"] }
 anyhow = "1"

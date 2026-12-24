@@ -1,5 +1,5 @@
 use anyhow::Context;
-use clap::{ArgGroup, Args, Parser, Subcommand};
+use clap::{error::ErrorKind, ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use std::{
     fmt,
@@ -22,65 +22,117 @@ const fn default_expiration_check_interval() -> u64 {
 #[clap(author, version, about)]
 #[clap(group(ArgGroup::new("cli_group").multiple(true)))]
 pub struct Cli {
+    #[clap(flatten)]
+    pub settings: Settings,
+    #[clap(subcommand)]
+    pub command: CliCommand,
+}
+
+#[derive(Debug, Args)]
+pub struct Settings {
     /// Load TOML instead of global flags
     #[clap(long, short = 'c', conflicts_with = "cli_group")]
-    pub config_file: Option<String>,
+    config_file: Option<String>,
 
-    /// Feature set (required without TOML)
-    #[clap(
-        long,
-        short,
-        group = "cli_group",
-        required_unless_present = "config_file"
-    )]
-    pub features: Option<FlowType>,
+    /// Feature set for capture or replay (required without TOML)
+    #[clap(long, short, group = "cli_group")]
+    features: Option<FlowType>,
 
     /// Flow lifetime limit in seconds
     #[clap(long, default_value_t = default_active_timeout(), group = "cli_group")]
-    pub active_timeout: u64,
+    active_timeout: u64,
 
     /// Inactivity limit in seconds
     #[clap(long, default_value_t = default_idle_timeout(), group = "cli_group")]
-    pub idle_timeout: u64,
+    idle_timeout: u64,
 
     /// Packet-triggered cumulative snapshots every N seconds (1 ≤ N < active timeout, cause None)
     #[clap(long, group = "cli_group")]
-    pub early_export: Option<NonZeroU64>,
+    early_export: Option<NonZeroU64>,
 
     /// Seconds between expiration scans
     #[clap(long, default_value_t = default_expiration_check_interval(), group = "cli_group")]
-    pub expiration_check_interval: u64,
+    expiration_check_interval: u64,
 
     /// Flow workers (default 5 for pcap, 12 otherwise, capped by available CPUs)
     #[clap(long, group = "cli_group")]
-    pub threads: Option<u8>,
+    threads: Option<u8>,
 
     /// Export format
     #[clap(long, short, group = "cli_group", default_value = "parquet")]
-    pub output: ExportMethodType,
+    output: ExportMethodType,
 
     /// Output file. Explicit paths can overwrite existing files
     #[clap(long, group = "cli_group")]
-    pub export_path: Option<String>,
+    export_path: Option<String>,
 
     /// Numbered files with a soft size limit in MiB
     #[clap(long, group = "cli_group")]
-    pub rotate_mib: Option<NonZeroU64>,
+    rotate_mib: Option<NonZeroU64>,
 
     /// Show a realtime packet graph during file export
     #[clap(long = "packet-graph", alias = "performance-mode", group = "cli_group", action = clap::ArgAction::SetTrue)]
-    pub packet_graph: bool,
+    packet_graph: bool,
 
     /// Add CSV or console column names
     #[clap(long, action = clap::ArgAction::SetTrue, group = "cli_group")]
-    pub header: bool,
+    header: bool,
 
     /// Omit raw identifiers from flow exports
     #[clap(long, action = clap::ArgAction::SetTrue, group = "cli_group")]
-    pub drop_contaminant_features: bool,
+    drop_contaminant_features: bool,
+}
 
-    #[clap(subcommand)]
-    pub command: CliCommand,
+impl Settings {
+    pub fn load(self) -> anyhow::Result<ConfigFile> {
+        if let Some(path) = self.config_file {
+            return ConfigFile::load(&path);
+        }
+        Ok(ConfigFile {
+            config: ExportConfig {
+                features: self.features.context("missing feature set")?,
+                active_timeout: self.active_timeout,
+                idle_timeout: self.idle_timeout,
+                early_export: self.early_export,
+                threads: self.threads,
+                expiration_check_interval: self.expiration_check_interval,
+            },
+            output: OutputConfig {
+                output: self.output,
+                export_path: self.export_path,
+                rotate_mib: self.rotate_mib,
+                header: self.header,
+                drop_contaminant_features: self.drop_contaminant_features,
+                packet_graph: self.packet_graph,
+                inputs: Vec::new(),
+            },
+        })
+    }
+}
+
+impl Cli {
+    pub fn from_args<I, S>(args: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<std::ffi::OsString> + Clone,
+    {
+        let mut command = Self::command();
+        let mut matches = command.try_get_matches_from_mut(args)?;
+        if matches.subcommand_name() == Some("inspect") {
+            if matches.contains_id("config_file") || matches.contains_id("cli_group") {
+                return Err(command.error(
+                    ErrorKind::ArgumentConflict,
+                    "inspect does not use capture settings",
+                ));
+            }
+        } else if !matches.contains_id("config_file") && !matches.contains_id("features") {
+            return Err(command.error(
+                ErrorKind::MissingRequiredArgument,
+                "specify --features or --config-file for capture and replay",
+            ));
+        }
+        Self::from_arg_matches_mut(&mut matches)
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Subcommand, Clone, PartialEq, Eq)]
@@ -107,6 +159,15 @@ pub enum Commands {
 
 #[derive(Debug, Subcommand)]
 pub enum CliCommand {
+    /// List Linux interfaces and capture capabilities without starting capture
+    Inspect {
+        /// Restrict discovery to these interfaces
+        interfaces: Vec<String>,
+        /// Print machine-readable inventory
+        #[arg(long)]
+        json: bool,
+    },
+
     #[clap(flatten)]
     Capture(Commands),
 
@@ -307,11 +368,11 @@ impl Default for ConfigFile {
 #[cfg(test)]
 mod tests {
     use super::{Cli, CliCommand, Commands, FlowType};
-    use clap::{error::ErrorKind, Parser, ValueEnum};
+    use clap::{error::ErrorKind, ValueEnum};
     use serde::Deserialize;
 
     fn parse_capture_command(args: &[&str]) -> Commands {
-        let cli = Cli::try_parse_from(
+        let cli = Cli::from_args(
             ["rustiflow", "-f", "basic", "-o", "print"]
                 .iter()
                 .chain(args),
@@ -319,7 +380,9 @@ mod tests {
         .unwrap();
         match cli.command {
             CliCommand::Capture(command) => command,
-            CliCommand::ReplayBench(_) => panic!("expected a capture command"),
+            CliCommand::ReplayBench(_) | CliCommand::Inspect { .. } => {
+                panic!("expected a capture command")
+            }
         }
     }
 
@@ -389,7 +452,7 @@ mod tests {
                 .chain(option)
                 .chain(["pcap", "file"]);
             assert_eq!(
-                Cli::try_parse_from(args).unwrap_err().kind(),
+                Cli::from_args(args).unwrap_err().kind(),
                 ErrorKind::ArgumentConflict
             );
         }
@@ -402,7 +465,7 @@ mod tests {
             vec!["rustiflow", "-o", "print", "pcap", "input.pcap"],
         ] {
             assert_eq!(
-                Cli::try_parse_from(args).unwrap_err().kind(),
+                Cli::from_args(args).unwrap_err().kind(),
                 ErrorKind::MissingRequiredArgument
             );
         }
@@ -419,7 +482,31 @@ mod tests {
                 "input.pcap",
             ],
         ] {
-            assert!(Cli::try_parse_from(args).is_ok());
+            assert!(Cli::from_args(args).is_ok());
+        }
+    }
+
+    #[test]
+    fn inspect_takes_only_selection_and_display_options() {
+        let cli = Cli::from_args(["rustiflow", "inspect", "p1", "--json", "p0"]).unwrap();
+        let CliCommand::Inspect { interfaces, json } = cli.command else {
+            panic!("expected inspection")
+        };
+        assert_eq!(
+            (interfaces, json),
+            (vec!["p1".to_owned(), "p0".to_owned()], true)
+        );
+        for flag in [
+            vec!["-c", "missing"],
+            vec!["-o", "parquet"],
+            vec!["--header"],
+            vec!["-f", "basic"],
+        ] {
+            let args = ["rustiflow"].into_iter().chain(flag).chain(["inspect"]);
+            assert_eq!(
+                Cli::from_args(args).unwrap_err().kind(),
+                ErrorKind::ArgumentConflict
+            );
         }
     }
 }

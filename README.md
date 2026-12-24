@@ -10,6 +10,7 @@ interfaces. Use a [release](#installing-a-release) or [build from source](#devel
 ```bash
 rustiflow -f rustiflow pcap trace.pcap
 rustiflow -f basic -o csv --header --export-path flows.csv pcap trace.pcap
+rustiflow inspect
 sudo rustiflow -f rustiflow --rotate-mib 256 realtime eth0 --ingress-only
 ```
 
@@ -73,6 +74,11 @@ regular files. Directory entries are unsynced. Pipes and stdout are flushed.
   cause is `None`. Use only the final row when adding packet counts.
 
 ## Realtime capture
+
+On Linux, `rustiflow inspect --json` lists visible interfaces and build
+options without opening a capture or output. Pass names to restrict discovery,
+for example `rustiflow inspect eth0 eth1`. RX and TX are kernel queue counts.
+A matching RDMA port and clock do not guarantee direct queue support.
 
 Linux TC/eBPF observes ingress and egress by default. Use root or
 `CAP_BPF`, `CAP_NET_ADMIN` and `CAP_PERFMON`. For mirrored traffic add

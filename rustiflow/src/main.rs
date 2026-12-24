@@ -5,6 +5,8 @@ mod flow_table;
 #[cfg(target_os = "linux")]
 mod flow_tui;
 mod flows;
+#[cfg(target_os = "linux")]
+mod interfaces;
 mod output;
 mod packet_features;
 mod pcap;
@@ -34,7 +36,6 @@ use crate::realtime::{handle_realtime, replay_bench};
 use args::{
     Cli, CliCommand, Commands, ConfigFile, ExportConfig, FlowType, OutputConfig, ReplayBenchArgs,
 };
-use clap::Parser;
 use flows::{
     basic_flow::BasicFlow, cidds_flow::CiddsFlow, custom_flow::CustomFlow, flow::Flow,
     nf_flow::NfFlow, unsw_nb15_flow::UnswNb15Flow,
@@ -67,35 +68,19 @@ async fn main() -> anyhow::Result<()> {
             std::process::exit(1);
         }
     } else {
-        let cli = Cli::parse();
-
-        let (config, output) = if let Some(path) = cli.config_file {
-            let file = ConfigFile::load(&path)?;
-            (file.config, file.output)
-        } else {
-            (
-                ExportConfig {
-                    features: cli.features.unwrap(),
-                    active_timeout: cli.active_timeout,
-                    idle_timeout: cli.idle_timeout,
-                    early_export: cli.early_export,
-                    threads: cli.threads,
-                    expiration_check_interval: cli.expiration_check_interval,
-                },
-                OutputConfig {
-                    output: cli.output,
-                    export_path: cli.export_path,
-                    rotate_mib: cli.rotate_mib,
-                    header: cli.header,
-                    drop_contaminant_features: cli.drop_contaminant_features,
-                    packet_graph: cli.packet_graph,
-                    inputs: Vec::new(),
-                },
-            )
-        };
-
+        let cli = Cli::from_args(std::env::args_os()).unwrap_or_else(|e| e.exit());
         match cli.command {
+            CliCommand::Inspect { interfaces, json } => {
+                #[cfg(target_os = "linux")]
+                return interfaces::inspect(interfaces, json);
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let _ = (interfaces, json);
+                    anyhow::bail!("interface discovery requires Linux")
+                }
+            }
             CliCommand::Capture(command) => {
+                let ConfigFile { config, output } = cli.settings.load()?;
                 run_with_config(Config {
                     config,
                     output,
@@ -104,6 +89,7 @@ async fn main() -> anyhow::Result<()> {
                 .await?
             }
             CliCommand::ReplayBench(replay_args) => {
+                let ConfigFile { config, output } = cli.settings.load()?;
                 run_replay_bench(config, output, replay_args).await?
             }
         }
