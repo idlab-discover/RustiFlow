@@ -250,7 +250,7 @@ def send_verbs(case):
     stats = ["ethtool", "-S", case["tx"]]
     before = counters(subprocess.check_output(stats, text=True))
     timeout = case["seconds"] + 20
-    if case.get("duplex"):
+    if case.get("duplex") or case.get("synchronized"):
         # The child inherits the SSH input stream. Only the controller can
         # release its barrier after both machines report readiness.
         with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True,

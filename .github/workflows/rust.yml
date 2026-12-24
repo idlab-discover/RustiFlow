@@ -19,7 +19,7 @@ jobs:
 
     - name: Check Tier 2 benchmark logic offline
       working-directory: scripts/ethernet
-      run: python3 -B -m unittest test_calibrate test_benchmark
+      run: python3 -B -m unittest test_calibrate test_benchmark test_senders test_parallel
 
     # rust-toolchain.toml files pin the userspace stable and eBPF nightly
     # toolchains; install exactly those instead of a floating channel.

@@ -37,6 +37,34 @@ root="target/tier2-$(date -u +%Y%m%dT%H%M%SZ)"
 
 The smoke run and reference run use the same path. Choose a rate within both ports' limits. Use `--binary NAME` for another build already in the receiver directory. For isolated generator checks, add `--calibrate-only`. After the campaign, unload pktgen with `ssh "$SENDER" sudo -n modprobe -r pktgen` if you loaded it.
 
+## Concurrent independent links
+
+Use a single sender host and a single receiver host. Verify peer MACs and
+management isolation first. Deploy matching scripts and rebuild the verbs
+sender. Give each link its own TX, RX, sender link-local address (or `-`),
+sender CPUs, receiver polling CPUs and receiver helper CPUs. Choose disjoint
+sets within each host. Each receiver uses its own flow table and output,
+so identical tuples remain independent.
+
+```bash
+python3 -B scripts/ethernet/parallel.py --sender "$SENDER" --receiver "$RECEIVER" \
+  --workdir "$WORKDIR" --size 1518 --rate 100 --seconds 30 --calibration-seconds 5 \
+  --verbs-flows 10000 --verbs-empw --verbs-striding 1048576x64 --require-complete \
+  --lane "$TX0" "$RX0" "$PRIME0" 0,1 0,1 2 \
+  --lane "$TX1" "$RX1" "$PRIME1" 3,4 3,4 5 --out report/benchmarks/pair
+```
+
+Rate is per link. The aggregate divides physical RX bytes including FCS
+plus 20 byte-times per frame by the span from earliest sender start to
+last completion. Inspect skew, overlap, `requested`, `generated`, `sent`,
+`completed` and per-lane counters. Ordered completions retire whole batches.
+They cannot establish Ethernet delivery. `complete` enforces the per-lane
+export checks. `exact_stage_counts` additionally requires equal raw counts
+at virtual and physical ports, capture and processing, so even background
+frames can make it false. Neither proves packet identity. The receiver
+times file and directory fsync separately after shutdown and hashes each
+export. Preserve failed trials and investigate differences before qualifying.
+
 ## Defaults and workload
 
 Each of three repetitions starts with a five-second capture-off calibration. A passing calibration triggers another five-second trial with the same sender settings and full-feature ingress capture to CSV. `--prime` sends one reverse ping before each window. Both windows have independent load checks. Use `--seconds` for longer runs and `--repeat` for additional pairs.

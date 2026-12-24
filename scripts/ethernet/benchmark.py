@@ -248,6 +248,10 @@ def csv_visibility(samples, log, size):
 
 
 def receive(case):
+    if mask := case.get("receiver_mask"):
+        if not os.sched_getaffinity(0).issuperset(mask):
+            raise ValueError("receiver CPU mask exceeds allowed CPUs")
+        os.sched_setaffinity(0, mask)
     work = Path(__file__).resolve().parent
     os.environ["RUSTIFLOW_EBPF_DIR"] = str(work)
     if case.get("runtime_workers"):
@@ -319,10 +323,20 @@ def receive(case):
             if bounds["upper_us"] < latency["max_age_us"]:
                 raise RuntimeError("group bound below observed sample")
             summary["age_bounds"] = bounds
-    if projection == "parquet":
+    if case.get("synchronized"):
+        start = time.monotonic()
+        with export_path(args).open("rb") as file:
+            os.fsync(file.fileno())
+        directory = os.open(args.out, os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+        summary["sync_seconds"] = time.monotonic() - start
+    if projection == "parquet" or case.get("synchronized"):
         with export_path(args).open("rb") as file:
             summary["export_sha256"] = hashlib.file_digest(file, "sha256").hexdigest()
-    else:
+    if projection != "parquet":
         summary.update(csv_summary(export_path(args), case.get("verbs_flows"),
                                    case.get("verbs_profile", "udp"), args.active_timeout,
                                    case.get("verbs_session_packets") or SESSION_PACKETS,

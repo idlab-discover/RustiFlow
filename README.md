@@ -440,6 +440,8 @@ end-to-end capture and reprocesses it with the local checkout.
 
 ### Benchmarking
 
+For multiple dedicated links, use the [independent receiver benchmark](docs/ethernet-gauntlet.md#concurrent-independent-links).
+
 | Tier | Environment | Use |
 | --- | --- | --- |
 | 1 · Local | CPU-limited replay and veth, or home NICs up to 1 Gb/s | [Development and profiling](docs/profiling/README.md), [local campaigns](docs/benchmark-history.md) |
