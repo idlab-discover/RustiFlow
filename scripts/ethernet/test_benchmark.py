@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, call, patch
 
 from benchmark import (age_summary, campaign, csv_visibility, latency_summary, ordering_summary, parse_args,
                        place_receiver, prepare, refresh_prime, sample_csv, send_load, striding_summary,
-                       synchronized_senders, trial, watch_csv)
+                       summarize, synchronized_senders, trial, watch_csv)
 
 
 class BenchmarkTest(unittest.TestCase):
@@ -675,15 +675,19 @@ class BenchmarkTest(unittest.TestCase):
     @patch("benchmark.capture")
     def test_equal_totals_cannot_mask_tuple_mismatch(self, capture, query, assess):
         case = dict(prime=None, receiver="r", sender="s", rx="eth1", worker="helper",
-                    seconds=1, verbs_flows=2)
-        query.side_effect = ["", '{"sent": 100, "counts_sha256": "expected"}', ""]
+                    seconds=1, verbs_flows=2, size="min", rate=1, cpus=[2])
+        tx = dict(seconds=1, requested=1488095, generated=100, completed=100, sent=100,
+                  counts_sha256="expected", completion_events=10, post_batch=10,
+                  start_ns=0, finish_ns=10**9, drain_ns=0,
+                  workers=[dict(cpu=2, sent=100, completed=100, drain_ns=0)])
+        query.side_effect = ["", json.dumps(tx), ""]
         capture.return_value = nullcontext(dict(exported=100, csv_packets=100, matched=100,
                                                 submitted=100, ring_dropped=0, counts_sha256="wrong"))
         assess.return_value = dict(qualified=True, buffer_misses=0)
         with patch("builtins.print"):
             result = trial(case, self.args.out, live=True)
-        self.assertEqual((result["coverage"], result["reconciled"], result["per_flow_match"],
-                          result["complete"]), (1, True, False, False))
+        self.assertEqual((result["qualified"], result["coverage"], result["reconciled"],
+                          result["per_flow_match"], result["complete"]), (True, 1, True, False, False))
 
     @patch("benchmark.ssh")
     def test_duplex_barrier_keeps_result_after_done(self, ssh):
@@ -727,14 +731,61 @@ class BenchmarkTest(unittest.TestCase):
         for peer in peers:
             peer.communicate.assert_called_once()
 
+    def test_delivery_does_not_replace_worker_completion_evidence(self):
+        case = dict(rate=1, size="min", seconds=1, cpus=[2, 4], verbs_flows=1)
+        n = 1_488_128
+        worker = dict(cpu=2, sent=n // 2, completed=n // 2, drain_ns=76)
+        workers = [worker, dict(worker, cpu=4, drain_ns=67)]
+        tx = dict(seconds=1, sent=n, generated=n, completed=n, errors=0,
+                  requested=1_488_095, workers=workers, post_batch=32,
+                  completion_events=n // 32, start_ns=100, finish_ns=1000000100, drain_ns=76,
+                  counters=dict(tx_packets_phy=n), counts_sha256="expected")
+        rx = dict(rx_packets_phy=n, rx_bytes_phy=64*n, rx_packets=n, rx_out_of_buffer=0,
+                  rx_64_bytes_phy=n)
+        metrics = dict(exported=n, csv_packets=n, processed_packets=n, received_frames=n,
+                       port_buffer_misses=0, counts_sha256="expected")
+        self.args.out.mkdir()
+        with patch("builtins.print"):
+            passed = summarize(case, self.args.out, tx, rx, metrics)
+            self.assertTrue(passed["complete"])
+            for key, value in [("completed", n-32), ("completion_events", 1), ("post_batch", 0),
+                               ("generated", n+1), ("requested", n), ("workers", []),
+                               ("workers", workers[::-1]), ("drain_ns", 28),
+                               ("finish_ns", 10), ("start_ns", 1_000_100),
+                               ("workers", [dict(worker, completed=0), workers[1]])]:
+                with self.subTest(key=key, value=value):
+                    result = summarize(case, self.args.out, dict(tx, **{key: value}), rx, metrics)
+                    self.assertFalse(result["complete"])
+                    self.assertIn("inconsistent verbs completion evidence", result["issues"])
+                    self.assertFalse(summarize(case, self.args.out, dict(tx, **{key: value}), rx,
+                                               None)["qualified"])
+            for key in ("workers", "completion_events", "completed", "requested", "drain_ns"):
+                partial = tx.copy()
+                del partial[key]
+                self.assertFalse(summarize(case, self.args.out, partial, rx, metrics)["complete"])
+
+    def test_control_frames_use_a_wire_byte_request(self):
+        from benchmark import completed_transmission
+        case = dict(rate=1, size="mix-364", seconds=2, cpus=[0], verbs_profile="mixed-sessions")
+        tx = dict(seconds=2, generated=32, sent=32, completed=32, post_batch=32,
+                  workers=[dict(cpu=0, sent=32, completed=32, drain_ns=0)], drain_ns=0,
+                  start_ns=0, finish_ns=2*10**9, completion_events=1, requested=None,
+                  requested_wire_bytes=325521*384*2)
+        self.assertTrue(completed_transmission(case, tx))
+        for change in (dict(requested=32), dict(requested_wire_bytes=250000000)):
+            self.assertFalse(completed_transmission(case, dict(tx, **change)))
+
     @patch("benchmark.capture")
     @patch("benchmark.synchronized_senders")
     def test_duplex_uses_peer_receiver_and_one_interval(self, sync, capture):
         case = dict(duplex=True, prime=None, sender="a", receiver="b", tx="eth1", rx="eth2",
                     tx_mac="m1", rx_mac="m2", tx_mbps=200000, rx_mbps=200000,
-                    seconds=10, rate=1, size="min", verbs_flows=1)
-        a, b = 14810000, 14945000
+                    seconds=10, rate=1, size="min", verbs_flows=1, cpus=[2])
+        a, b = 14810016, 14880960
         tx = [dict(sent=n, counts_sha256=str(n), seconds=10, errors=0,
+                   generated=n, completed=n, requested=14880950, post_batch=32,
+                   completion_events=n // 32, start_ns=0, finish_ns=10**10, drain_ns=23,
+                   workers=[dict(cpu=2, sent=n, completed=n, drain_ns=23)],
                    counters=dict(tx_packets_phy=n, rx_packets_phy=m, rx_bytes_phy=64 * m,
                                  rx_64_bytes_phy=m, rx_packets=m, rx_out_of_buffer=0))
               for n, m in [(a, b), (b, a)]]

@@ -575,8 +575,13 @@ int main(int argc, char **argv) {
         metrics = dict(processed_packets=100, csv_packets=100, received_frames=100,
                        exported=100, port_buffer_misses=0, counts_sha256="same", payload_sha256="a")
         with patch("builtins.print"):
-            result = summarize(dict(verbs_profile="mixed-streams", verbs_flows=4), self.directory,
-                               dict(sent=100, counts_sha256="same", payload_sha256="b"),
-                               dict(rx_packets_phy=100), metrics)
+            case = dict(verbs_profile="mixed-streams", verbs_flows=4, cpus=[2],
+                        seconds=1, rate=1, size="min")
+            tx = dict(seconds=1, requested=1488095, generated=100, completed=100, sent=100,
+                      counts_sha256="same", payload_sha256="b", completion_events=10,
+                      post_batch=10, start_ns=0, finish_ns=10**9, drain_ns=0,
+                      workers=[dict(cpu=2, sent=100, completed=100, drain_ns=0)])
+            result = summarize(case, self.directory, tx, dict(rx_packets_phy=100), metrics)
+        self.assertTrue(result["qualified"])
         self.assertEqual((result["coverage"], result["reconciled"], result["payload_match"],
                           result["per_flow_match"], result["complete"]), (1, True, False, False, False))

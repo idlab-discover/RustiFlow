@@ -23,7 +23,7 @@ import time
 from calibrate import (SESSION_PACKETS, STREAM_PROFILES, assess, counters, delta, port_sample,
                        tuple_digest, verbs_device, wire_intervals)
 from gauntlet import (NET, SIZES, capture_summary, export_path, frame_mix, member_path, open_member,
-                      rotation_size, series_paths, start_capture, stream_archive, write_json)
+                      rotation_size, series_paths, start_capture, stream_archive, target_pps, write_json)
 
 MAX_VERBS_FLOWS = 1_000_000
 
@@ -717,8 +717,40 @@ def save_intervals(recordings):
         write_json(out / "wire-intervals.json", wire_intervals(samples))
 
 
+def completed_transmission(case, tx):
+    """Check paced demand, ordered CQ completions and every worker before qualifying a window."""
+    try:
+        batch = tx["post_batch"]
+        workers = tx["workers"]
+        sent = tx["sent"]
+        elapsed = tx["finish_ns"] - tx["start_ns"]
+        if not (workers and [w["cpu"] for w in workers] == case["cpus"]
+                and 0 < sent == tx["completed"] == tx["generated"]
+                and 0 < batch and tx["completion_events"] * batch == sent
+                and all(0 < w["sent"] == w["completed"] and w["sent"] % batch == 0
+                        and 0 <= w["drain_ns"] <= elapsed for w in workers)
+                and sum(w["sent"] for w in workers) == sent
+                and max(w["drain_ns"] for w in workers) == tx["drain_ns"]
+                and elapsed >= case["seconds"] * 1_000_000_000
+                and round(tx["seconds"] * 1_000_000_000) == elapsed):
+            return False
+        pps = target_pps(case["rate"], case["size"])
+        if case.get("verbs_profile") == "mixed-sessions":
+            hundred = sum((length + 20) * weight for length, weight in frame_mix(case["size"]))
+            return (tx["requested"] is None
+                    and tx["requested_wire_bytes"] == (pps * hundred // 100) * case["seconds"])
+        return tx["requested"] == pps * case["seconds"]
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
 def summarize(case, out, tx, rx, metrics, refresh=None):
     summary = assess(case, tx, rx)
+    if case.get("verbs_flows"):
+        summary["tx_complete"] = completed_transmission(case, tx)
+        if not summary["tx_complete"]:
+            summary["issues"].append("inconsistent verbs completion evidence")
+            summary["qualified"] = False
     if refresh is not None and not refresh["ok"]:
         summary["issues"].append("reverse prime refresh failed or finished late")
         summary["qualified"] = False
