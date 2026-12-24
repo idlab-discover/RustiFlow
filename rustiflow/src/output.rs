@@ -50,6 +50,7 @@ pub enum ShardOutput<T> {
     Channel(mpsc::Sender<T>),
     Parquet(parquet::Shard<T>),
     QueuedParquet(parquet::Queued<T>),
+    Closed,
 }
 
 impl<T> From<mpsc::Sender<T>> for ShardOutput<T> {
@@ -60,19 +61,17 @@ impl<T> From<mpsc::Sender<T>> for ShardOutput<T> {
 
 impl<T: Flow> ShardOutput<T> {
     pub async fn export(&mut self, flow: T) {
-        match self {
-            Self::Channel(sender) => {
-                if sender.send(flow).await.is_err() {
-                    error!("Failed to send flow: export channel is closed");
-                }
-            }
-            Self::Parquet(shard) => shard.export(&flow).await,
-            Self::QueuedParquet(queue) => queue.export(flow).await,
-            Self::Shared { messages, .. } => {
-                if messages.send(Message::Flow(flow)).await.is_err() {
-                    error!("Failed to send flow: export channel is closed");
-                }
-            }
+        let closed = match self {
+            Self::Channel(sender) => sender.send(flow).await.is_err(),
+            Self::Shared { messages, .. } => messages.send(Message::Flow(flow)).await.is_err(),
+            Self::Parquet(shard) => return shard.export(&flow).await,
+            Self::QueuedParquet(queue) => return queue.export(flow).await,
+            Self::Closed => return,
+        };
+        if closed {
+            // Report once per shard. The writer returns the underlying error.
+            *self = Self::Closed;
+            error!("Failed to send flow: export channel is closed");
         }
     }
 
@@ -95,7 +94,7 @@ impl<T: Flow> ShardOutput<T> {
         match self {
             Self::Parquet(shard) => shard.flush().await,
             Self::QueuedParquet(queue) => queue.flush().await,
-            Self::Shared { .. } | Self::Channel(_) => {}
+            Self::Shared { .. } | Self::Channel(_) | Self::Closed => {}
         }
     }
 }
@@ -351,6 +350,19 @@ mod tests {
         let file = File::from(std::os::fd::OwnedFd::from(writer));
         file.sync_output().unwrap();
         drop(reader);
+    }
+
+    #[tokio::test]
+    async fn a_shard_releases_a_closed_channel_after_one_failure() {
+        let (sender, receiver) = mpsc::channel(1);
+        let channel = sender.downgrade();
+        let mut shard = ShardOutput::from(sender);
+        drop(receiver);
+        let ip = std::net::Ipv4Addr::LOCALHOST.into();
+        shard
+            .export(BasicFlow::new(None, ip, 9, ip, 13, 17, 0))
+            .await;
+        assert!(channel.upgrade().is_none());
     }
 
     #[tokio::test]
