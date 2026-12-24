@@ -15,6 +15,7 @@ use log::error;
 use std::{
     fs::File,
     io::{BufWriter, Write},
+    sync::{Arc, Mutex},
     time::Instant,
 };
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -35,6 +36,7 @@ pub enum FlowExporter<T> {
         clean: bool,
         chunks: mpsc::Sender<String>,
         queue_capacity: usize,
+        encoders: Arc<Mutex<Vec<JoinHandle<()>>>>,
     },
 }
 
@@ -117,7 +119,7 @@ impl<T: Flow> FlowSink<T> for mpsc::Sender<T> {
 
 impl<T: Flow> FlowSink<T> for FlowExporter<T> {
     fn shard_output(&self) -> ShardOutput<T> {
-        let (clean, chunk_sender, capacity) = match self {
+        let (clean, chunk_sender, capacity, encoders) = match self {
             Self::Shared(messages) => {
                 return ShardOutput::Shared {
                     messages: messages.clone(),
@@ -129,11 +131,12 @@ impl<T: Flow> FlowSink<T> for FlowExporter<T> {
                 clean,
                 chunks,
                 queue_capacity,
-            } => (*clean, chunks.clone(), *queue_capacity),
+                encoders,
+            } => (*clean, chunks.clone(), *queue_capacity, encoders),
         };
         let (flow_sender, mut flow_receiver) = mpsc::channel::<T>(capacity);
 
-        tokio::spawn(async move {
+        let encoder = tokio::spawn(async move {
             let mut flows = Vec::with_capacity(ENCODER_FLOW_BATCH);
             let mut chunk = String::with_capacity(ENCODED_CHUNK_BYTES);
 
@@ -167,6 +170,7 @@ impl<T: Flow> FlowSink<T> for FlowExporter<T> {
             }
         });
 
+        encoders.lock().unwrap().push(encoder);
         flow_sender.into()
     }
 
@@ -269,6 +273,8 @@ fn spawn_writer<T: Flow>(
         writeln!(writer, "{headers}")?;
     }
     let (chunks, mut receiver) = mpsc::channel::<String>(ENCODED_CHUNK_QUEUE_CAPACITY);
+    let encoders = Arc::new(Mutex::new(Vec::<JoinHandle<()>>::new()));
+    let tasks = Arc::clone(&encoders);
     let task = tokio::task::spawn_blocking(move || {
         while let Some(rows) = receiver.blocking_recv() {
             // A GPU failure may have cancelled a projection inside this
@@ -287,6 +293,13 @@ fn spawn_writer<T: Flow>(
             }
             export_profile::record_write(start.elapsed());
         }
+        // A cancelled or panicking encoder also closes its channel. Check every
+        // shard after draining so no encoder is blocked on a full chunk queue.
+        let runtime = tokio::runtime::Handle::current();
+        let tasks = std::mem::take(&mut *tasks.lock().unwrap());
+        for encoder in tasks {
+            runtime.block_on(encoder).context("text encoder failed")?;
+        }
         writer.flush()?;
         Ok(())
     });
@@ -295,6 +308,7 @@ fn spawn_writer<T: Flow>(
             clean,
             chunks,
             queue_capacity,
+            encoders,
         },
         task,
     ))
@@ -305,6 +319,38 @@ mod tests {
     use super::*;
     use crate::flows::basic_flow::BasicFlow;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn cancelled_text_encoder_invalidates_the_export() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let config = OutputConfig {
+            output: ExportMethodType::Csv,
+            export_path: Some(file.path().to_str().unwrap().to_owned()),
+            ..OutputConfig::default()
+        };
+        let (exporter, writer) = spawn_writer::<BasicFlow>(config).unwrap();
+        // Queue one valid row, then cancel its encoder before its first poll.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut shard = {
+            let _guard = runtime.enter();
+            exporter.shard_output()
+        };
+        let ip = std::net::Ipv4Addr::LOCALHOST.into();
+        shard
+            .export(BasicFlow::new(None, ip, 9, ip, 13, 17, 0))
+            .await;
+        drop(shard);
+        drop(exporter);
+        runtime.shutdown_background();
+
+        let error = writer.await.unwrap().unwrap_err();
+        assert!(error
+            .downcast_ref::<tokio::task::JoinError>()
+            .unwrap()
+            .is_cancelled());
+    }
 
     #[tokio::test]
     async fn quiet_csv_writer_publishes_partial_chunks_before_shutdown() {
