@@ -1,260 +1,84 @@
-![banner](figures/banner.jpg)
+![RustiFlow](figures/banner.jpg)
 
-# RustiFlow: network flow feature extraction
+# RustiFlow
 
-RustiFlow reconstructs bidirectional network flows and extracts per-flow
-features for intrusion detection research and dataset generation. It reads
-pcap and pcapng files offline. On Linux it can also capture live traffic
-through eBPF classifiers built with [Aya](https://aya-rs.dev/). Both modes feed
-the same flow table, so their flow semantics match.
-
-<a href="https://github.com/idlab-discover/RustiFlow/actions">![Badge displaying GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/idlab-discover/RustiFlow/rust.yml?logo=github)</a>
-<a href="https://idlab-discover.github.io/RustiFlow"> ![Badge linking to the project documentation website](https://img.shields.io/website?url=https%3A%2F%2Fidlab-discover.github.io%2FRustiFlow&label=Documentation)</a> <a href="https://github.com/idlab-discover/RustiFlow/blob/main/LICENSE"> ![GitHub license](https://img.shields.io/github/license/idlab-discover/RustiFlow) </a>
-![Ubuntu 24](https://img.shields.io/badge/Tested%20on%20ubuntu-purple?logo=ubuntu)
-
-![Animated image showing network flows](figures/flows.gif)
+Extract bidirectional flow features from pcap, pcapng or live Linux
+interfaces. Use a [release](#installing-a-release) or [build from source](#development).
 
 ## Quick start
 
-After installing the [build prerequisites](#prerequisites), run
-`cargo build --release` and use `target/release/rustiflow`. The standard
-build needs no feature flags. Realtime capture requires Linux and capture
-privileges. The examples below assume the binary is on your PATH.
-
 ```bash
-rustiflow -f rustiflow pcap trace.pcap                            # writes output.parquet
-rustiflow -f rustiflow -o csv --header pcap trace.pcap           # writes output.csv
-sudo rustiflow -f rustiflow realtime eth0                        # Ctrl-C flushes and finalizes
-rustiflow -c config.toml pcap trace.pcap                          # settings from a config file
-rustiflow                                                         # interactive TUI
+rustiflow -f rustiflow pcap trace.pcap
+rustiflow -f basic -o csv --header --export-path flows.csv pcap trace.pcap
+sudo rustiflow -f rustiflow --rotate-mib 256 realtime eth0 --ingress-only
+rustiflow -c config.toml pcap trace.pcap
 ```
 
-See the [configuration guide](docs/configuration.md) for deployment choices and advanced settings.
+Open the settings editor with `rustiflow` or see `rustiflow --help`.
+Use [TOML](config.toml) in place of global CLI settings. Capture options
+follow the command. See [configuration and resource limits](docs/configuration.md).
 
 ## Feature sets
 
-Select a set with `-f`. See the [wiki](https://github.com/idlab-discover/RustiFlow/wiki)
-for the individual features.
-
-| Set | Columns | Notes |
+| `-f` | Columns | Contents |
 | --- | ---: | --- |
-| `basic` | 10 | Flow key, timestamps, duration, and expiration cause |
+| `basic` | 10 | Key, timestamps, duration and expiration |
+| `rustiflow` | 203 | Full set including TCP quality, retransmissions and IP context |
 | `cic` | 100 | CICFlowMeter-style |
 | `cidds` | 10 | CIDDS-style |
 | `nfstream` | 71 | NFStream-inspired |
-| `unsw-nb15` | 47 | [UNSW-NB15-inspired](docs/unsw-nb15.md) |
-| `rustiflow` | 203 | Everything, including TCP quality signals (duplicate ACKs, zero windows, close style), retransmissions, and IP version, scope, and path locality |
-| `custom` | — | Your own; start from [`custom_flow.rs`](rustiflow/src/flows/custom_flow.rs) |
+| `unsw-nb15` | 47 | [UNSW-NB15](docs/unsw-nb15.md), including offline plaintext HTTP and FTP metadata |
+| `custom` | — | [Define your own](rustiflow/src/flows/custom_flow.rs) |
 
-`--drop-contaminant-features` removes raw identifiers such as exact IPs and
-ports, so a model cannot learn shortcuts from them.
-
-### UNSW-NB15
-
-```bash
-rustiflow -f unsw-nb15 -o csv --header --export-path unsw.csv pcap trace.pcap
-```
-
-Use `features = "UnswNb15"` in TOML. The profile exports the 47 feature
-columns from the full dataset schema. The clean projection has 39 columns.
-Offline capture provides HTTP and FTP metadata for supported plaintext
-sessions. Live capture provides connection history and header-derived fields.
-See the [feature definitions and compatibility notes](docs/unsw-nb15.md).
+`--drop-contaminant-features` excludes raw identifiers. See the
+[feature reference](https://github.com/idlab-discover/RustiFlow/wiki).
 
 ## Output
 
-| `-o` | Result |
-| --- | --- |
-| `parquet` (default) | Typed, Snappy-compressed Apache Parquet. Without `--export-path` it writes `output.parquet` and refuses to overwrite an existing one. An explicit path is overwritten. |
-| `csv` | Defaults to `output.csv` with the same overwrite rules as Parquet. Add `--header` for a header row. |
-| `print` | Console output. `--header` applies. |
+Default Snappy Parquet uses UTC microsecond timestamps. CSV and `-o print`
+accept `--header`. The implicit `output.parquet` and `output.csv` paths
+protect existing files. **Explicit paths can overwrite files.**
+[Rotation](docs/configuration.md#file-rotation) publishes numbered members
+after complete chunks, for example `flows.000001.parquet`. The size target
+is approximate. Use a fresh series on a filesystem with hard links.
 
-On success RustiFlow flushes and syncs regular output files after all encoders
-finish. This includes the Parquet footer. It does not publish by atomic rename
-or sync the parent directory. Check the exit status before using an output.
-Failures can leave readable partial files. Pipes and stdout are only flushed.
-
-Parquet embeds the feature names and types, even for empty captures. Fields
-shown as UTC dates in CSV are UTC microsecond timestamps in Parquet. Sorted
-offline exports are deterministic across runs and thread counts.
-
-## Command-line reference
-
-`rustiflow --help` and `rustiflow <command> --help` give the full text.
-
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `-f, --features` | required without `-c` | Feature set |
-| `-c, --config-file` | | Load settings from a TOML file |
-| `--active-timeout` | 3600 s | Maximum flow lifetime |
-| `--idle-timeout` | 120 s | Maximum gap without packets |
-| `--early-export N` | off | Cumulative snapshot every N s per flow; see [Early export](#early-export) |
-| `--expiration-check-interval` | 60 s | How often the flow table is swept |
-| `--threads` | realtime 12, pcap 5 | Flow-table workers, capped at the logical CPU count |
-| `-o, --output` | `parquet` | `parquet`, `csv`, or `print` |
-| `--export-path` | `output.parquet` or `output.csv` | Output file |
-| `--header` | off | Header row for CSV and console output |
-| `--drop-contaminant-features` | off | Omit raw identifiers |
-| `--packet-graph` | off | Live packet graph during realtime file exports |
-
-Commands:
-
-- `pcap <path>` reads a classic pcap or pcapng file.
-- `realtime <interface> [--ingress-only] [--promiscuous]` captures live traffic.
-- `replay-bench` measures the [realtime userspace pipeline](#benchmarking-and-profiling).
+Check exit status before consuming files. Failure can leave readable
+partial results. Success includes footer completion and file sync for
+regular files. Directory entries are unsynced. Pipes and stdout are flushed.
 
 ## Flow semantics
 
-### Packet coverage
-
-| Layer | Offline pcap | Realtime eBPF |
-| --- | --- | --- |
-| Link | Ethernet, Linux cooked capture, 802.1Q VLAN | Ethernet |
-| Network | IPv4, IPv6 with extension headers | IPv4, IPv6 with extension headers |
-| Transport | TCP, UDP, ICMP, ICMPv6 | TCP, UDP, ICMP, ICMPv6 |
-
-Both modes skip non-initial IPv4 and IPv6 fragments, which lack a transport
-header. Initial fragments are used, and nothing is reassembled. IPv6 ESP is
-skipped because its payload is encrypted. Timestamp and packet-length sources
-can differ slightly between offline and realtime input.
-
-### Capture files
-
-RustiFlow reads files with a pure-Rust reader and reproduces libpcap's default
-microsecond behavior. A file that ends inside a record is read up to that
-record, with a warning. A corrupt record, an invalid timestamp fraction, or an
-out-of-range timestamp stops the read with an error naming the file offset.
-RustiFlow finishes exporting earlier packets and exits with a nonzero status
-on a read error. A successful read requires all flow workers to finish and
-their combined packet count to match the number of decoded packets.
-
-### TCP lifecycle
-
-- A flow first seen as a SYN-ACK takes that packet's destination as the
-  forward endpoint. Otherwise the first packet's source is forward.
-- Handshake and FIN acknowledgments tolerate reordering, using wrapping TCP
-  sequence arithmetic.
-- `four_way_fin` includes three-segment closes (FIN, FIN|ACK, ACK).
-  `simultaneous_fin` requires both FINs to carry ACKs that do not cover the
-  peer's FIN.
-- Packets that arrive after a flow was exported start a new flow, so observed
-  packet counts are preserved. This includes retransmitted FINs.
-- On TCP termination or reset, RustiFlow and CIC include the terminating
-  packet, the last active interval and any final qualifying bulk in the
-  exported record. Earlier versions could omit that interval and bulk.
-- Retransmission counters keep at most 1,024 merged sequence ranges per
-  direction and evict the lowest first. Retransmissions that overlap only
-  evicted history can be missed. This is not full stream reassembly.
-
-### Timing
-
-- Durations use the earliest and latest observed timestamps.
-- IATs follow processing order against a nondecreasing reference. A late packet
-  adds a zero interval. Chronological order is not reconstructed.
-- Idle periods are gaps above five seconds between packets of the same flow.
-  Trailing silence before expiration or shutdown is not counted.
-- Bulks need at least four nonzero-length packets, and a gap of more than one
-  second ends one. Durations are fractional milliseconds and rates are bytes
-  per second. A bulk with identical timestamps exports a rate of zero, which
-  shows up as a positive bulk count with zero duration.
-- These rules apply to both offline and realtime input.
-
-### Early export
-
-`--early-export N` emits cumulative snapshots of long-lived flows before their
-final row:
-
-- Snapshots follow a fixed schedule at N, 2N and subsequent intervals
-  after the first packet received for that flow. A late packet can change
-  the reported start time without shifting this schedule. The first packet
-  at or after a boundary triggers one snapshot, even after several quiet
-  intervals.
-- Each snapshot is closed like a final row but has `flow_expire_cause` `None`.
-  The flow stays open, and its final row repeats everything.
-- `N` must be at least 1 and smaller than `--active-timeout`.
+* Ethernet IPv4 and IPv6 with TCP, UDP, ICMP and ICMPv6. Offline also reads
+  Linux cooked and 802.1Q frames. Skip noninitial fragments and IPv6 ESP.
+  No reassembly. Capture length and clock sources depend on the input.
+* Offline timestamps use microseconds. An incomplete final record gives
+  a warning. A corrupt record or invalid timestamp fails with an offset
+  after flushing preceding packets.
+* The first source is forward, except a first SYN-ACK makes its destination
+  forward. Handshake and FIN tracking use wrapping sequence numbers.
+  `four_way_fin` includes FIN, FIN-ACK, ACK closes. With simultaneous FINs
+  neither ACK covers the other FIN. Later packets start a new flow after
+  export. Retransmission tracking retains up to 1,024 merged ranges per
+  direction and evicts the lowest first.
+* Duration spans the earliest and latest packet. A late packet adds a zero
+  interarrival interval against a nondecreasing clock. Idle periods require
+  gaps over five seconds between packets. Bulks require four nonempty packets
+  with gaps at most one second. Zero-duration bulks report zero rate.
+* `--early-export N` emits one cumulative snapshot on the first packet
+  crossing one or more N-second boundaries since first arrival. Snapshot
+  cause is `None`. Use only the final row when adding packet counts.
 
 ## Realtime capture
 
-Realtime capture is Linux-only and needs root or `CAP_BPF`, `CAP_NET_ADMIN` and
-`CAP_PERFMON`. It attaches tc classifiers for ingress and, unless
-`--ingress-only` is given, egress. It detaches them on exit.
+Linux TC/eBPF observes ingress and egress by default. Use root or
+`CAP_BPF`, `CAP_NET_ADMIN` and `CAP_PERFMON`. For mirrored traffic add
+`--promiscuous` with `CAP_NET_RAW`. The packet socket releases membership
+at exit. Ctrl-C detaches hooks, drains queues and finalizes files.
 
-![RustiFlow Architecture Realtime](figures/realtime.png)
-
-Ctrl-C detaches the capture hooks, drains queued events, and finalizes the
-export. A busy capture can take time to finish writing. RustiFlow reports an
-error if a flow worker fails or if the counts of kernel submissions, decoded
-events and packets processed by the flow workers disagree.
-When updating a manual installation, update the executable before replacing
-the eBPF objects.
-
-Run `python3 docs/profiling/nic_inventory.py INTERFACE` in the capture
-namespace for a read-only [NIC inventory](docs/profiling/README.md#hardware-inventory-and-capture-accounting).
-Missing fields mean unknown. Veth speed is a software readback.
-
-### Promiscuous capture
-
-A physical NIC drops unicast frames addressed to other MAC addresses. On a tap,
-SPAN/mirror port, or backbone link, pass `--promiscuous`. RustiFlow joins a
-promiscuous membership on a packet socket rather than setting the interface's
-`PROMISC` flag. The kernel releases the membership when RustiFlow exits, even
-on a crash, and a `promisc on` set by an operator stays in place. This needs
-`CAP_NET_RAW` and the `AF_PACKET` socket family. Config files do not store the
-flag, so pass it on the command line or in `RUSTIFLOW_REALTIME_ARGS`.
-
-### Direct hardware receive experiment
-
-On an isolated Linux mlx5 test port, the optional [verbs receiver](docs/profiling/verbs.md)
-can steer unicast IP traffic directly to pinned host workers. **It diverts
-traffic away from the kernel. Keep it off management and service interfaces.**
-Build with `--features verbs-ingress`, set `RUSTIFLOW_EXPERIMENT_INGRESS=verbs`
-and select 1 to 32 workers with `--threads` and `--ingress-only`.
-For close control exchanges, `RUSTIFLOW_VERBS_REORDER_NS=1024` enables
-bounded ordering by hardware timestamp. The default is completion order.
-On x86-64 mlx5 hosts, `RUSTIFLOW_VERBS_STRIDING=1048576x64` enables
-[multi-packet receive queues](docs/profiling/verbs.md#multi-packet-receive-queues)
-with one hardware timestamp per frame. For larger bursts,
-`RUSTIFLOW_VERBS_STRIDING=2097152x64` doubles the packet and completion
-storage per queue. Check available locked memory and measure packet age.
-
-### Tuning
-
-See [build choices and limits](docs/configuration.md) and
-[experimental layouts and backends](docs/profiling/experiments.md).
-The default compact bidirectional layout supports both directions.
-For high-cardinality one-way UDP, compare
-`--no-default-features --features compact-flow` on a representative trace.
-
-## Configuration file and TUI
-
-A minimal file contains only `[config]` and `features = "Rustiflow"` on
-separate lines. Omitted settings use the CLI defaults. Use `-c` in place
-of all other global options. Combining them now reports an error because
-previous versions silently ignored the CLI values. Capture options such
-as `realtime eth0 --ingress-only` still apply.
-
-```toml
-[config]
-features = "Nfstream"
-active_timeout = 3600
-idle_timeout = 120
-early_export = 10               # optional
-expiration_check_interval = 60
-# threads = 8                   # omit for automatic selection
-
-[output]
-output = "Parquet"              # Parquet, Csv, or Print
-export_path = "flows.parquet"
-header = false
-drop_contaminant_features = true
-packet_graph = false
-```
-
-Running `rustiflow` without arguments opens a TUI that edits and saves these
-files. Use the saved file with `rustiflow -c <file> pcap ...` or
-`rustiflow -c <file> realtime <interface>`.
-
-![The tui interface](figures/tui_rustiflow.GIF)
+**[Direct verbs](docs/profiling/verbs.md) diverts traffic away from the kernel.
+Use only isolated test interfaces.** Build with `--features verbs-ingress`.
+Select `RUSTIFLOW_EXPERIMENT_INGRESS=verbs`, `--ingress-only` and
+`--threads` for one to 32 mlx5 queues. See [receiver settings](docs/profiling/experiments.md).
 
 ## Installing a release
 
