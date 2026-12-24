@@ -351,6 +351,13 @@ def export_summary(path, case):
                        case.get("verbs_tcp_options"), frame)
 
 
+def payload_total(value):
+    total = float(value)
+    if not total.is_integer() or total < 0:
+        raise ValueError("non-integer payload total")
+    return int(total)
+
+
 def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets=SESSION_PACKETS,
                 tcp_options=None, udp_frame=None):
     total = test = 0
@@ -447,10 +454,7 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
                             or (closed and row[style] != "four_way_fin"))
                     bad_lengths = False
                     if streams:
-                        fb, bb = float(row[fwd_bytes]), float(row[bwd_bytes])
-                        if not fb.is_integer() or not bb.is_integer():
-                            raise ValueError("non-integer payload total")
-                        fb, bb = int(fb), int(bb)
+                        fb, bb = payload_total(row[fwd_bytes]), payload_total(row[bwd_bytes])
                         if reverse:
                             fb, bb = bb, fb
                         payloads[index] += fb
@@ -480,7 +484,7 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
                 else:
                     counts[index] += packets
                     if udp_frame:
-                        payload = int(row[data])
+                        payload = payload_total(row[data])
                         payloads[index] += payload
                         if (payload != packets * (udp_frame - 46) or float(row[headers]) != packets * 8
                                 or float(row[lengths]) != packets * (udp_frame - 18)):

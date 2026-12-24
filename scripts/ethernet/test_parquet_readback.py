@@ -69,6 +69,19 @@ class ParquetReadbackTest(unittest.TestCase):
                 result = csv_summary(fields, 2, "mixed-sessions", tcp_options=profile)
                 self.assertEqual(result["invalid_rows"], int(profile != "mss"))
 
+    def test_tagged_udp_accepts_integral_double_lengths_from_parquet(self):
+        self.make_source(packet_count=2, header_len_total="16::DOUBLE", packet_len_total="3000::DOUBLE",
+                         payload_len_total="2944::DOUBLE")
+        with checked_projection(self.case, self.out, self.metrics, self.ssh) as fields:
+            result = csv_summary(fields, 1, udp_frame=1518)
+        self.assertEqual((result["invalid_rows"], result["payload_bytes"]), (0, 2944))
+
+    def test_tagged_udp_rejects_fractional_payloads(self):
+        self.make_source(payload_len_total="2944.5::DOUBLE")
+        with checked_projection(self.case, self.out, self.metrics, self.ssh) as fields:
+            with self.assertRaisesRegex(ValueError, "non-integer payload total"):
+                csv_summary(fields, 1, udp_frame=1518)
+
     def test_transfer_mismatch_never_publishes_a_file(self):
         self.make_source()
         for bad in [dict(export_bytes=1), dict(export_sha256="0" * 64)]:
