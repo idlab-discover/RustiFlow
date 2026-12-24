@@ -453,11 +453,23 @@ class BenchmarkTest(unittest.TestCase):
                 "--workdir", "lab", "--out", "test", "--rate", "200", "--size", "364"]
         for options in ([], ["--verbs-profile", "mixed-sessions", "--verbs-tagged"]):
             cmd = [*args, *options, "--verbs-flows"]
-            for n in (1, 300000, 524289, 600000):
+            for n in (1, 300000, 524289, 600000, 1000000):
                 self.assertEqual(parse_args([*cmd, str(n)]).verbs_flows, n)
-            for n in (0, 600001):
+            for n in (0, 1000001):
                 with self.subTest(n=n), self.assertRaises(SystemExit):
                     parse_args([*cmd, str(n)])
+
+    @patch("sys.stderr")
+    def test_long_verbs_runs_sample_counters_and_bound_calibration(self, _stderr):
+        args = ["--sender", "s", "--receiver", "r", "--tx", "tx", "--rx", "rx",
+                "--workdir", "lab", "--out", "test", "--seconds", "3600", "--size", "64"]
+        for rate, duration in [(200, 10), (800, 3)]:
+            run = parse_args([*args, "--rate", str(rate), "--verbs-flows", "10000"])
+            self.assertEqual((run.wire_samples, run.calibration_seconds), (True, duration))
+        for extra in [[], ["--verbs-flows", "1", "--calibrate-only"],
+                      ["--verbs-flows", "1", "--seconds", "3601"]]:
+            with self.subTest(extra=extra), self.assertRaises(SystemExit):
+                parse_args([*args, "--rate", "1", *extra])
 
     def test_stream_minimum_applies_to_numeric_frame_sizes(self):
         from contextlib import redirect_stderr

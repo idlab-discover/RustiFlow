@@ -24,7 +24,7 @@ from calibrate import (SESSION_PACKETS, STREAM_PROFILES, assess, counters, delta
                        tuple_digest, verbs_device, wire_intervals)
 from gauntlet import NET, SIZES, capture_summary, export_path, frame_mix, start_capture, write_json
 
-MAX_VERBS_FLOWS = 600_000
+MAX_VERBS_FLOWS = 1_000_000
 
 
 def ssh(host, *cmd):
@@ -794,9 +794,10 @@ def parse_args(argv):
     parser.add_argument("--pktgen-no-timestamp", action="store_true",
                         help="omit the Linux pktgen payload timestamp")
     parser.add_argument("--rate", type=float, required=True, help="offered Gb/s")
-    parser.add_argument("--seconds", type=int, default=5)
+    parser.add_argument("--seconds", type=int, default=5,
+                        help="window duration, 1–300 s or up to 3600 s for live verbs TX")
     parser.add_argument("--calibration-seconds", type=int,
-                        help="duration of each capture-off window (default: same as --seconds)")
+                        help="capture-off duration, same as --seconds or up to 10 s for runs over 300 s")
     parser.add_argument("--active-timeout", type=int,
                         help="force periodic flow turnover during capture (whole seconds)")
     parser.add_argument("--warmup-udp", action="store_true",
@@ -859,8 +860,14 @@ def parse_args(argv):
         sizes = frame_mix(args.size)
     except ValueError as error:
         parser.error(str(error))
-    if not 1 <= args.seconds <= 300 or not 1 <= args.rate <= 800:
-        parser.error("use 1–300 seconds and 1–800 Gb/s")
+    maximum = 3600 if args.verbs_flows and not args.calibrate_only else 300
+    if not 1 <= args.seconds <= maximum or not 1 <= args.rate <= 800:
+        parser.error(f"use 1–{maximum} seconds and 1–800 Gb/s")
+    if args.seconds > 300:
+        args.wire_samples = True
+        if args.calibration_seconds is None:
+            # Keep even a minimum-frame calibration below 2^32 offered packets.
+            args.calibration_seconds = min(10, int(((1 << 32) - 1) * 84 * 8 / (args.rate * 1e9)))
     if args.calibration_seconds is not None:
         if not 1 <= args.calibration_seconds <= 300:
             parser.error("--calibration-seconds must be in 1–300")
