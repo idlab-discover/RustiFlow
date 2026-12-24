@@ -22,3 +22,6 @@ rustiflow.toml
 /debian/debhelper-build-stamp
 /debian/.debhelper/
 /debian/bundle/
+
+/report/
+/docs/private/
