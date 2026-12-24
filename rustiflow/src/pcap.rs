@@ -26,6 +26,7 @@ use zerocopy::FromBytes;
 ))]
 mod prefetch;
 
+#[cfg(test)]
 pub async fn read_pcap_file<T>(
     path: &str,
     exporter: impl FlowSink<T>,
@@ -38,41 +39,63 @@ pub async fn read_pcap_file<T>(
 where
     T: Flow,
 {
-    let shard_count =
-        NonZeroUsize::new(usize::from(num_threads)).context("thread count must be at least 1")?;
+    let (capture, _) = CaptureReader::open(path)?;
+    capture
+        .process::<T>(
+            exporter,
+            num_threads,
+            active_timeout,
+            idle_timeout,
+            early_export,
+            expiration_check_interval,
+        )
+        .await
+}
 
-    debug!("Opening the pcap file: {:?} ...", path);
+impl CaptureReader {
+    pub async fn process<T: Flow>(
+        mut self,
+        exporter: impl FlowSink<T>,
+        num_threads: u8,
+        active_timeout: u64,
+        idle_timeout: u64,
+        early_export: Option<NonZeroU64>,
+        expiration_check_interval: u64,
+    ) -> anyhow::Result<()> {
+        let shard_count = NonZeroUsize::new(usize::from(num_threads))
+            .context("thread count must be at least 1")?;
 
-    let capture = CaptureReader::open(path)?;
-    let (senders, workers) = spawn_shard_workers::<T>(
-        num_threads,
-        exporter,
-        active_timeout,
-        idle_timeout,
-        early_export,
-        expiration_check_interval,
-    );
-    let dispatcher = ShardDispatcher::new(shard_count, senders);
-    let read = dispatch_packets(
-        capture,
-        dispatcher,
-        T::CAPTURE_TCP_PAYLOAD,
-        (expiration_check_interval * 1_000_000) as i64,
-    )
-    .await;
-    // Finalize the valid prefix before returning read errors.
-    let processed = finish_shard_workers(workers).await?;
-    let decoded = read.with_context(|| format!("stopped reading {path}"))?;
-    anyhow::ensure!(
-        processed == decoded,
-        "offline capture decoded {decoded} packets but flow shards processed {processed}",
-    );
-    debug!("Finished reading the pcap file: {path:?}");
-    Ok(())
+        let (senders, workers) = spawn_shard_workers::<T>(
+            num_threads,
+            exporter,
+            active_timeout,
+            idle_timeout,
+            early_export,
+            expiration_check_interval,
+        );
+        let dispatcher = ShardDispatcher::new(shard_count, senders);
+        let read = dispatch_packets(
+            &mut self,
+            dispatcher,
+            T::CAPTURE_TCP_PAYLOAD,
+            (expiration_check_interval * 1_000_000) as i64,
+        )
+        .await;
+        // Finalize the valid prefix before returning read errors.
+        let processed = finish_shard_workers(workers).await?;
+        let path = self.path;
+        let decoded = read.with_context(|| format!("stopped reading {path}"))?;
+        anyhow::ensure!(
+            processed == decoded,
+            "offline capture decoded {decoded} packets but flow shards processed {processed}",
+        );
+        debug!("Finished reading the pcap file: {path:?}");
+        Ok(())
+    }
 }
 
 async fn dispatch_packets(
-    mut capture: CaptureReader,
+    capture: &mut CaptureReader,
     mut dispatcher: ShardDispatcher,
     capture_tcp_payload: bool,
     check_interval_us: i64,
@@ -131,7 +154,8 @@ struct CapturedPacket<'a> {
 }
 
 /// Truncate to microseconds and snaplen like libpcap.
-struct CaptureReader {
+pub(crate) struct CaptureReader {
+    path: String,
     blocks: Box<dyn PcapReaderIterator + Send>,
     cursor: usize,
     format: CaptureFormat,
@@ -158,8 +182,9 @@ struct PcapNgInterface {
 }
 
 impl CaptureReader {
-    fn open(path: &str) -> anyhow::Result<Self> {
+    pub fn open(path: &str) -> anyhow::Result<(Self, same_file::Handle)> {
         let file = File::open(path).with_context(|| format!("cannot open {path}"))?;
+        let input = same_file::Handle::from_file(file.try_clone()?)?;
         #[cfg(all(
             feature = "io-uring-prefetch",
             target_os = "linux",
@@ -192,11 +217,15 @@ impl CaptureReader {
             Err(e) => bail!("cannot read the header of {path}: {e}"),
         };
         blocks.consume(len);
-        Ok(Self {
-            blocks,
-            cursor: 0,
-            format,
-        })
+        Ok((
+            Self {
+                path: path.to_owned(),
+                blocks,
+                cursor: 0,
+                format,
+            },
+            input,
+        ))
     }
 
     /// The streaming parser handles incomplete records and metadata changes.

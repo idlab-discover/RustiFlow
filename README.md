@@ -38,7 +38,8 @@ follow the command. See [configuration and resource limits](docs/configuration.m
 
 Default Snappy Parquet uses UTC microsecond timestamps. CSV and `-o print`
 accept `--header`. The implicit `output.parquet` and `output.csv` paths
-protect existing files. **Explicit paths can overwrite files.**
+protect existing files. **Explicit paths can overwrite files.** File exports
+reject aliases of the opened capture and configuration files.
 [Rotation](docs/configuration.md#file-rotation) publishes numbered members
 after complete chunks, for example `flows.000001.parquet`. The size target
 is approximate. Use a fresh series on a filesystem with hard links.

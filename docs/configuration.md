@@ -16,11 +16,13 @@ The legacy `performance_mode` alias for `packet_graph` remains valid.
   must exceed the threshold. Sweeps default to 60 seconds. `--early-export`
   requires a positive interval below the active timeout. Snapshots are cumulative.
 * Default output is Snappy Parquet. Implicit paths protect existing files.
-  **Explicit paths can truncate files.** Use unique paths per process,
+  **Explicit paths can truncate files.** RustiFlow checks the capture header
+  and rejects output aliases of open inputs before truncating a regular file.
+  Use unique paths per process,
   `-o csv --header` for CSV or `-o print` for stdout. Use
   `--drop-contaminant-features` to omit identifiers. `--packet-graph`
   requires realtime file output without debug logging.
-* `--threads` defaults to five workers offline or twelve for realtime and
+* `--threads` must be positive. Defaults are five workers offline or twelve for realtime and
   replay, capped by available logical CPUs.
 
 ### File rotation

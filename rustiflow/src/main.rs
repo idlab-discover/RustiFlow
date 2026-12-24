@@ -29,7 +29,7 @@ use crate::flows::features::biflow::gpu;
 use crate::flows::rusti_flow::compact::CompactFlow as RustiFlow;
 #[cfg(not(feature = "compact-flow"))]
 use crate::flows::rusti_flow::RustiFlow;
-use crate::pcap::read_pcap_file;
+use crate::pcap::CaptureReader;
 use crate::realtime::{handle_realtime, replay_bench};
 use args::{
     Cli, CliCommand, Commands, ConfigFile, ExportConfig, FlowType, OutputConfig, ReplayBenchArgs,
@@ -90,6 +90,7 @@ async fn main() -> anyhow::Result<()> {
                     header: cli.header,
                     drop_contaminant_features: cli.drop_contaminant_features,
                     packet_graph: cli.packet_graph,
+                    inputs: Vec::new(),
                 },
             )
         };
@@ -111,17 +112,16 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Exits when settings that clap and serde cannot check on their own conflict.
-fn exit_on_invalid_export_config(config: &ExportConfig) {
+fn validate_export_config(config: &ExportConfig) -> anyhow::Result<()> {
+    anyhow::ensure!(config.threads != Some(0), "Thread count must be at least 1");
     if let Some(early_export) = config.early_export {
-        if early_export.get() >= config.active_timeout {
-            error!(
-                "Early export interval ({early_export} s) must be smaller than the active timeout ({} s)",
-                config.active_timeout
-            );
-            std::process::exit(1);
-        }
+        anyhow::ensure!(
+            early_export.get() < config.active_timeout,
+            "Early export interval ({early_export} s) must be smaller than the active timeout ({} s)",
+            config.active_timeout
+        );
     }
+    Ok(())
 }
 
 async fn run_replay_bench(
@@ -129,7 +129,7 @@ async fn run_replay_bench(
     output: OutputConfig,
     replay_args: ReplayBenchArgs,
 ) -> anyhow::Result<()> {
-    exit_on_invalid_export_config(&config);
+    validate_export_config(&config)?;
     #[cfg(feature = "gpu-fold")]
     let mut gpu = gpu::Session::from_env(config.features)?;
     let result = dispatch_replay(config, output, replay_args).await;
@@ -170,7 +170,7 @@ async fn dispatch_replay(
 }
 
 async fn run_with_config(config: Config) -> anyhow::Result<()> {
-    exit_on_invalid_export_config(&config.config);
+    validate_export_config(&config.config)?;
     #[cfg(feature = "gpu-fold")]
     let mut gpu = gpu::Session::from_env(config.config.features)?;
     let result = dispatch_capture(config).await;
@@ -249,11 +249,14 @@ async fn dispatch_capture(config: Config) -> anyhow::Result<()> {
             }
         }
         Commands::Pcap { path } => {
+            let (capture, input) = CaptureReader::open(&path)?;
+            let mut output = config.output;
+            output.inputs.push(input.into());
             macro_rules! execute_offline {
                 ($flow_ty:ty) => {{
                     let threads = resolve_offline_threads(config.config.threads);
                     let (exporter, output_task) =
-                        spawn_output_writer::<$flow_ty>(config.output, Some(threads))?;
+                        spawn_output_writer::<$flow_ty>(output, Some(threads))?;
 
                     let start = Instant::now();
                     let profiling_session = match ProfilingSession::start_from_env("offline") {
@@ -264,16 +267,16 @@ async fn dispatch_capture(config: Config) -> anyhow::Result<()> {
                         }
                     };
 
-                    let result = read_pcap_file::<$flow_ty>(
-                        &path,
-                        exporter,
-                        threads,
-                        config.config.active_timeout,
-                        config.config.idle_timeout,
-                        config.config.early_export,
-                        config.config.expiration_check_interval,
-                    )
-                    .await;
+                    let result = capture
+                        .process::<$flow_ty>(
+                            exporter,
+                            threads,
+                            config.config.active_timeout,
+                            config.config.idle_timeout,
+                            config.config.early_export,
+                            config.config.expiration_check_interval,
+                        )
+                        .await;
 
                     // Finish the valid prefix before reporting a read error.
                     output_task.await??;

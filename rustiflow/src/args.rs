@@ -200,6 +200,8 @@ pub struct OutputConfig {
     pub packet_graph: bool,
     pub header: bool,
     pub drop_contaminant_features: bool,
+    #[serde(skip)]
+    pub(crate) inputs: Vec<std::sync::Arc<same_file::Handle>>,
 }
 
 #[derive(Serialize, Deserialize, clap::ValueEnum, Clone, Debug, Default)]
@@ -277,9 +279,15 @@ pub struct ConfigFile {
 
 impl ConfigFile {
     pub fn load(path: &str) -> anyhow::Result<Self> {
-        let contents = std::fs::read_to_string(path)
+        let input = std::fs::File::open(path)
+            .and_then(same_file::Handle::from_file)
+            .with_context(|| format!("Cannot open configuration {path}"))?;
+        let contents = std::io::read_to_string(input.as_file())
             .with_context(|| format!("Cannot read configuration {path}"))?;
-        toml::from_str(&contents).with_context(|| format!("Invalid configuration {path}"))
+        let mut settings: Self =
+            toml::from_str(&contents).with_context(|| format!("Invalid configuration {path}"))?;
+        settings.output.inputs.push(input.into());
+        Ok(settings)
     }
 
     pub fn save(&self, path: &str) -> anyhow::Result<()> {

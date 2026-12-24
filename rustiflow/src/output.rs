@@ -291,6 +291,24 @@ impl Member for TextWriter {
     }
 }
 
+fn open_explicit(path: &str, inputs: &[Arc<same_file::Handle>]) -> Result<File> {
+    // Check open file identities before truncating, including hard links.
+    let file = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    if file.metadata()?.is_file() {
+        let handle = same_file::Handle::from_file(file.try_clone()?)?;
+        ensure!(
+            !inputs.iter().any(|input| **input == handle),
+            "input and output refer to the same file"
+        );
+        file.set_len(0)?;
+    }
+    Ok(file)
+}
+
 fn spawn_writer<T: Flow>(
     output: OutputConfig,
 ) -> Result<(FlowExporter<T>, JoinHandle<Result<()>>)> {
@@ -311,9 +329,8 @@ fn spawn_writer<T: Flow>(
             return Ok((file, Some(rotation)));
         }
         let file = match output.export_path.as_deref() {
-            Some(path) => {
-                File::create(path).with_context(|| format!("creating output file {path}"))
-            }
+            Some(path) => open_explicit(path, &output.inputs)
+                .with_context(|| format!("creating output file {path}")),
             None => File::create_new(default_path).with_context(|| {
                 format!("creating {default_path} (set --export-path to choose a destination)")
             }),
