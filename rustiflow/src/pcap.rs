@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use common::wire::{
     EthernetHeader, LinuxCookedHeader, VlanTag, ETHER_TYPE_IPV4, ETHER_TYPE_IPV6, ETHER_TYPE_VLAN,
 };
-use log::{debug, error, warn};
+use log::{debug, error};
 use pcap_parser::traits::PcapReaderIterator;
 use pcap_parser::{create_reader, Block, OptionCode, PcapBlockOwned, PcapError, PcapNGOption};
 use tokio::{sync::mpsc, task::JoinSet};
@@ -260,10 +260,7 @@ impl CaptureReader {
                 Err(PcapError::UnexpectedEof) => {
                     self.format
                         .check_truncated_record(self.blocks.data(), offset)?;
-                    warn!(
-                        "Capture file ends inside the record at offset {offset}; ignoring that record"
-                    );
-                    return Ok(None);
+                    bail!("incomplete record at offset {offset}");
                 }
                 Err(PcapError::BufferTooSmall) => {
                     bail!(
@@ -460,7 +457,7 @@ impl CaptureFormat {
         }
     }
 
-    /// At EOF tolerate truncation, reject impossible lengths.
+    /// Distinguish invalid lengths from an interrupted final record.
     fn check_truncated_record(&self, remaining: &[u8], offset: usize) -> anyhow::Result<()> {
         match self {
             CaptureFormat::Pcap { big_endian, .. } => {

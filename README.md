@@ -53,9 +53,9 @@ regular files. Directory entries are unsynced. Pipes and stdout are flushed.
 * Ethernet IPv4 and IPv6 with TCP, UDP, ICMP and ICMPv6. Offline also reads
   Linux cooked and 802.1Q frames. Skip noninitial fragments and IPv6 ESP.
   No reassembly. Capture length and clock sources depend on the input.
-* Offline timestamps use microseconds. An incomplete final record gives
-  a warning. A corrupt record or invalid timestamp fails with an offset
-  after flushing preceding packets.
+* Offline timestamps use microseconds. An incomplete final record, corrupt
+  record or invalid timestamp returns a nonzero exit status with the byte
+  offset after flushing preceding packets. Configured snaplen is respected.
 * The first source is forward, except a first SYN-ACK makes its destination
   forward. Handshake detection checks that the peer acknowledges the SYN
   within its sequence space, including Fast Open data, and the client

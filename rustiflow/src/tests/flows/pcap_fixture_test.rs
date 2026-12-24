@@ -55,11 +55,26 @@ mod tests {
             "nmap_tcp_syn_version_be_binary_tsresol.pcapng",
             "nmap_tcp_syn_version_sll.pcap",
             "nmap_tcp_syn_version_vlan.pcap",
-            // Extra partial record.
-            "nmap_tcp_syn_version_truncated.pcap",
         ] {
             assert_eq!(exported_rows(name).await, expected, "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn incomplete_final_packet_reports_failure_and_preserves_every_previous_flow() {
+        let expected = exported_rows("nmap_tcp_syn_version.pcap").await;
+        let (tx, mut rx) = mpsc::channel::<RustiFlow>(64);
+        let path = fixture_path("nmap_tcp_syn_version_truncated.pcap");
+        let err = read_pcap_file(&path, tx, 1, 3600, 120, None, 60)
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("incomplete record at offset 3653"));
+        let mut rows = Vec::new();
+        while let Some(flow) = rx.recv().await {
+            rows.push(flow.dump());
+        }
+        rows.sort();
+        assert_eq!(rows, expected);
     }
 
     #[tokio::test]

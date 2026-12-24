@@ -425,3 +425,41 @@ fn parquet_write_errors_reach_the_cli() {
         assert!(String::from_utf8_lossy(&result.stderr).contains("No space left on device"));
     }
 }
+
+#[test]
+fn incomplete_record_fails_after_finishing_the_valid_prefix() {
+    let source = fs::read(FIXTURE).unwrap();
+    let next_block = fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/nmap_tcp_syn_version_two_if.pcapng"
+    ))
+    .unwrap();
+    for (valid, fragment) in [
+        (&source, &source[24..25]),
+        (&source, &source[24..44]),
+        (&next_block, &next_block[..1]),
+        (&next_block, &next_block[..24]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut partial = valid.clone();
+        partial.extend_from_slice(fragment);
+        fs::write(dir.path().join("partial.pcap"), partial).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_rustiflow"))
+            .current_dir(dir.path())
+            .env_remove("RUST_LOG")
+            .args(["-f", "rustiflow", "pcap", "partial.pcap"])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "{error}");
+        assert!(
+            error.contains(&format!("incomplete record at offset {}", valid.len())),
+            "{error}"
+        );
+        let reader = ParquetRecordBatchReaderBuilder::try_new(
+            File::open(dir.path().join("output.parquet")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reader.metadata().file_metadata().num_rows(), 17);
+    }
+}
