@@ -141,7 +141,7 @@ pub(super) async fn run<T: Flow>(
             writers.push(writer);
             exporters.push(exporter);
         }
-        run_queues(receivers, queues, reserve, settings, exporters).await
+        run_queues(args, receivers, queues, reserve, settings, exporters).await
     }
     .await;
     let mut written = Ok(());
@@ -164,6 +164,7 @@ pub(super) async fn run<T: Flow>(
 type Workers = JoinSet<Result<(usize, Totals)>>;
 
 async fn run_queues<T: Flow>(
+    args: &RealtimeArgs,
     mut receivers: Vec<device::Receiver>,
     queues: Vec<(usize, device::Queue)>,
     reserve: usize,
@@ -206,6 +207,15 @@ async fn run_queues<T: Flow>(
         });
     }
     let mut initial = Vec::new();
+    let ready_status = args.status_json.then(|| {
+        serde_json::json!({
+            "backend": "verbs",
+            "domain": args.domain,
+            "workers": threads,
+            "reserve_per_queue": reserve,
+            "inputs": receivers.iter().map(|receiver| &receiver.layout).collect::<Vec<_>>(),
+        })
+    });
     let mut before = 0;
     let mut shutdown = Shutdown::Abort;
     let result = async {
@@ -227,6 +237,9 @@ async fn run_queues<T: Flow>(
             initial.push(receiver.misses()?);
         }
         let mut active = Steering::arm(&mut receivers, &mut exit).await?;
+        if let Some(details) = ready_status {
+            crate::emit_status("ready", details)?;
+        }
         info!("Waiting for Ctrl-C...");
         let result = tokio::select! {
             result = exit => result,
@@ -265,6 +278,7 @@ async fn run_queues<T: Flow>(
     if let Some(stats) = latency {
         stats.log(before);
     }
+    let mut inputs = Vec::new();
     let (mut received, mut processed, mut misses) = (0, 0, 0_u64);
     for (input, receiver) in receivers.iter().enumerate() {
         receiver.check()?;
@@ -277,6 +291,14 @@ async fn run_queues<T: Flow>(
             frames >= updates,
             "more updates than completions on input {input}"
         );
+        if args.status_json {
+            inputs.push(serde_json::json!({
+                "input": input,
+                "received_frames": frames,
+                "processed_packets": updates,
+                "port_buffer_misses": count,
+            }));
+        }
         if receivers.len() > 1 {
             info!("Verbs input={input} received_frames={frames}, processed_packets={updates}, port_buffer_misses={count}");
         }
@@ -285,6 +307,17 @@ async fn run_queues<T: Flow>(
         misses = misses
             .checked_add(count)
             .context("hardware counter overflow")?;
+    }
+    if args.status_json {
+        crate::emit_status(
+            "counters",
+            serde_json::json!({
+                "inputs": inputs,
+                "received_frames": received,
+                "processed_packets": processed,
+                "port_buffer_misses": misses,
+            }),
+        )?;
     }
     info!("Verbs received_frames={received}, processed_packets={processed}, port_buffer_misses={misses}");
     ensure!(

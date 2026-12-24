@@ -79,21 +79,53 @@ async fn main() -> anyhow::Result<()> {
                     anyhow::bail!("interface discovery requires Linux")
                 }
             }
-            CliCommand::Capture(command) => {
-                let ConfigFile { config, output } = cli.settings.load()?;
-                run_with_config(Config {
-                    config,
-                    output,
-                    command,
-                })
-                .await?
-            }
+            CliCommand::Capture(command) => run_capture(cli.settings, command).await?,
             CliCommand::ReplayBench(replay_args) => {
                 let ConfigFile { config, output } = cli.settings.load()?;
                 run_replay_bench(config, output, replay_args).await?
             }
         }
     }
+    Ok(())
+}
+
+async fn run_capture(settings: args::Settings, command: Commands) -> anyhow::Result<()> {
+    let status = matches!(&command, Commands::Realtime(args) if args.status_json);
+    let result = async {
+        let ConfigFile { config, mut output } = settings.load()?;
+        if status {
+            anyhow::ensure!(
+                !matches!(output.output, args::ExportMethodType::Print) && !output.packet_graph,
+                "--status-json needs file output without a packet graph"
+            );
+            output.inputs.push(same_file::Handle::stdout()?.into());
+        }
+        run_with_config(Config {
+            config,
+            output,
+            command,
+        })
+        .await
+    }
+    .await;
+    if status {
+        match &result {
+            Ok(()) => emit_status("finished", serde_json::json!({}))?,
+            Err(error) => {
+                let _ = emit_status("failed", serde_json::json!({"error": format!("{error:#}")}));
+            }
+        }
+    }
+    result
+}
+
+fn emit_status(event: &str, mut details: serde_json::Value) -> anyhow::Result<()> {
+    use std::io::Write;
+    details["version"] = 1.into();
+    details["event"] = event.into();
+    let mut output = std::io::stdout().lock();
+    writeln!(output, "{details}")?;
+    output.flush()?;
     Ok(())
 }
 

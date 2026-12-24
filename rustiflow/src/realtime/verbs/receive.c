@@ -38,7 +38,7 @@ struct receiver {
     struct ibv_rwq_ind_table *table;
     struct ibv_qp *qp[CLASSES];
     struct ibv_flow *flow[CLASSES];
-    unsigned count;
+    unsigned count, slots;
     struct queue queues[];
 };
 
@@ -164,6 +164,7 @@ static int init_table(struct receiver *rx) {
         .log_ind_tbl_size = __builtin_ctz(slots),
         .ind_tbl = wqs,
     };
+    rx->slots = slots;
     rx->table = ibv_create_rwq_ind_table(rx->ctx, &ta);
     return rx->table ? 0 : (errno ? errno : EIO);
 }
@@ -233,6 +234,10 @@ fail:
         errno = error;
         return NULL;
     }
+}
+
+unsigned rf_rss_slots(const struct receiver *rx) {
+    return rx->slots;
 }
 
 int rf_attach(struct receiver *rx, const uint8_t *mac) {

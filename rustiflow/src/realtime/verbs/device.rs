@@ -29,6 +29,7 @@ unsafe extern "C" {
     fn rf_open(name: *const c_char, count: u32, stride: u32, width: u32, depth: u32)
         -> *mut c_void;
     fn rf_close(rx: *mut c_void);
+    fn rf_rss_slots(rx: *const c_void) -> u32;
     fn rf_attach(rx: *mut c_void, mac: *const u8) -> c_int;
     fn rf_detach(rx: *mut c_void) -> c_int;
     fn rf_poll(rx: *mut c_void, index: u32, out: *mut Frame, capacity: c_int) -> c_int;
@@ -50,7 +51,19 @@ impl Drop for Device {
     }
 }
 
+#[derive(serde::Serialize)]
+pub(super) struct Layout {
+    interface: String,
+    pub(super) queues: usize,
+    pub(super) rss_slots: u32,
+    strides: u32,
+    stride_bytes: u32,
+    clock: String,
+    offset_us: i64,
+}
+
 pub(super) struct Receiver {
+    pub(super) layout: Layout,
     device: Arc<Device>,
     net: PathBuf,
     link: Link,
@@ -149,10 +162,8 @@ pub(super) fn open(interface: &str, count: usize) -> anyhow::Result<(Receiver, V
     let port = net.join("device/infiniband").join(&name).join("ports/1");
     let counter = port.join("hw_counters/out_of_buffer");
     let name = CString::new(name)?;
-    let clock = Arc::new(Clock::open(
-        interface,
-        &info.clock.context("expected one hardware clock")?,
-    )?);
+    let clock_name = info.clock.context("expected one hardware clock")?;
+    let clock = Arc::new(Clock::open(interface, &clock_name)?);
     let link = Link::read(&net)?;
     let mtu = link.mtu;
     ensure!(
@@ -183,6 +194,16 @@ pub(super) fn open(interface: &str, count: usize) -> anyhow::Result<(Receiver, V
         .collect();
     Ok((
         Receiver {
+            layout: Layout {
+                interface: interface.to_owned(),
+                queues: count,
+                // SAFETY: the live device owns this immutable indirection table.
+                rss_slots: unsafe { rf_rss_slots(raw) },
+                strides: depth,
+                stride_bytes: width,
+                clock: clock_name,
+                offset_us: clock.offset_us,
+            },
             device,
             net,
             link,

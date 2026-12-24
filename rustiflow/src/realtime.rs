@@ -550,6 +550,7 @@ async fn run_kernel<T: Flow>(
     };
 
     let stopping = stop_signals()?;
+    let backend = ingress.name();
     let mut capture = Capture::attach(interface, args.ingress_only, ingress)?;
     let (event_sources_v4, event_sources_v6) = capture.take_sources();
 
@@ -616,19 +617,33 @@ async fn run_kernel<T: Flow>(
     }
     .start(&mut handle_set, sources)?;
 
-    info!("Waiting for Ctrl-C...");
-
-    if let Some(packet_rx) = packet_rx {
-        let _ = launch_packet_tui(packet_rx, || exporter.is_closed()).await;
-    }
-
-    let capture_result = tokio::select! {
-        stop = stopping => stop,
-        () = exporter.closed() => Err(anyhow::anyhow!("output writer stopped")),
-        result = handle_set.join_next(), if !handle_set.is_empty() => {
-            Err(unexpected_source_exit(result))
+    let capture_result = async {
+        if args.status_json {
+            crate::emit_status(
+                "ready",
+                serde_json::json!({
+                    "backend": backend,
+                    "inputs": [{"interface": interface}],
+                    "workers": shard_count,
+                    "ingress_only": args.ingress_only,
+                }),
+            )?;
         }
-    };
+        info!("Waiting for Ctrl-C...");
+
+        if let Some(packet_rx) = packet_rx {
+            let _ = launch_packet_tui(packet_rx, || exporter.is_closed()).await;
+        }
+
+        tokio::select! {
+            stop = stopping => stop,
+            () = exporter.closed() => Err(anyhow::anyhow!("output writer stopped")),
+            result = handle_set.join_next(), if !handle_set.is_empty() => {
+                Err(unexpected_source_exit(result))
+            }
+        }
+    }
+    .await;
     let before_detach = latency.as_ref().map_or(0, |stats| stats.completed());
     graph_tasks.shutdown().await;
 
@@ -652,6 +667,18 @@ async fn run_kernel<T: Flow>(
     let decoded = drain_result?;
     let processed = shard_result?;
     let totals = capture.log_totals()?;
+    if args.status_json {
+        crate::emit_status(
+            "counters",
+            serde_json::json!({
+                "submitted_events": totals.submitted,
+                "ring_dropped": totals.dropped,
+                "decoded": decoded,
+                "processed_packets": processed,
+                "tc_segments": totals.segments,
+            }),
+        )?;
+    }
     info!("Total dropped packets before exit: {}", totals.dropped);
     anyhow::ensure!(
         decoded == totals.submitted,

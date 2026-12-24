@@ -33,6 +33,19 @@ pub(super) enum ExperimentHook {
 }
 
 impl Ingress {
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            Self::SplitTc => "tc",
+            Self::Experiment(ExperimentHook::SingleTc) => "single-tc",
+            Self::Experiment(ExperimentHook::Xdp(mode)) => match mode {
+                XdpMode::Skb => "xdp-skb",
+                XdpMode::Driver => "xdp-driver",
+                XdpMode::Default => "xdp",
+                XdpMode::Hardware => "xdp-hardware",
+            },
+        }
+    }
+
     pub(super) fn select(
         ingress_only: bool,
         experiment: Option<&std::ffi::OsStr>,
@@ -170,7 +183,14 @@ impl Capture {
     }
 
     pub(super) fn log_totals(&self) -> anyhow::Result<CaptureTotals> {
-        let mut totals = CaptureTotals::default();
+        let mut totals = CaptureTotals {
+            segments: self
+                .counters
+                .iter()
+                .all(|c| c.skb_groups.is_some())
+                .then(TcSegments::default),
+            ..Default::default()
+        };
         for counters in &self.counters {
             counters.log_totals(&mut totals)?;
         }
@@ -225,10 +245,17 @@ struct RealtimeEbpfCounters {
     skb_groups: Option<PerCpuArray<MapData, [u64; 2]>>,
 }
 
+#[derive(Default, serde::Serialize)]
+pub(super) struct TcSegments {
+    grouped_skbs: u64,
+    extra_segments: u64,
+}
+
 #[derive(Default)]
 pub(super) struct CaptureTotals {
     pub(super) submitted: u64,
     pub(super) dropped: u64,
+    pub(super) segments: Option<TcSegments>,
 }
 
 impl RealtimeEbpfCounters {
@@ -275,6 +302,16 @@ impl RealtimeEbpfCounters {
                     .get(&index, 0)
                     .with_context(|| format!("reading TC segment counts for {label}"))?;
                 let [grouped, extra] = segment_totals(&values, matched)?;
+                if let Some(segments) = &mut totals.segments {
+                    segments.grouped_skbs = segments
+                        .grouped_skbs
+                        .checked_add(grouped)
+                        .context("group count overflow")?;
+                    segments.extra_segments = segments
+                        .extra_segments
+                        .checked_add(extra)
+                        .context("extra segment count overflow")?;
+                }
                 info!("TC segments {label} grouped_skbs={grouped} extra_segments={extra}");
                 if grouped > 0 {
                     warn!("{label} observed {extra} extra segments in {grouped} grouped packets. Packet counts and features reflect TC events. Use a pre-aggregation capture point for wire packets.");

@@ -156,6 +156,11 @@ pub struct RealtimeArgs {
     /// Capture interface
     pub interface: String,
 
+    /// Emit lifecycle events as JSON lines on stdout (requires file output)
+    #[arg(long)]
+    #[serde(skip)]
+    pub status_json: bool,
+
     /// Additional isolated inputs (requires --backend verbs and --domain)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[arg(value_name = "MORE_INTERFACES")]
@@ -254,6 +259,7 @@ impl fmt::Display for Commands {
                     backend,
                     additional,
                     domain,
+                    ..
                 } = args;
                 write!(f, "Realtime/Interface: {interface}/Ingress only: {ingress_only}/Promiscuous: {promiscuous}")?;
                 if let Some(backend) = backend {

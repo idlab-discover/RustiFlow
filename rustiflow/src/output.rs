@@ -342,12 +342,14 @@ fn open_explicit(path: &str, inputs: &[Arc<same_file::Handle>]) -> Result<File> 
         .create(true)
         .truncate(false)
         .open(path)?;
-    if file.metadata()?.is_file() {
+    if !inputs.is_empty() {
         let handle = same_file::Handle::from_file(file.try_clone()?)?;
         ensure!(
             !inputs.iter().any(|input| **input == handle),
             "input and output refer to the same file"
         );
+    }
+    if file.metadata()?.is_file() {
         file.set_len(0)?;
     }
     Ok(file)

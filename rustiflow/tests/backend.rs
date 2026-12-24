@@ -115,3 +115,31 @@ fn multiple_interfaces_require_explicit_scope_and_distinct_file_outputs() {
         );
     }
 }
+
+#[test]
+fn status_stream_reports_failures_before_readiness_without_printing_flows() {
+    for (format, options, expected) in [
+        (
+            "csv",
+            vec!["a", "b"],
+            "specify --domain for multiple interfaces",
+        ),
+        (
+            "print",
+            vec!["a"],
+            "--status-json needs file output without a packet graph",
+        ),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_rustiflow"))
+            .env_remove("RUSTIFLOW_EXPERIMENT_INGRESS")
+            .args(["-f", "rustiflow", "-o", format, "realtime", "--status-json"])
+            .args(options)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap(),
+            serde_json::json!({"version":1,"event":"failed","error":expected})
+        );
+    }
+}

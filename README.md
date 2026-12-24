@@ -86,6 +86,12 @@ Linux TC/eBPF observes ingress and egress by default. Use root or
 at exit. After startup, Ctrl-C or SIGTERM detaches hooks, drains queues
 and finalizes files.
 
+For automation, run `rustiflow -f basic realtime eth0 --status-json` with
+file output and no packet graph. Read JSON lines on stdout. Wait for
+`ready` before sending traffic. Check `counters` for drops, then require
+`finished` and exit code 0 after file finalization. Treat `failed` or
+a missing final event as incomplete. Logs go to stderr.
+
 TC counts kernel events. When GRO or GSO groups several segments into
 one event, RustiFlow reports the extra segments at shutdown. Their
 individual timestamps and packet features cannot be recovered.
