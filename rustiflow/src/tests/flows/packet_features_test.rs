@@ -185,6 +185,38 @@ mod tests {
     }
 
     #[test]
+    fn ipv6_length_uses_the_declared_payload_even_when_the_capture_is_short_or_padded() {
+        let mut payload = vec![0_u8; 8 + 8 + 100];
+        payload[0] = ip_protocol::UDP;
+        payload[12..14].copy_from_slice(&108_u16.to_be_bytes());
+        let mut bytes = build_ipv6_packet(ip_protocol::HOPOPT, &payload);
+        bytes.extend([0xaa; 4]);
+        for capture_payload in [false, true] {
+            for (captured, data_length) in [(56, 0), (156, 100), (160, 100)] {
+                let packet =
+                    PacketFeatures::from_ipv6_packet(&bytes[..captured], 42, capture_payload)
+                        .unwrap();
+                assert_eq!(
+                    (packet.length, packet.header_length, packet.data_length),
+                    (156, 8, data_length)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn maximum_ipv6_payload_does_not_wrap_the_ip_length() {
+        let mut payload = vec![0_u8; usize::from(u16::MAX)];
+        payload[4..6].copy_from_slice(&u16::MAX.to_be_bytes());
+        let bytes = build_ipv6_packet(ip_protocol::UDP, &payload);
+        let packet = PacketFeatures::from_ipv6_packet(&bytes, 42, false).unwrap();
+        assert_eq!(
+            (packet.length, packet.data_length),
+            (u16::MAX, u16::MAX - 8)
+        );
+    }
+
+    #[test]
     fn ipv6_non_first_fragment_is_rejected() {
         let mut payload = vec![0_u8; 8 + 8];
         payload[0] = ip_protocol::UDP;
@@ -414,6 +446,12 @@ mod tests {
         let realtime_packet = PacketFeatures::from_ebpf_event_ipv6(&event, realtime_offset_us);
 
         assert_packet_features_match(&parsed_packet, &realtime_packet, 2_345_678);
+        let mut frame = vec![0_u8; 12];
+        frame.extend(0x86dd_u16.to_be_bytes());
+        frame.extend(&bytes);
+        frame.extend([0xaa; 4]);
+        let padded = crate::pcap::decode_frame(&frame, 2_345_678, false).unwrap();
+        assert_packet_features_match(&padded, &realtime_packet, 2_345_678);
         use crate::flows::{
             features::{bulk_stats::BulkStats, util::FlowFeature},
             util::FlowExpireCause,

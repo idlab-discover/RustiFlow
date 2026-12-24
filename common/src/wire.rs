@@ -85,6 +85,15 @@ pub struct Ipv6Header {
     pub destination: [u8; 16],
 }
 
+impl Ipv6Header {
+    /// IP bytes, saturated to the capture event's 16-bit field.
+    pub fn total_length(&self) -> u16 {
+        self.payload_length
+            .get()
+            .saturating_add(core::mem::size_of::<Self>() as u16)
+    }
+}
+
 /// TCP header without options.
 #[derive(Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C)]

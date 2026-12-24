@@ -65,12 +65,10 @@ fn skip_ipv6_ext_headers(
 pub(crate) fn process_packet(ctx: &impl PacketContext) -> Result<(), ()> {
     let network_offset = size_of::<EthernetHeader>();
     let ipv6hdr = ctx.load_header::<Ipv6Header>(network_offset)?;
-    let (final_proto, offset_after_ext) = skip_ipv6_ext_headers(
-        ctx,
-        ipv6hdr.next_header,
-        network_offset + size_of::<Ipv6Header>(),
-    )?;
-    let packet_info = PacketInfo::new(&ipv6hdr, final_proto, offset_after_ext - network_offset)?;
+    let payload_offset = network_offset + size_of::<Ipv6Header>();
+    let (final_proto, offset_after_ext) =
+        skip_ipv6_ext_headers(ctx, ipv6hdr.next_header, payload_offset)?;
+    let packet_info = PacketInfo::new(&ipv6hdr, final_proto, offset_after_ext - payload_offset)?;
 
     match final_proto {
         ip_protocol::TCP => {
@@ -194,18 +192,21 @@ struct PacketInfo {
     ipv6_source: u128,
     ipv6_destination: u128,
     total_length: u16,
-    network_header_length: u16,
+    transport_length: u16,
     protocol: u8,
     ttl: u8,
 }
 
 impl PacketInfo {
-    fn new(ipv6hdr: &Ipv6Header, protocol: u8, network_header_length: usize) -> Result<Self, ()> {
+    fn new(ipv6hdr: &Ipv6Header, protocol: u8, extension_length: usize) -> Result<Self, ()> {
         Ok(Self {
             ipv6_source: u128::from_ne_bytes(ipv6hdr.source),
             ipv6_destination: u128::from_ne_bytes(ipv6hdr.destination),
-            total_length: size_of::<Ipv6Header>() as u16 + ipv6hdr.payload_length.get(),
-            network_header_length: network_header_length as u16,
+            total_length: ipv6hdr.total_length(),
+            transport_length: ipv6hdr
+                .payload_length
+                .get()
+                .saturating_sub(extension_length as u16),
             ttl: ipv6hdr.hop_limit,
             protocol,
         })
@@ -215,8 +216,8 @@ impl PacketInfo {
     fn to_packet_log<T: NetworkHeader>(&self, header: &T) -> EbpfEventIpv6 {
         let header_length = header.header_length();
         let data_length = self
-            .total_length
-            .saturating_sub(self.network_header_length + u16::from(header_length));
+            .transport_length
+            .saturating_sub(u16::from(header_length));
 
         EbpfEventIpv6::new(
             unsafe { bpf_ktime_get_ns() },

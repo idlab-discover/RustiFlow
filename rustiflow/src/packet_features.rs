@@ -201,11 +201,7 @@ impl PacketFeatures {
                 destination_ip: Ipv6Addr::from(header.destination).into(),
                 protocol,
                 timestamp_us,
-                length: if capture_tcp_payload {
-                    declared_length.saturating_add(40)
-                } else {
-                    packet.len() as u16
-                },
+                length: header.total_length(),
                 ttl: header.hop_limit,
                 ..Self::default()
             },
