@@ -109,9 +109,10 @@ def stable(path):
         return rows.fieldnames, result
 
 
-def verify(case, out, offline):
-    from benchmark import capture, query, write_json
+def verify(options, out, offline):
+    from benchmark import capture, prepare, query, write_json
 
+    case = prepare(options)
     out.mkdir(parents=True, exist_ok=False)
     packets = list(frames(case["tx_mac"], case["rx_mac"]))
     trace, csv_path = out / "fixture.pcap", out / "pcap.csv"
@@ -122,6 +123,8 @@ def verify(case, out, offline):
     if len(expected) != 6 or sum(int(r["packet_count"]) for r in expected.values()) != 20:
         raise ValueError("unexpected offline packet or flow counts")
     for mode, queues in [("tc", None), ("verbs", case["verbs_queues"])]:
+        if prepare(options) != case:
+            raise RuntimeError("link, isolation or CPU selection changed before fixture")
         with capture(dict(case, verbs_queues=queues)) as metrics:
             query(case["sender"], "sudo", "-n", "python3", "-c", SEND, case["tx"],
                   str(SPACING_US), *[p.hex() for p in packets])
@@ -144,7 +147,7 @@ def verify(case, out, offline):
 
 
 def main():
-    from benchmark import parse_args, prepare
+    from benchmark import parse_args
 
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("sender", "receiver", "tx", "rx", "workdir", "out"):
@@ -158,7 +161,7 @@ def main():
     for key, value in vars(args).items():
         if key != "offline":
             options.extend(["--" + key.replace("_", "-"), value])
-    verify(prepare(parse_args(options)), Path(args.out), args.offline)
+    verify(parse_args(options), Path(args.out), args.offline)
 
 
 if __name__ == "__main__":

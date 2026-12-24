@@ -43,7 +43,8 @@ def prepare(args):
     if args.sender == args.receiver:
         raise ValueError("Tier 2 requires separate sender and receiver hosts")
     required_mtu = max(frame for frame, _ in frame_mix(args.size)) - 18
-    for role, host, dev in (("tx", args.sender, args.tx), ("rx", args.receiver, args.rx)):
+    endpoints = (("tx", args.sender, args.tx), ("rx", args.receiver, args.rx))
+    for role, host, dev in endpoints:
         if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", dev):
             raise ValueError("invalid interface")
         nic = NET / dev
@@ -60,6 +61,12 @@ def prepare(args):
     if case["rx_mac"] == case["tx_mac"]:
         raise ValueError("use distinct Ethernet endpoints")
     case["worker"] = str(Path(args.workdir) / "calibrate.py")
+    for role, host, dev in endpoints:
+        modes = json.loads(query(host, "python3", "-B", case["worker"], "--check-isolation", dev))
+        if (not isinstance(modes, dict) or set(modes) != {"ipv4", "ipv6"}
+                or any(mode not in ("off", "blackhole") for mode in modes.values())):
+            raise ValueError(f"{host} {dev} did not confirm traffic isolation")
+        case[role + "_isolation"] = modes
     if args.cpus is None:
         case["cpus"] = json.loads(query(args.sender, "python3", "-B", case["worker"],
                                         "--cpus", args.tx))
@@ -797,6 +804,7 @@ def duplex_trial(case, out, live):
     reverse = dict(case, sender=case["receiver"], receiver=case["sender"],
                    tx=case["rx"], rx=case["tx"], tx_mac=case["rx_mac"], rx_mac=case["tx_mac"],
                    tx_mbps=case["rx_mbps"], rx_mbps=case["tx_mbps"], prime=None)
+    reverse.update(tx_isolation=case.get("rx_isolation"), rx_isolation=case.get("tx_isolation"))
     cases = [case, reverse]
     with ExitStack() as stack, ExitStack() as stops:
         observe = live or case.get("wire_samples")
@@ -849,6 +857,8 @@ def campaign(args):
             status = max(status, 2)
             continue
         if not args.calibrate_only:
+            if prepare(args) != case:
+                raise RuntimeError("link, isolation or CPU selection changed after calibration")
             result = trial(case, args.out / f"{index}-capture", live=True)
             if not result["qualified"]:
                 status = max(status, 2)

@@ -90,12 +90,28 @@ class BenchmarkTest(unittest.TestCase):
 
     @patch("benchmark.query")
     def test_selects_sender_workers_on_a_capable_pair(self, query):
-        query.side_effect = ["1 800000 02:00:00:00:00:01", "1 800000 02:00:00:00:00:02", "[2,4]"]
+        query.side_effect = ["1 800000 02:00:00:00:00:01", "1 800000 02:00:00:00:00:02",
+                             '{"ipv4":"off","ipv6":"off"}',
+                             '{"ipv4":"blackhole","ipv6":"off"}', "[2,4]"]
         case = prepare(self.args)
         self.assertEqual((case["cpus"], case["size"], case["burst"], case["repeat"]),
                          ([2, 4], "caida-b", 1, 3))
+        self.assertEqual(query.call_args_list[2:4], [
+            call("sender", "python3", "-B", "lab/calibrate.py", "--check-isolation", "eth1"),
+            call("receiver", "python3", "-B", "lab/calibrate.py", "--check-isolation", "eth2"),
+        ])
+        self.assertEqual(case["rx_isolation"], dict(ipv4="blackhole", ipv6="off"))
         self.assertFalse(case["calibrate_only"])
         self.assertIsNone(case["csv_queue_capacity"])
+
+    @patch("benchmark.trial")
+    @patch("benchmark.query")
+    def test_no_calibration_without_explicit_receiver_isolation(self, query, trial):
+        query.side_effect = ["1 800000 02:00:00:00:00:01", "1 800000 02:00:00:00:00:02",
+                             '{"ipv4":"off","ipv6":"off"}', '{"ipv4":"off"}']
+        with self.assertRaisesRegex(ValueError, "receiver.*eth2"):
+            campaign(self.args)
+        trial.assert_not_called()
 
     @patch("sys.stderr")
     def test_reverse_refresh_requires_one_way_live_prime_and_an_interior_time(self, _stderr):
@@ -331,7 +347,15 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(campaign(self.args), 2)
         self.assertEqual([call.kwargs["live"] for call in trial.call_args_list],
                          [False, False, True])
-        self.assertEqual(prepare_case.call_count, 2)
+        self.assertEqual(prepare_case.call_count, 3)
+
+    @patch("benchmark.prepare")
+    @patch("benchmark.trial", return_value=dict(qualified=True))
+    def test_change_after_calibration_cancels_live_trial(self, trial, prepare_case):
+        prepare_case.side_effect = [dict(rx_mac="a"), dict(rx_mac="b")]
+        with self.assertRaisesRegex(RuntimeError, "changed after calibration"):
+            campaign(self.args)
+        trial.assert_called_once_with(dict(rx_mac="a"), self.args.out / "1-baseline", live=False)
 
     @patch("benchmark.prepare")
     @patch("benchmark.trial")

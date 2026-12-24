@@ -137,6 +137,8 @@ def campaign(args):
         if not trial(calibration, opts.out / f"{index}-baseline", False)["qualified"]:
             status = max(status, 2)
         elif not opts.calibrate_only:
+            if [bench.prepare(a) for a in args] != cases:
+                raise RuntimeError("link, isolation or CPU selection changed after calibration")
             result = trial(cases, opts.out / f"{index}-capture", True)
             if not result["qualified"]:
                 status = max(status, 2)

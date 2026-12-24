@@ -11,6 +11,30 @@ MTU, PCIe width, pause settings, queues, RSS, offloads and CPU topology.
 Use isolated links. Direct steering diverts traffic from Linux and pktgen
 start/stop affects the whole network namespace. Reserve it exclusively.
 
+Protect **both** hosts even with capture off. Linux can forward test frames
+through its default gateway during calibration, steering misses and shutdown.
+Before each window the controller rejects bridge/bond members, possible
+default interfaces and unguarded forwarding. Inspect without sending traffic
+with `python3 -B calibrate.py --check-isolation "$dev"` in each workdir.
+This read-only check cannot establish physical isolation or audit local
+delivery, NAT, BPF or out-of-band forwarding.
+
+Use a dedicated non-routing pair. On forwarding hosts reserve a free rule
+priority after the standard local lookup and before any other lookup on
+each test interface. For example, after checking `ip -4 rule` and `ip -6 rule`
+and setting `dev` and `priority` on each host, run
+
+```bash
+sudo ip -4 rule add priority "$priority" iif "$dev" to 198.18.0.0/15 blackhole
+sudo ip -6 rule add priority "$priority" iif "$dev" to 2001:db8::/32 blackhole
+```
+
+Also drop both synthetic prefixes at test-port ingress before local delivery.
+Keep the health-check addresses distinct. Verify drop counters with low-rate
+test frames and unchanged `IpForwDatagrams` and `Ip6OutForwDatagrams` via
+`nstat -az`. Stop on drift. After all traffic ends, remove only the rules
+you added using the same selectors with `del` in place of `add`.
+
 From the repository root in Bash, set SSH aliases `SENDER`, `RECEIVER`,
 test ports `TX`, `RX`, and an existing remote `WORKDIR` on each host.
 Use Python 3, noninteractive sudo, ethtool and mlx5-style physical counters

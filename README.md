@@ -220,7 +220,8 @@ without root. It includes flow updates and writer shutdown.
 - **Tier 1** covers [offline, replay and veth](docs/profiling/README.md) and
   [local physical links](docs/benchmark-history.md).
 - **Tier 2** uses [dedicated physical hosts](docs/ethernet-gauntlet.md).
-  Check both negotiated speeds. Compare capture off and live rates,
+  Isolate both ports from forwarding. Check both negotiated speeds.
+  Compare capture off and live rates,
   misses, drops and finalized packet counts. For multiple links see
   [independent receivers](docs/ethernet-gauntlet.md#concurrent-independent-links).
 
