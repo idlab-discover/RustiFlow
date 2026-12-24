@@ -837,6 +837,10 @@ def parse_args(argv):
     parser.add_argument("--duplex", action="store_true", help="send concurrently in both directions")
     parser.add_argument("--verbs-flows", type=int,
                         help=f"use verbs TX with 1–{MAX_VERBS_FLOWS} randomized tuples")
+    parser.add_argument("--verbs-seed", type=int,
+                        help="nonzero 32-bit seed for untagged verbs UDP tuple selection")
+    parser.add_argument("--verbs-hot-percent", type=int,
+                        help="target share of untagged verbs UDP on the first tuple (1–99)")
     parser.add_argument("--verbs-tagged", action="store_true",
                         help="add checksummed packet IDs to fixed-size UDP or mixed streams and sessions")
     parser.add_argument("--verbs-empw", action="store_true",
@@ -915,6 +919,13 @@ def parse_args(argv):
             parser.error("--verbs-tagged requires fixed-size verbs UDP or mixed streams/sessions >= 86 bytes")
     if args.verbs_empw and not args.verbs_flows:
         parser.error("--verbs-empw requires --verbs-flows")
+    if args.verbs_seed is not None or args.verbs_hot_percent is not None:
+        if not args.verbs_flows or args.verbs_tagged or args.verbs_profile != "udp":
+            parser.error("--verbs-seed and --verbs-hot-percent require untagged verbs UDP")
+        if args.verbs_seed is not None and not 1 <= args.verbs_seed < 2**32:
+            parser.error("--verbs-seed must be a nonzero 32-bit unsigned integer")
+        if args.verbs_hot_percent is not None and (args.verbs_flows < 2 or not 1 <= args.verbs_hot_percent < 100):
+            parser.error("--verbs-hot-percent requires 1–99 and at least two tuples")
     if args.verbs_profile != "udp" and not args.verbs_flows:
         parser.error("paired profiles require --verbs-flows")
     if args.verbs_session_packets is not None and args.verbs_profile != "mixed-sessions":

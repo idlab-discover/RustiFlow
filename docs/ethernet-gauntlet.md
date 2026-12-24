@@ -117,6 +117,11 @@ source address. Default UDP uses a zero checksum. Budget sender buffers
 per process below 12 GiB and one third of available host and visible
 cgroup memory. Allow extra space for threads and provider resources.
 
+For untagged UDP, `--verbs-seed 1234` changes the per-worker sequences.
+`--verbs-hot-percent 80` directs about 80% to the first tuple and spreads
+the rest uniformly over the others. Rebuild both senders and copy the
+matching `calibrate.py`. Check the reported settings and tuple counts.
+
 ### Multi-packet transmit
 
 Both modes pace chains of 32 independently selected frames. Ordinary verbs

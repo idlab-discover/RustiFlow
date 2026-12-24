@@ -173,6 +173,9 @@ def assess(case, tx, rx):
             issues.append("unexpected verbs sender mode")
         if tx.get("tagged", False) != case.get("verbs_tagged", False):
             issues.append("unexpected payload mode")
+        for field in ("seed", "hot_percent"):
+            if tx.get(field) != case.get(f"verbs_{field}"):
+                issues.append(f"unexpected sender {field}")
         if case.get("verbs_tagged") and case.get("verbs_profile") == "udp":
             if not tx.get("udp_worker_tags") or tx.get("frame_bytes") != frame_mix(case["size"])[0][0]:
                 issues.append("unexpected UDP tag format")
@@ -246,6 +249,10 @@ def send_verbs(case):
         cmd.append(profile)
     if case.get("verbs_tagged"):
         cmd.append("--tagged")
+    if case.get("verbs_seed"):
+        cmd.extend(["--seed", str(case["verbs_seed"])])
+    if case.get("verbs_hot_percent"):
+        cmd.extend(["--hot-percent", str(case["verbs_hot_percent"])])
     if case.get("verbs_session_packets"):
         cmd.extend(["--session-packets", str(case["verbs_session_packets"])])
     if case.get("verbs_windows"):

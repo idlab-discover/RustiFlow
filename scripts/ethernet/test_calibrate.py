@@ -26,6 +26,17 @@ class CalibrationTest(unittest.TestCase):
                 result = assess(dict(case, verbs_empw=requested), tx, self.rx)
                 self.assertEqual(result["qualified"], expected)
 
+    def test_seed_and_skew_require_matching_sender_evidence(self):
+        case = dict(self.case, verbs_flows=1000)
+        settings = dict(verbs_seed=42, verbs_hot_percent=90)
+        tx = dict(self.tx, seed=42, hot_percent=90)
+        self.assertTrue(assess(dict(case, **settings), tx, self.rx)["qualified"])
+        for requested, reported in [(case, tx), (dict(case, **settings), self.tx),
+                                    (dict(case, **settings), dict(tx, seed=41)),
+                                    (dict(case, **settings), dict(tx, hot_percent=89))]:
+            with self.subTest(requested=requested, reported=reported):
+                self.assertFalse(assess(requested, reported, self.rx)["qualified"])
+
     def test_tagged_mode_rejects_missing_or_inconsistent_sender_evidence(self):
         for requested, reported, expected in [(False, None, True), (False, False, True),
                                               (True, None, False), (True, False, False),

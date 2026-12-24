@@ -362,6 +362,25 @@ int main(int argc, char **argv) {
     @patch("calibrate.verbs_device", return_value=Path("test_device"))
     @patch("calibrate.time.sleep")
     @patch("calibrate.subprocess.check_output")
+    def test_udp_seed_and_hot_tuple_selection(self, run, _sleep, _device):
+        base = "--sender s --receiver r --tx tx --rx rx --workdir lab --out trial --rate 200 --size 1518".split()
+        options = "--verbs-seed 4294967295 --verbs-hot-percent 80".split()
+        udp = ["--verbs-flows", "2"]
+        for invalid in [[], ["--verbs-flows", "1"], udp + ["--verbs-tagged"],
+                        udp + ["--verbs-profile", "tcp-pairs"], udp + ["--verbs-seed", "0"],
+                        udp + ["--verbs-seed", "4294967296"], udp + ["--verbs-hot-percent", "0"],
+                        udp + ["--verbs-hot-percent", "100"]]:
+            with self.subTest(invalid=invalid), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                parse_args(base + options + invalid)
+        case = vars(parse_args(base + udp + options + ["--cpus", "3,5"]))
+        run.side_effect = ["tx_packets_phy: 1", '{"sent":10,"counts":[8,2]}', "tx_packets_phy: 11"]
+        with patch.object(Path, "read_bytes", return_value=b"sender"):
+            send_verbs(dict(case, tx_mac="source", rx_mac="target"))
+        self.assertEqual(run.call_args_list[1].args[0][8:], ["--seed", "4294967295", "--hot-percent", "80", "3", "5"])
+
+    @patch("calibrate.verbs_device", return_value=Path("test_device"))
+    @patch("calibrate.time.sleep")
+    @patch("calibrate.subprocess.check_output")
     def test_turnover_reaches_sender_and_readback(self, run, _sleep, _device):
         case = dict(tx="tx", tx_mac="source", rx_mac="target", rate=200, size="mix-364",
                     verbs_profile="mixed-sessions", verbs_flows=2, verbs_tagged=True,
