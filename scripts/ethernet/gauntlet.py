@@ -148,17 +148,21 @@ def worker_totals(reports):
     sent = errors = 0
     starts, stops = [], []
     for report in reports.values():
-        packets = re.search(r"pkts-sofar: (\d+)\s+errors: (\d+)", report)
-        window = re.search(r"started: (\d+)us\s+stopped: (\d+)us", report)
-        if not packets or not window or not int(packets[1]):
+        packets = re.findall(r"pkts-sofar: (\d+)\s+errors: (\d+)", report)
+        window = re.findall(r"started: (\d+)us\s+stopped: (\d+)us", report)
+        if len(packets) != 1 or len(window) != 1:
             raise RuntimeError("missing worker traffic")
-        sent += int(packets[1])
-        errors += int(packets[2])
-        starts.append(int(window[1]))
-        stops.append(int(window[2]))
-    elapsed = (max(stops) - min(starts)) / 1e6
-    if elapsed <= 0:
+        count, failed = map(int, packets[0])
+        if not count:
+            raise RuntimeError("missing worker traffic")
+        sent += count
+        errors += failed
+        start, stop = map(int, window[0])
+        starts.append(start)
+        stops.append(stop)
+    if not starts or min(stops) <= max(starts):
         raise RuntimeError("invalid pktgen window")
+    elapsed = (max(stops) - min(starts)) / 1e6
     return sent, errors, elapsed
 
 

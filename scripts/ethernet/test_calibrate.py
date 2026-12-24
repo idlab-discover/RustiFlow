@@ -8,10 +8,21 @@ from gauntlet import configure_pktgen, frame_mix, target_pps
 
 
 class CalibrationTest(unittest.TestCase):
+    @staticmethod
+    def workers(flags="UDPDST_RND SHARED"):
+        return {
+            f"test@{cpu}": (
+                f"ifname: test@{cpu}\nqueue_map_min: {i}  queue_map_max: {i}\n"
+                f"Flags:  {flags}  \nCurrent:\npkts-sofar: 500000  errors: 0\n"
+                "started: 100000us  stopped: 142560us\n"
+            )
+            for i, cpu in enumerate([1, 3])
+        }
+
     def setUp(self):
-        self.case = dict(rate=100, size="512")
+        self.case = dict(rate=100, size="512", tx="test", burst=1, cpus=[1, 3])
         self.sent = 1000000
-        self.tx = dict(seconds=.04256, sent=self.sent, errors=0,
+        self.tx = dict(seconds=.04256, sent=self.sent, errors=0, reports=self.workers(),
                        counters={"tx_packets_phy": self.sent})
         self.rx = dict(rx_packets_phy=self.sent, rx_bytes_phy=512*self.sent,
                        rx_packets=self.sent, rx_out_of_buffer=0, rx_512_to_1023_bytes_phy=self.sent)
@@ -92,8 +103,7 @@ class CalibrationTest(unittest.TestCase):
                 flags.append("SHARED")
             if unstamped:
                 flags.append("NO_TIMESTAMP")
-            report = "     Flags:  " + "  ".join(flags) + "  \nCurrent:\n"
-            reports = {"test@1": report, "test@3": report}
+            reports = self.workers("  ".join(flags))
             with patch("gauntlet.pg_set") as write, ExitStack() as stack:
                 for queue, cpu in enumerate(case["cpus"]):
                     configure_pktgen(case, cpu, queue, stack, port_min=10000)
@@ -101,14 +111,41 @@ class CalibrationTest(unittest.TestCase):
             self.assertEqual((commands.count("flag !SHARED"), commands.count("flag NO_TIMESTAMP")),
                              (2 * unshared, 2 * unstamped))
             self.assertTrue(assess(case, dict(self.tx, reports=reports), self.rx)["qualified"])
-            if not unshared and not unstamped:
-                continue
+            report = reports["test@3"]
+            toggled = set(flags)
             for other in ["", report * 2, report.replace("UDPDST_RND", "UDPSRC_RND"),
-                          "Flags: UDPDST_RND SHARED\n"]:
-                tx = dict(self.tx, reports={"test@1": report, "test@3": other})
-                self.assertEqual(assess(case, tx, self.rx)["issues"], ["unexpected pktgen flags"])
+                          self.workers(" ".join(sorted(toggled ^ {"SHARED"})))["test@3"],
+                          self.workers(" ".join(sorted(toggled ^ {"NO_TIMESTAMP"})))["test@3"]]:
+                tx = dict(self.tx, reports={**reports, "test@3": other})
+                self.assertEqual(assess(case, tx, self.rx)["issues"], ["inconsistent pktgen worker evidence"])
             for missing in [{}, {"test@3": report}, {"test@1": report, "test@4": report}]:
                 self.assertFalse(assess(case, dict(self.tx, reports=missing), self.rx)["qualified"])
+
+    def test_pktgen_totals_require_matching_workers_even_at_the_requested_rate(self):
+        reports = self.tx["reports"]
+        second = reports["test@3"]
+        for change in [
+            reports["test@1"], second.replace("queue_map_min: 1", "queue_map_min: 0"),
+            second.replace("500000", "499999"), second.replace("errors: 0", "errors: 1"),
+            second.replace("100000us", "142560us"), second.replace("142560us", "142561us"),
+            second + "started: 1us stopped: 2us\n", second + "burst: 4\n", None,
+        ]:
+            with self.subTest(change=change):
+                tx = dict(self.tx, reports={**reports, "test@3": change})
+                self.assertEqual(assess(self.case, tx, self.rx)["issues"],
+                                 ["inconsistent pktgen worker evidence"])
+        grouped = {k: v + "burst: 4\n" for k, v in reports.items()}
+        case = dict(self.case, burst=4)
+        self.assertTrue(assess(case, dict(self.tx, reports=grouped), self.rx)["qualified"])
+        self.assertFalse(assess(case, self.tx, self.rx)["qualified"])
+
+    def test_pktgen_workers_need_a_common_window(self):
+        from gauntlet import worker_totals
+
+        left, right = self.workers().values()
+        with self.assertRaisesRegex(RuntimeError, "invalid pktgen window"):
+            worker_totals({"test@1": left.replace("142560us", "120000us"),
+                           "test@3": right.replace("100000us", "120000us")})
 
     def test_priority_drops_are_separate_from_host_queue_misses(self):
         from calibrate import counters

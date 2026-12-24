@@ -131,10 +131,22 @@ def check_histogram(size, rx, controls=()):
                     for key, frames in observed.items()))
 
 
-def pktgen_flags_match(case, reports):
-    if set(reports) != {f"{case['tx']}@{cpu}" for cpu in case["cpus"]}:
+def pktgen_workers_match(case, tx):
+    reports = tx.get("reports")
+    workers = [f"{case['tx']}@{cpu}" for cpu in case["cpus"]]
+    if not isinstance(reports, dict) or len(reports) != len(workers) or set(reports) != set(workers):
         return False
-    for report in reports.values():
+    for queue, worker in enumerate(workers):
+        report = reports[worker]
+        if not isinstance(report, str) or re.findall(r"\bifname:\s*(\S+)", report) != [worker]:
+            return False
+        queues = re.findall(r"queue_map_min:\s*(\d+)\s+queue_map_max:\s*(\d+)", report)
+        if queues != [(str(queue), str(queue))]:
+            return False
+        # Linux omits the burst line for single-packet pacing.
+        bursts = re.findall(r"^\s*burst:\s*(\S+)", report, re.MULTILINE)
+        if (bursts or ["1"]) != [str(case["burst"])]:
+            return False
         lines = re.findall(r"^\s*Flags:[ \t]*(.*)$", report, re.MULTILINE)
         if len(lines) != 1:
             return False
@@ -143,7 +155,10 @@ def pktgen_flags_match(case, reports):
                 or ("SHARED" in flags) == case.get("pktgen_unshared", False)
                 or ("NO_TIMESTAMP" in flags) != case.get("pktgen_no_timestamp", False)):
             return False
-    return True
+    try:
+        return worker_totals(reports) == (tx["sent"], tx["errors"], tx["seconds"])
+    except (RuntimeError, ValueError):
+        return False
 
 
 def assess(case, tx, rx):
@@ -185,9 +200,8 @@ def assess(case, tx, rx):
                 issues.append("unexpected TCP options profile")
             elif options != "none" and not {"syn_ipv4", "syn_ipv6"} <= tx.keys():
                 issues.append("missing SYN counts")
-    elif case.get("pktgen_unshared") or case.get("pktgen_no_timestamp"):
-        if not pktgen_flags_match(case, tx.get("reports", {})):
-            issues.append("unexpected pktgen flags")
+    elif not pktgen_workers_match(case, tx):
+        issues.append("inconsistent pktgen worker evidence")
     if tx["errors"]:
         issues.append(f"{source} errors")
     if abs(transmitted - sent) > .001 * sent:

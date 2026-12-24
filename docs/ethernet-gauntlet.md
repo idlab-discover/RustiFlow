@@ -84,6 +84,8 @@ rates for at least five minutes and run longer endurance checks.
   Select workers with `--cpus 0,1`. Label shared-tuple `--burst` runs
   separately from single-packet pacing. `--pktgen-unshared` requires burst
   1. `--pktgen-no-timestamp` skips the sender’s payload timestamp.
+  Qualification checks each worker’s interface, queue, flags and burst.
+  Worker windows must overlap. Rates span the earliest start to the last stop.
 * `--prime` sends a reverse ping before each window. For one-way IPv4 UDP
   compare cold starts with `--warmup-udp`, four 64-byte frames on ports
   10 and 9001 at 25 ms spacing before capture and counters. Keep both
