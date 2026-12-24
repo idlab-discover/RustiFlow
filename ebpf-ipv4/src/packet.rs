@@ -1,9 +1,6 @@
 use aya_ebpf::{maps::RingBuf, programs::TcContext, EbpfContext};
 use zerocopy::{FromBytes, IntoBytes};
 
-/// Loads fixed-size wire headers from the packet. `FromBytes` limits loads to
-/// layouts that accept every bit pattern; `IntoBytes` lets a copy helper fill
-/// the header in place.
 pub(crate) trait PacketContext: EbpfContext {
     fn load_header<T: FromBytes + IntoBytes + Copy>(&self, offset: usize) -> Result<T, ()>;
 }
@@ -11,9 +8,7 @@ pub(crate) trait PacketContext: EbpfContext {
 impl PacketContext for TcContext {
     #[inline(always)]
     fn load_header<T: FromBytes + IntoBytes + Copy>(&self, offset: usize) -> Result<T, ()> {
-        // Most headers are in the linear part of the skb. Keep offsets small
-        // for the verifier, falling back to the helper for fragmented buffers
-        // and long IPv6 extension chains.
+        // The verifier needs bounded offsets. Helpers handle nonlinear skbs.
         if offset <= 255 {
             let start = self.data() + offset;
             if start + size_of::<T>() <= self.data_end() {
@@ -26,8 +21,7 @@ impl PacketContext for TcContext {
     }
 }
 
-/// Reservations are aligned to eight bytes, even though ring records are
-/// packed. Preserve the byte layout and let LLVM store whole words.
+/// Ring alignment permits word stores without changing packed records.
 #[inline(always)]
 pub(crate) fn submit_event<T: IntoBytes + 'static>(queue: &RingBuf, event: T) -> bool {
     #[repr(C, align(8))]

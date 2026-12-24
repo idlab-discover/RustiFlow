@@ -46,14 +46,13 @@ fn skip_ipv6_ext_headers(
     mut next_hdr: u8,
     mut offset: usize,
 ) -> Result<(u8, usize), ()> {
-    // Unrolled loop using a fixed number of iterations
     for _ in 0..MAX_EXT_HEADERS {
         let Some(extension) = Ipv6Extension::from_next_header(next_hdr) else {
             break;
         };
         let prefix = ctx.load_header::<[u8; 4]>(offset)?;
         let length = extension.header_length(prefix).ok_or(())?;
-        // Validate the full extension, not just the prefix used to decode it.
+        // Reject truncated extensions.
         ctx.load_header::<u8>(offset + length - 1)?;
         offset += length;
         next_hdr = prefix[0];

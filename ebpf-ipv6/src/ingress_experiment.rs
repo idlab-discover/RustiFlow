@@ -49,8 +49,7 @@ fn observe(ctx: &impl PacketContext) -> Result<(), ()> {
 impl PacketContext for XdpContext {
     #[inline(always)]
     fn load_header<T: FromBytes + IntoBytes + Copy>(&self, offset: usize) -> Result<T, ()> {
-        // Keep the direct read within the verifier's range tracking. Longer
-        // extension chains and headers spanning buffers use the copy helper.
+        // Bound direct offsets for the verifier.
         if offset <= 255 {
             let start = self.data() + offset;
             if start + size_of::<T>() <= self.data_end() {
