@@ -100,9 +100,33 @@ static void check_budget(void) {
     assert(allocation_bytes(templates, 0) > allocation_budget(UINT64_MAX));
 }
 
+static void check_udp_choices(void) {
+    assert(worker_seed(0, 0) == 0x9e3779b9u);
+    assert(worker_seed(1, 0) == 0x3c6ef372u);
+    assert(worker_seed(31, 0) == 0xc6ef3720u);
+    assert(worker_seed(0, UINT32_MAX) == UINT32_MAX);
+    assert(worker_seed(1, UINT32_MAX) == 0x9e3779b9u);
+    assert(worker_seed(31, 1) == 0x28b7bd7bu);
+    for (unsigned k = 1; k < 100; k++) {
+        uint32_t cutoff = (uint64_t)UINT32_MAX * k / 100;
+        assert(!hot_tuple(1, cutoff, MAX_FLOWS));
+        assert(!hot_tuple(cutoff, cutoff, MAX_FLOWS));
+        assert(hot_tuple(cutoff + 1, cutoff, MAX_FLOWS) == 1);
+        assert(hot_tuple(UINT32_MAX, cutoff, MAX_FLOWS) == MAX_FLOWS - 1);
+        assert(hot_tuple(UINT32_MAX, cutoff, 2) == 1);
+        uint64_t remaining = UINT32_MAX - cutoff;
+        for (unsigned i = 1; i < 100; i++) {
+            uint32_t first = cutoff + 1 + (remaining * i + 99) / 100;
+            assert(hot_tuple(first - 1, cutoff, 101) == i);
+            assert(hot_tuple(first, cutoff, 101) == i + 1);
+        }
+    }
+}
+
 int main(void) {
     check_completions();
     check_budget();
+    check_udp_choices();
     qp.wr_start = begin;
     qp.wr_complete = end;
     provider.wr_raw_wqe = post;

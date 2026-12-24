@@ -40,6 +40,7 @@ struct worker {
 static struct worker workers[MAX_WORKERS];
 static struct ibv_mr *mr;
 static unsigned size, stride, flows, templates, nworkers, seconds;
+static unsigned hot_percent;
 static enum packet_profile profile;
 static unsigned session_packets = SESSION_PACKETS;
 static enum window_profile windows;
@@ -72,8 +73,9 @@ static uint64_t now(void) {
 
 static unsigned number(const char *text, unsigned min, unsigned max) {
     char *end;
+    errno = 0;
     unsigned long val = strtoul(text, &end, 10);
-    if (!text[0] || *end || val < min || val > max) {
+    if (errno || *text < '0' || *text > '9' || *end || val < min || val > max) {
         fprintf(stderr, "invalid argument: %s\n", text);
         exit(1);
     }
@@ -189,6 +191,17 @@ static inline uint32_t random_value(uint32_t *state) {
     return *state = x;
 }
 
+static uint32_t worker_seed(unsigned worker, uint32_t seed) {
+    if (!seed) return 0x9e3779b9u * (worker + 1);
+    return 1 + (seed - 1 + UINT64_C(0x9e3779b9) * worker) % UINT32_MAX;
+}
+
+// Xorshift32 visits 1..UINT32_MAX. Partition the remaining values evenly.
+static inline unsigned hot_tuple(uint32_t choice, uint32_t cutoff, unsigned count) {
+    if (choice <= cutoff) return 0;
+    return 1 + (uint64_t)(choice - cutoff - 1) * (count - 1) / (UINT32_MAX - cutoff);
+}
+
 static void setup(struct worker *w, struct ibv_pd *pd) {
     w->counts = calloc(templates, sizeof(uint64_t));
     if (!w->counts) die("counts");
@@ -277,6 +290,7 @@ static void *send_loop(void *arg) {
     uint64_t end = start + (uint64_t)seconds * 1000000000;
     uint64_t deadline = end + 2000000000;
     uint32_t x = w->rng;
+    uint32_t cutoff = (uint64_t)UINT32_MAX * hot_percent / 100;
     unsigned worker = w - workers;
     unsigned first = flows * worker / nworkers;
     unsigned owned = flows * (worker + 1) / nworkers - first;
@@ -293,7 +307,13 @@ static void *send_loop(void *arg) {
         while ((t = now()) < target && t < end) {
         }
         if (t >= end) break;
-        for (unsigned i = 0; i < BATCH; i++) {
+        if (cutoff) {
+            for (unsigned i = 0; i < BATCH; i++) {
+                unsigned id = hot_tuple(random_value(&x), cutoff, flows);
+                w->counts[id]++;
+                scatter[i].addr = (uintptr_t)mr->addr + (size_t)stride * id;
+            }
+        } else for (unsigned i = 0; i < BATCH; i++) {
             uint64_t choice = random_value(&x);
             if (payloads) {
                 unsigned pick = (choice * (2 * owned)) >> 32;
@@ -385,7 +405,9 @@ int main(int argc, char **argv) {
     if (argc < 9 || argc > 16 + MAX_WORKERS) {
         fprintf(stderr, "verbs_tx DEVICE SRC_MAC DST_MAC FRAME_BYTES FLOWS PPS SECONDS "
                         "[tcp-pairs|mixed-pairs|mixed-streams|mixed-sessions] [--tagged] "
-                        "[--session-packets N] [--windows PROFILE] [--tcp-options PROFILE] CPU...\n");
+                        "[--session-packets N] [--windows PROFILE] [--tcp-options PROFILE] CPU...\n"
+                        "Untagged fixed UDP accepts [--seed 1..4294967295] "
+                        "[--hot-percent 1..99] before CPU IDs.\n");
         return 2;
     }
     mac(argv[2], eth.ether_shost);
@@ -399,7 +421,31 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[8], "mixed-sessions")) profile = MIXED_SESSIONS;
     int dynamic = profile == MIXED_STREAMS || profile == MIXED_SESSIONS;
     unsigned first_cpu = profile == UDP ? 8 : 9;
+    uint32_t seed = 0;
+    while (first_cpu < (unsigned)argc) {
+        const char *option = argv[first_cpu];
+        int set_seed = !strcmp(option, "--seed");
+        if (!set_seed && strcmp(option, "--hot-percent")) break;
+        if (profile != UDP || first_cpu + 1 >= (unsigned)argc || (set_seed ? seed : hot_percent)) {
+            fprintf(stderr, "%s requires one value and untagged fixed UDP\n", option);
+            return 2;
+        }
+        if (set_seed)
+            seed = number(argv[first_cpu + 1], 1, UINT32_MAX);
+        else {
+            if (flows < 2) {
+                fputs("--hot-percent requires at least two tuples\n", stderr);
+                return 2;
+            }
+            hot_percent = number(argv[first_cpu + 1], 1, 99);
+        }
+        first_cpu += 2;
+    }
     if ((dynamic || profile == UDP) && first_cpu < (unsigned)argc && !strcmp(argv[first_cpu], "--tagged")) {
+        if (seed || hot_percent) {
+            fputs("--seed and --hot-percent require untagged fixed UDP\n", stderr);
+            return 2;
+        }
         tagged = 1;
         first_cpu++;
     }
@@ -502,7 +548,7 @@ int main(int argc, char **argv) {
     }
     for (unsigned i = 0; i < nworkers; i++) {
         struct worker *w = &workers[i];
-        w->rng = 0x9e3779b9u * (i + 1);
+        w->rng = worker_seed(i, seed);
         setup(w, pd);
         err = pthread_create(&w->thread, NULL, send_loop, w);
         if (err) {
@@ -548,6 +594,8 @@ int main(int argc, char **argv) {
         printf("{\"requested\":null,\"requested_wire_bytes\":%" PRIu64, bytes_per_second * seconds);
     else
         printf("{\"requested\":%" PRIu64, pps * seconds);
+    if (seed) printf(",\"seed\":%" PRIu32, seed);
+    if (hot_percent) printf(",\"hot_percent\":%u", hot_percent);
     if (udp_headers) printf(",\"udp_worker_tags\":true,\"frame_bytes\":%u", size + 4);
     printf(",\"generated\":%" PRIu64 ",\"completed\":%" PRIu64 ",\"completion_events\":%" PRIu64
            ",\"start_ns\":%" PRIu64 ",\"finish_ns\":%" PRIu64 ",\"drain_ns\":%" PRIu64
