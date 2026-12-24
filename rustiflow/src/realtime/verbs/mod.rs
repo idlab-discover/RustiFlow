@@ -120,7 +120,6 @@ pub(super) async fn run<T: Flow>(
     }
     drop(ready);
     drop(running);
-    drop(exporter);
     for _ in 0..threads {
         if started.recv().await.is_none() {
             return Err(worker_exit(&mut tasks).await);
@@ -131,8 +130,10 @@ pub(super) async fn run<T: Flow>(
     info!("Waiting for Ctrl-C...");
     let result = tokio::select! {
         stop = super::wait_for_stop() => stop,
+        () = exporter.closed() => Err(anyhow::anyhow!("output writer stopped")),
         error = worker_exit(&mut tasks) => Err(error),
     };
+    drop(exporter);
     let before = latency.as_ref().map_or(0, |stats| stats.completed());
     let detached = receiver.detach();
     stop.send_replace(if detached.is_ok() {

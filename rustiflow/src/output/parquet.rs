@@ -190,6 +190,14 @@ pub struct Exporter<T> {
 }
 
 impl<T: Flow> Exporter<T> {
+    pub(super) fn is_closed(&self) -> bool {
+        self.jobs.is_closed()
+    }
+
+    pub(super) async fn closed(&self) {
+        self.jobs.closed().await
+    }
+
     pub(super) fn output(&self) -> ShardOutput<T> {
         let mut shard = Shard {
             exporter: self.clone(),

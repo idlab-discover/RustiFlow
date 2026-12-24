@@ -103,6 +103,9 @@ impl<T: Flow> ShardOutput<T> {
 
 /// Destination for the flows that each shard's flow table exports.
 pub trait FlowSink<T>: Send + 'static {
+    fn is_closed(&self) -> bool;
+    fn closed(&self) -> impl std::future::Future<Output = ()> + Send;
+
     /// Creates the output used by one shard for its lifetime.
     fn shard_output(&self) -> ShardOutput<T>;
 
@@ -113,12 +116,36 @@ pub trait FlowSink<T>: Send + 'static {
 
 /// All shards share the channel; used by tests that inspect exported flows.
 impl<T: Flow> FlowSink<T> for mpsc::Sender<T> {
+    fn is_closed(&self) -> bool {
+        self.is_closed()
+    }
+
+    async fn closed(&self) {
+        self.closed().await
+    }
+
     fn shard_output(&self) -> ShardOutput<T> {
         self.clone().into()
     }
 }
 
 impl<T: Flow> FlowSink<T> for FlowExporter<T> {
+    fn is_closed(&self) -> bool {
+        match self {
+            Self::Shared(messages) => messages.is_closed(),
+            Self::Parquet(exporter) => exporter.is_closed(),
+            Self::Csv { chunks, .. } => chunks.is_closed(),
+        }
+    }
+
+    async fn closed(&self) {
+        match self {
+            Self::Shared(messages) => messages.closed().await,
+            Self::Parquet(exporter) => exporter.closed().await,
+            Self::Csv { chunks, .. } => chunks.closed().await,
+        }
+    }
+
     fn shard_output(&self) -> ShardOutput<T> {
         let (clean, chunk_sender, capacity, encoders) = match self {
             Self::Shared(messages) => {
@@ -208,8 +235,11 @@ pub fn spawn_output_writer<T: Flow>(
     let (sender, receiver) = mpsc::channel(SHARD_FLOW_QUEUE_CAPACITY);
     let task = tokio::spawn(async move {
         let mut output = exporter.shard_output();
+        let result = tokio::select! {
+            result = connection_order::export(receiver, &mut output, offline_shards) => result,
+            () = exporter.closed() => Err(anyhow::anyhow!("output writer stopped")),
+        };
         drop(exporter);
-        let result = connection_order::export(receiver, &mut output, offline_shards).await;
         output.flush().await;
         drop(output);
         writer.await??;
@@ -463,6 +493,33 @@ mod tests {
             .export(BasicFlow::new(None, ip, 9, ip, 13, 17, 0))
             .await;
         assert!(channel.upgrade().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn history_export_reports_writer_failure_while_the_producer_is_alive() {
+        use crate::flows::unsw_nb15_flow::UnswNb15Flow;
+
+        let config = OutputConfig {
+            output: ExportMethodType::Csv,
+            export_path: Some("/dev/full".to_owned()),
+            ..OutputConfig::default()
+        };
+        let (exporter, writer) = spawn_output_writer::<UnswNb15Flow>(config, None).unwrap();
+        let mut shard = exporter.shard_output();
+        let ip = std::net::Ipv4Addr::LOCALHOST.into();
+        shard
+            .export(UnswNb15Flow::new(None, ip, 9, ip, 13, 17, 0))
+            .await;
+        tokio::time::timeout(Duration::from_secs(3), exporter.closed())
+            .await
+            .expect("history task kept the input open after a write error");
+        assert!(exporter.is_closed());
+        let error = writer.await.unwrap().unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::StorageFull
+        );
     }
 
     #[tokio::test]

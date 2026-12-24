@@ -91,8 +91,6 @@ pub async fn replay_bench<T: Flow>(
         &exporter,
         None,
     );
-    // The writer closes after the shards finish exporting.
-    drop(exporter);
 
     let mut handle_set = JoinSet::new();
     let mut source_stats = Vec::new();
@@ -137,7 +135,14 @@ pub async fn replay_bench<T: Flow>(
     // every source has drained.
     drop(shard_senders);
 
-    let sources = finish_sources(&mut handle_set, Shutdown::Drain).await;
+    let sources = tokio::select! {
+        result = finish_sources(&mut handle_set, Shutdown::Drain) => result,
+        () = exporter.closed() => {
+            handle_set.shutdown().await;
+            Err(anyhow::anyhow!("output writer stopped"))
+        }
+    };
+    drop(exporter);
     let shards = finish_shard_workers(workers).await;
     output_task.await.context("output writer task failed")??;
     sources?;

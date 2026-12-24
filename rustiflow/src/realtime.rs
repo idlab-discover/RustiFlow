@@ -556,11 +556,12 @@ where
     info!("Waiting for Ctrl-C...");
 
     if let Some(packet_rx) = packet_rx {
-        let _ = launch_packet_tui(packet_rx).await;
+        let _ = launch_packet_tui(packet_rx, || exporter.is_closed()).await;
     }
 
     let capture_result = tokio::select! {
         stop = wait_for_stop() => stop,
+        () = exporter.closed() => Err(anyhow::anyhow!("output writer stopped")),
         result = handle_set.join_next(), if !handle_set.is_empty() => {
             Err(unexpected_source_exit(result))
         }

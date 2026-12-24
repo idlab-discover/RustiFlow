@@ -47,7 +47,10 @@ impl App {
     }
 }
 
-pub async fn launch_packet_tui(packet_rx: Receiver<Vec<(u64, u64)>>) -> Result<(), Box<dyn Error>> {
+pub async fn launch_packet_tui(
+    packet_rx: Receiver<Vec<(u64, u64)>>,
+    output_closed: impl Fn() -> bool,
+) -> Result<(), Box<dyn Error>> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
@@ -56,7 +59,7 @@ pub async fn launch_packet_tui(packet_rx: Receiver<Vec<(u64, u64)>>) -> Result<(
 
     let mut app = App::new();
 
-    let res = run_app(&mut terminal, &mut app, packet_rx).await;
+    let res = run_app(&mut terminal, &mut app, packet_rx, output_closed).await;
 
     disable_raw_mode()?;
     execute!(
@@ -73,11 +76,15 @@ async fn run_app<B: Backend>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     mut packet_rx: Receiver<Vec<(u64, u64)>>,
+    output_closed: impl Fn() -> bool,
 ) -> Result<(), Box<dyn Error>>
 where
     B::Error: 'static,
 {
     loop {
+        if output_closed() {
+            return Ok(());
+        }
         #[cfg(feature = "gpu-fold")]
         if crate::gpu::failed() {
             return Ok(());

@@ -67,7 +67,7 @@ impl CaptureReader {
 
         let (senders, workers) = spawn_shard_workers::<T>(
             num_threads,
-            exporter,
+            &exporter,
             active_timeout,
             idle_timeout,
             early_export,
@@ -79,8 +79,10 @@ impl CaptureReader {
             dispatcher,
             T::CAPTURE_TCP_PAYLOAD,
             (expiration_check_interval * 1_000_000) as i64,
+            || exporter.is_closed(),
         )
         .await;
+        drop(exporter);
         // Finalize the valid prefix before returning read errors.
         let processed = finish_shard_workers(workers).await?;
         let path = self.path;
@@ -99,11 +101,13 @@ async fn dispatch_packets(
     mut dispatcher: ShardDispatcher,
     capture_tcp_payload: bool,
     check_interval_us: i64,
+    output_closed: impl Fn() -> bool,
 ) -> anyhow::Result<u64> {
     let mut decoded = 0;
     let mut next_check_time_us = None;
     let mut last_timestamp_us = None;
     let result = 'read: loop {
+        anyhow::ensure!(!output_closed(), "output writer stopped");
         #[cfg(feature = "gpu-fold")]
         anyhow::ensure!(!crate::gpu::failed(), "GPU worker unavailable");
         let window = match capture.next_window() {
@@ -677,7 +681,7 @@ pub(crate) fn decode_frame(
 
 fn spawn_shard_workers<T>(
     num_shards: u8,
-    exporter: impl FlowSink<T>,
+    exporter: &impl FlowSink<T>,
     active_timeout: u64,
     idle_timeout: u64,
     early_export: Option<NonZeroU64>,

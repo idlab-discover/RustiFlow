@@ -22,6 +22,17 @@ mod tests {
         row.split(',').count()
     }
 
+    #[tokio::test]
+    async fn closed_output_stops_offline_dispatch() {
+        let (sender, receiver) = mpsc::channel::<RustiFlow>(1);
+        drop(receiver);
+        let path = fixture_path("nmap_tcp_syn_version.pcap");
+        let error = read_pcap_file(&path, sender, 1, 3600, 120, None, 60)
+            .await
+            .unwrap_err();
+        assert_eq!(error.root_cause().to_string(), "output writer stopped");
+    }
+
     async fn extract_fixture(name: &str) -> Vec<RustiFlow> {
         let (tx, mut rx) = mpsc::channel::<RustiFlow>(64);
 
