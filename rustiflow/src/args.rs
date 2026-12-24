@@ -54,7 +54,7 @@ pub struct Settings {
     #[clap(long, default_value_t = default_expiration_check_interval(), group = "cli_group")]
     expiration_check_interval: u64,
 
-    /// Flow workers (default 5 for pcap, 12 otherwise, capped by available CPUs)
+    /// Total flow workers (default 5 for pcap or 12 per live domain, capped by available CPUs)
     #[clap(long, group = "cli_group")]
     threads: Option<u8>,
 
@@ -62,7 +62,7 @@ pub struct Settings {
     #[clap(long, short, group = "cli_group", default_value = "parquet")]
     output: ExportMethodType,
 
-    /// Output file. Explicit paths can overwrite existing files
+    /// Output file or new directory for independent ports. Explicit file paths can overwrite files
     #[clap(long, group = "cli_group")]
     export_path: Option<String>,
 
@@ -144,10 +144,26 @@ pub enum Backend {
     Verbs,
 }
 
+#[derive(Serialize, Deserialize, clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Domain {
+    /// Separate flows and output files per interface
+    Independent,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, Args)]
 pub struct RealtimeArgs {
     /// Capture interface
     pub interface: String,
+
+    /// Additional isolated inputs (requires --backend verbs and --domain)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(value_name = "MORE_INTERFACES")]
+    pub additional: Vec<String>,
+
+    /// How multiple interfaces share flow state
+    #[arg(long)]
+    pub domain: Option<Domain>,
 
     /// Select packet acquisition
     #[arg(long)]
@@ -236,10 +252,15 @@ impl fmt::Display for Commands {
                     ingress_only,
                     promiscuous,
                     backend,
+                    additional,
+                    domain,
                 } = args;
                 write!(f, "Realtime/Interface: {interface}/Ingress only: {ingress_only}/Promiscuous: {promiscuous}")?;
                 if let Some(backend) = backend {
                     write!(f, "/Backend: {backend:?}")?;
+                }
+                if let Some(domain) = domain {
+                    write!(f, "/Domain: {domain:?}/Additional: {additional:?}")?;
                 }
                 Ok(())
             }
@@ -390,7 +411,7 @@ impl Default for ConfigFile {
 
 #[cfg(test)]
 mod tests {
-    use super::{Backend, Cli, CliCommand, Commands, FlowType, RealtimeArgs};
+    use super::{Backend, Cli, CliCommand, Commands, Domain, FlowType, RealtimeArgs};
     use clap::{error::ErrorKind, ValueEnum};
     use serde::Deserialize;
 
@@ -441,6 +462,32 @@ mod tests {
                 ..Default::default()
             })
         );
+    }
+
+    #[test]
+    fn keeps_declared_port_order() {
+        let expected = Commands::Realtime(RealtimeArgs {
+            interface: "p2".into(),
+            additional: vec!["p0".into(), "p1".into()],
+            backend: Some(Backend::Verbs),
+            domain: Some(Domain::Independent),
+            ..Default::default()
+        });
+        assert_eq!(
+            parse_capture_command(&[
+                "realtime",
+                "p2",
+                "--backend",
+                "verbs",
+                "--domain",
+                "independent",
+                "p0",
+                "p1"
+            ]),
+            expected
+        );
+        let value = toml::to_string(&expected).unwrap();
+        assert_eq!(toml::from_str::<Commands>(&value).unwrap(), expected);
     }
 
     #[test]

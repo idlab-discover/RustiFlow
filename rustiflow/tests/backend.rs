@@ -52,3 +52,66 @@ fn invalid_capture_selection_preserves_the_output() {
         );
     }
 }
+
+#[test]
+fn multiple_interfaces_require_explicit_scope_and_distinct_file_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("output");
+    for (format, options, expected) in [
+        ("csv", vec!["a", "b"], "--domain"),
+        ("csv", vec!["--backend", "verbs", "a", "b"], "--domain"),
+        (
+            "csv",
+            vec!["--domain", "independent", "a", "b"],
+            "--backend verbs",
+        ),
+        (
+            "csv",
+            vec!["--domain", "independent", "--backend", "tc", "a", "b"],
+            "--backend verbs",
+        ),
+        (
+            "csv",
+            vec!["--domain", "independent", "--backend", "verbs", "a"],
+            "at least two",
+        ),
+        (
+            "csv",
+            vec![
+                "--domain",
+                "independent",
+                "--backend",
+                "verbs",
+                "a",
+                "b",
+                "b",
+            ],
+            "duplicate",
+        ),
+        (
+            "print",
+            vec!["--backend", "verbs", "--domain", "independent", "a", "b"],
+            "file output",
+        ),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_rustiflow"))
+            .env_remove("RUSTIFLOW_EXPERIMENT_INGRESS")
+            .current_dir(dir.path())
+            .args(["-f", "rustiflow", "-o", format, "--export-path"])
+            .arg(&path)
+            .arg("realtime")
+            .args(options)
+            .output()
+            .unwrap();
+        let diagnostic = String::from_utf8_lossy(&result.stderr);
+        assert!(diagnostic.contains(expected), "{diagnostic}");
+        assert_eq!(
+            (
+                result.status.code(),
+                result.stdout,
+                fs::read_dir(dir.path()).unwrap().count()
+            ),
+            (Some(1), Vec::new(), 0)
+        );
+    }
+}

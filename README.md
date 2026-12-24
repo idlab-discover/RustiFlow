@@ -96,6 +96,17 @@ Run `sudo rustiflow -f rustiflow realtime eth1 --backend verbs` for
 ingress only. Use `--threads` before `realtime` for one to 32 mlx5 queues.
 See [receiver settings](docs/profiling/experiments.md).
 
+For unrelated networks, use separate flow tables and files even when
+five-tuples overlap. Specify the interfaces in output order.
+
+```bash
+sudo rustiflow -f rustiflow --export-path capture realtime \
+  --backend verbs --domain independent eth1 eth2
+```
+
+This creates a **new directory** with `port-0.parquet` and `port-1.parquet`.
+See [multi-port limits](docs/profiling/verbs.md#independent-domains).
+
 ## Installing a release
 
 For the standard bookworm build, use x86-64-v3 Linux with glibc 2.36 or

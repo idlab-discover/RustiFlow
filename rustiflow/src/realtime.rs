@@ -21,7 +21,9 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::args::{Backend, ExportConfig, FlowType, OutputConfig, RealtimeArgs};
+use crate::args::{
+    Backend, Domain, ExportConfig, ExportMethodType, FlowType, OutputConfig, RealtimeArgs,
+};
 use crate::debug;
 use crate::flow_tui::launch_packet_tui;
 use crate::output::{spawn_output_writer, FlowSink};
@@ -425,6 +427,29 @@ impl Source {
         experiment: Option<&std::ffi::OsStr>,
     ) -> anyhow::Result<Self> {
         use attachments::EXPERIMENT_ENV;
+        if args.domain.is_some() || !args.additional.is_empty() {
+            anyhow::ensure!(
+                !args.additional.is_empty(),
+                "--domain needs at least two interfaces"
+            );
+            anyhow::ensure!(
+                args.domain.is_some(),
+                "specify --domain for multiple interfaces"
+            );
+            anyhow::ensure!(
+                args.backend == Some(Backend::Verbs),
+                "multiple interfaces require explicit --backend verbs on isolated links"
+            );
+            let mut names = std::collections::HashSet::from([&args.interface]);
+            for name in &args.additional {
+                anyhow::ensure!(names.insert(name), "duplicate interface {name:?}");
+            }
+            anyhow::ensure!(
+                args.domain != Some(Domain::Independent)
+                    || !matches!(output.output, ExportMethodType::Print),
+                "independent domains require CSV or Parquet file output"
+            );
+        }
         let legacy_verbs = experiment.is_some_and(|value| value == "verbs");
         if let Some(backend) = args.backend {
             anyhow::ensure!(
@@ -468,13 +493,13 @@ pub async fn handle_realtime<T: Flow>(
             #[cfg(not(feature = "verbs-ingress"))]
             anyhow::bail!("verbs requires a build with --features verbs-ingress");
             #[cfg(feature = "verbs-ingress")]
-            verbs::run::<T>(
-                &args.interface,
-                usize::from(num_threads),
-                table_settings,
-                output,
-            )
-            .await
+            {
+                let mut threads = usize::from(num_threads);
+                if config.threads.is_none() && args.domain == Some(Domain::Independent) {
+                    threads = (threads * (1 + args.additional.len())).min(num_cpus::get());
+                }
+                verbs::run::<T>(args, threads, table_settings, output).await
+            }
         }
         Source::Kernel(ingress) => {
             crate::interfaces::lookup(&args.interface)?;

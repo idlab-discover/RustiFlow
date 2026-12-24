@@ -13,7 +13,8 @@ on the CLI. Unknown keys fail. The `performance_mode` alias for
   must exceed the threshold. Sweeps default to 60 seconds. [Cumulative
   snapshots](../README.md#flow-semantics) need a positive interval below the active timeout.
 * Positive worker counts are capped by available CPUs. Defaults are five
-  for pcap and twelve for realtime and replay.
+  for pcap, twelve for replay and up to twelve per live domain.
+  [Independent domains](profiling/verbs.md#independent-domains) split one total budget.
 * Use a distinct [output](../README.md#output) per process. Explicit paths
   can overwrite files. Use `drop_contaminant_features = true` to omit identifiers.
 

@@ -31,6 +31,27 @@ affinity with `taskset`. Each registers 32768 buffers of MTU + 18 rounded
 up to 256 bytes, or 48 MiB at MTU 1500. `RUSTIFLOW_VERBS_RESERVE_PER_QUEUE`
 defaults to 4096 initial flow entries.
 
+## Independent domains
+
+```bash
+sudo -n env RUST_LOG=info target/release/rustiflow -f rustiflow \
+  --threads 16 -o csv --header --export-path run1 realtime \
+  --backend verbs --domain independent "$RX0" "$RX1"
+```
+
+Each input has its own tables, writer and history. Input order assigns
+`run1/port-0.csv`, `run1/port-1.csv` and so on. The directory must be new
+(default `output`). Rotation applies per file. Console output is unsupported.
+Traffic spanning ports is counted separately, including mirrored packets.
+Do not use this mode to join asymmetric traffic.
+
+The total worker budget is divided evenly with earlier inputs receiving
+any remainder. Defaults allow up to twelve workers per port in aggregate,
+capped by available CPUs. Each port needs 1–32 queues. Wait for
+`Waiting for Ctrl-C...` with `RUST_LOG=info` before sending. Ports attach
+and detach sequentially. A port error, writer failure or reported hardware
+buffer miss returns nonzero. Discard partial groups.
+
 ## Multi-packet receive queues
 
 On coherent x86-64 with mlx5 striding RQ support, try

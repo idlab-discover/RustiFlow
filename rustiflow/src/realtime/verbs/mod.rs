@@ -6,8 +6,11 @@ mod clock;
 mod device;
 mod steering;
 
-use crate::{args::OutputConfig, output::spawn_output_writer};
-use anyhow::{ensure, Context};
+use crate::{
+    args::{OutputConfig, RealtimeArgs},
+    output::{domain_outputs, spawn_output_writer, FlowExporter},
+};
+use anyhow::{ensure, Context, Result};
 use log::info;
 use std::sync::Arc;
 use steering::{Port, Steering};
@@ -54,7 +57,8 @@ async fn process<T: Flow>(
             last = Some(packet.timestamp_us);
             table.process_batch(&packets, &mut canonicalizer).await;
             if let Some(stats) = &latency {
-                stats.record_with_clock(index, totals.updates, &packets, || poller.now_us());
+                stats
+                    .record_with_clock(index, totals.updates, &packets, || poller.event_clock_us());
             }
             totals.updates += packets.len() as u64;
         } else if n == 0 {
@@ -79,12 +83,26 @@ async fn process<T: Flow>(
     Ok(totals)
 }
 
+fn queue_counts(threads: usize, inputs: usize) -> Result<Vec<usize>> {
+    ensure!(
+        threads >= inputs,
+        "need at least one worker per independent input ({inputs}), got {threads}"
+    );
+    ensure!(
+        threads.div_ceil(inputs) <= 32,
+        "verbs supports at most 32 queues per interface"
+    );
+    Ok((0..inputs)
+        .map(|i| threads / inputs + usize::from(i < threads % inputs))
+        .collect())
+}
+
 pub(super) async fn run<T: Flow>(
-    interface: &str,
+    args: &RealtimeArgs,
     threads: usize,
     settings: FlowTableSettings,
     output: OutputConfig,
-) -> anyhow::Result<u64> {
+) -> Result<u64> {
     let reserve = match std::env::var("RUSTIFLOW_VERBS_RESERVE_PER_QUEUE") {
         Ok(value) => value
             .parse::<usize>()
@@ -92,31 +110,62 @@ pub(super) async fn run<T: Flow>(
         Err(std::env::VarError::NotPresent) => 4096,
         Err(error) => return Err(error.into()),
     };
-    log::info!("Direct verbs capture on {interface} diverts traffic from the kernel, queues={threads} reserve_per_queue={reserve}");
-    let (receiver, queues) = device::open(interface, threads)
-        .with_context(|| format!("preparing direct capture on {interface}"))?;
-    receiver.misses()?;
-    let (exporter, writer) = spawn_output_writer::<T>(output, None)?;
-    let result = run_queues(receiver, queues, reserve, settings, exporter).await;
-    writer.await??;
-    result
+    let names = std::iter::once(&args.interface).chain(&args.additional);
+    let counts = queue_counts(threads, 1 + args.additional.len())?;
+    let mut receivers = Vec::new();
+    let mut queues = Vec::new();
+    for (input, (name, count)) in names.zip(counts).enumerate() {
+        info!("Direct verbs capture on {name} diverts traffic from the kernel, input={input} queues={count} reserve_per_queue={reserve}");
+        let (receiver, batch) = device::open(name, count)
+            .with_context(|| format!("preparing direct capture on {name}"))?;
+        receiver.misses()?;
+        receivers.push(receiver);
+        queues.extend(batch.into_iter().map(|queue| (input, queue)));
+    }
+    let configs = domain_outputs(output, receivers.len())?;
+    let mut writers = Vec::new();
+    let result = async {
+        let mut exporters = Vec::new();
+        for config in configs {
+            let (exporter, writer) = spawn_output_writer::<T>(config, None)?;
+            writers.push(writer);
+            exporters.push(exporter);
+        }
+        run_queues(receivers, queues, reserve, settings, exporters).await
+    }
+    .await;
+    let mut written = Ok(());
+    for (domain, writer) in writers.into_iter().enumerate() {
+        let finished = writer
+            .await
+            .context("joining output worker")
+            .and_then(std::convert::identity)
+            .with_context(|| format!("finishing domain {domain}"));
+        if let Err(error) = &finished {
+            log::error!("{error:#}");
+        }
+        written = written.and(finished);
+    }
+    written.and(result)
 }
 
+type Workers = JoinSet<Result<(usize, Totals)>>;
+
 async fn run_queues<T: Flow>(
-    mut receiver: device::Receiver,
-    queues: Vec<device::Queue>,
+    mut receivers: Vec<device::Receiver>,
+    queues: Vec<(usize, device::Queue)>,
     reserve: usize,
     settings: FlowTableSettings,
-    exporter: impl FlowSink<T>,
-) -> anyhow::Result<u64> {
+    exporters: Vec<FlowExporter<T>>,
+) -> Result<u64> {
     let stopping = super::stop_signals()?;
     let threads = queues.len();
     let latency = std::env::var_os("RUSTIFLOW_REALTIME_STATS")
-        .map(|_| Arc::new(CaptureLatency::new(threads, queues[0].clock.offset_us)));
+        .map(|_| Arc::new(CaptureLatency::new(threads, 0)));
     let (stop, running) = watch::channel(Shutdown::Running);
     let mut tasks = JoinSet::new();
     let (ready, mut started) = tokio::sync::mpsc::channel(threads);
-    for (index, queue) in queues.into_iter().enumerate() {
+    for (index, (input, queue)) in queues.into_iter().enumerate() {
         let latency = latency.clone();
         let running = running.clone();
         let ready = ready.clone();
@@ -124,7 +173,7 @@ async fn run_queues<T: Flow>(
             settings.active_timeout,
             settings.idle_timeout,
             settings.early_export,
-            exporter.shard_output(),
+            exporters[input].shard_output(),
             settings.expiration_check_interval,
         );
         tasks.spawn_blocking(move || {
@@ -136,11 +185,19 @@ async fn run_queues<T: Flow>(
             drop(ready);
             tokio::runtime::Handle::current()
                 .block_on(process(index, queue, table, running, latency))
+                .map(|totals| (input, totals))
         });
     }
     drop(ready);
     drop(running);
-    let mut initial = 0;
+    let mut outputs = JoinSet::new();
+    for (domain, exporter) in exporters.into_iter().enumerate() {
+        outputs.spawn(async move {
+            exporter.closed().await;
+            domain
+        });
+    }
+    let mut initial = Vec::new();
     let mut before = 0;
     let mut shutdown = Shutdown::Abort;
     let result = async {
@@ -149,12 +206,18 @@ async fn run_queues<T: Flow>(
                 return Err(worker_exit(&mut tasks).await);
             }
         }
-        initial = receiver.misses()?;
-        let mut active = Steering::start(std::slice::from_mut(&mut receiver))?;
+        for receiver in &receivers {
+            initial.push(receiver.misses()?);
+        }
+        let mut active = Steering::start(&mut receivers)?;
         info!("Waiting for Ctrl-C...");
         let result = tokio::select! {
             stop = stopping => stop,
-            () = exporter.closed() => Err(anyhow::anyhow!("output writer stopped")),
+            writer = outputs.join_next() => match writer {
+                Some(Ok(domain)) => Err(anyhow::anyhow!("domain {domain} output writer stopped")),
+                Some(Err(error)) => Err(error.into()),
+                None => Err(anyhow::anyhow!("no active outputs")),
+            },
             error = worker_exit(&mut tasks) => Err(error),
             status = active.monitor() => status,
         };
@@ -166,19 +229,18 @@ async fn run_queues<T: Flow>(
         result.and(detached)
     }
     .await;
-    drop(exporter);
     stop.send_replace(shutdown);
-    let mut received = 0;
-    let mut processed = 0;
+    outputs.shutdown().await;
+    let mut totals: Vec<_> = receivers.iter().map(|_| Totals::default()).collect();
     let mut failure = None;
     while let Some(task) = tasks.join_next().await {
         match task
             .context("joining receive worker")
             .and_then(std::convert::identity)
         {
-            Ok(totals) => {
-                received += totals.frames;
-                processed += totals.updates;
+            Ok((input, counts)) => {
+                totals[input].frames += counts.frames;
+                totals[input].updates += counts.updates;
             }
             Err(error) => {
                 failure.get_or_insert(error);
@@ -186,26 +248,59 @@ async fn run_queues<T: Flow>(
         }
     }
     result?;
-    receiver.check()?;
     if let Some(error) = failure {
         return Err(error);
     }
-    ensure!(received >= processed, "more updates than completions");
     if let Some(stats) = latency {
         stats.log(before);
     }
-    let misses = receiver
-        .misses()?
-        .checked_sub(initial)
-        .context("hardware counter reset")?;
+    let (mut received, mut processed, mut misses) = (0, 0, 0_u64);
+    for (input, receiver) in receivers.iter().enumerate() {
+        receiver.check()?;
+        let count = receiver
+            .misses()?
+            .checked_sub(initial[input])
+            .context("hardware counter reset")?;
+        let Totals { frames, updates } = totals[input];
+        ensure!(
+            frames >= updates,
+            "more updates than completions on input {input}"
+        );
+        if receivers.len() > 1 {
+            info!("Verbs input={input} received_frames={frames}, processed_packets={updates}, port_buffer_misses={count}");
+        }
+        received += frames;
+        processed += updates;
+        misses = misses
+            .checked_add(count)
+            .context("hardware counter overflow")?;
+    }
     info!("Verbs received_frames={received}, processed_packets={processed}, port_buffer_misses={misses}");
+    ensure!(
+        receivers.len() == 1 || misses == 0,
+        "capture incomplete, {misses} port buffer misses"
+    );
     Ok(misses)
 }
 
-async fn worker_exit(tasks: &mut JoinSet<anyhow::Result<Totals>>) -> anyhow::Error {
+async fn worker_exit(tasks: &mut Workers) -> anyhow::Error {
     match tasks.join_next().await {
         Some(Ok(Err(error))) => error,
         Some(Err(error)) => error.into(),
         Some(Ok(Ok(_))) | None => anyhow::anyhow!("receive worker stopped unexpectedly"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn splits_a_total_budget_without_oversubscribing_or_skipping_ports() {
+        assert_eq!(queue_counts(12, 1).unwrap(), [12]);
+        assert_eq!(queue_counts(28, 2).unwrap(), [14, 14]);
+        assert_eq!(queue_counts(10, 3).unwrap(), [4, 3, 3]);
+        assert_eq!(queue_counts(3, 3).unwrap(), [1, 1, 1]);
+        assert!(queue_counts(1, 2).is_err());
+        assert!(queue_counts(65, 2).is_err());
     }
 }

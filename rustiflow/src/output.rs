@@ -210,6 +210,32 @@ fn project<T: Flow>(flow: &T, clean: bool, row: &mut impl Record) {
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "verbs-ingress"))]
+pub(crate) fn domain_outputs(output: OutputConfig, count: usize) -> Result<Vec<OutputConfig>> {
+    use std::os::unix::fs::DirBuilderExt;
+    if count == 1 {
+        return Ok(vec![output]);
+    }
+    let extension = match output.output {
+        ExportMethodType::Csv => "csv",
+        ExportMethodType::Parquet => "parquet",
+        ExportMethodType::Print => anyhow::bail!("independent domains require file output"),
+    };
+    let dir = output.export_path.as_deref().unwrap_or("output");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(dir)
+        .with_context(|| {
+            format!("creating {dir:?} (use a new directory for independent domains)")
+        })?;
+    Ok((0..count)
+        .map(|index| OutputConfig {
+            export_path: Some(format!("{dir}/port-{index}.{extension}")),
+            ..output.clone()
+        })
+        .collect())
+}
+
 pub fn spawn_output_writer<T: Flow>(
     output: OutputConfig,
     offline_shards: Option<u8>,
@@ -428,6 +454,37 @@ mod tests {
     use super::*;
     use crate::flows::basic_flow::BasicFlow;
     use std::time::Duration;
+
+    #[cfg(all(target_os = "linux", feature = "verbs-ingress"))]
+    #[tokio::test]
+    async fn independent_files_preserve_order_clean_headers_and_existing_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("domains");
+        let output = OutputConfig {
+            export_path: Some(base.to_str().unwrap().to_owned()),
+            output: ExportMethodType::Csv,
+            header: true,
+            drop_contaminant_features: true,
+            ..Default::default()
+        };
+        let configs = domain_outputs(output.clone(), 2).unwrap();
+        assert_eq!(configs.len(), 2);
+        for (index, config) in configs.into_iter().enumerate() {
+            let (sender, writer) = spawn_output_writer::<BasicFlow>(config, None).unwrap();
+            let FlowExporter::Csv { chunks, .. } = sender else {
+                panic!("expected CSV")
+            };
+            chunks.send(format!("row-{index}\n")).await.unwrap();
+            drop(chunks);
+            writer.await.unwrap().unwrap();
+        }
+        assert!(domain_outputs(output, 2).is_err());
+        let header = BasicFlow::get_features_without_contamination();
+        for index in 0..2 {
+            let bytes = std::fs::read_to_string(base.join(format!("port-{index}.csv"))).unwrap();
+            assert_eq!(bytes, format!("{header}\nrow-{index}\n"));
+        }
+    }
 
     #[tokio::test]
     async fn csv_rotation_counts_repeated_headers_and_has_no_empty_tail() {
