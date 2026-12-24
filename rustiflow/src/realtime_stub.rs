@@ -1,31 +1,20 @@
-use std::num::NonZeroU64;
-
 use tokio::task::JoinHandle;
 
-use crate::args::{ExportConfig, ReplayBenchArgs};
+use crate::args::{ExportConfig, OutputConfig, RealtimeArgs, ReplayBenchArgs};
 use crate::flows::flow::Flow;
 use crate::output::FlowSink;
-use crate::realtime_mode::{PacketGraphMode, PromiscuousMode};
 
 /// Realtime capture depends on Aya/eBPF and is only available on Linux.
-pub async fn handle_realtime<T>(
-    interface: &str,
-    _exporter: impl FlowSink<T>,
+pub async fn handle_realtime<T: Flow>(
+    args: &RealtimeArgs,
     _num_threads: u8,
-    _active_timeout: u64,
-    _idle_timeout: u64,
-    _early_export: Option<NonZeroU64>,
-    _expiration_check_interval: u64,
-    _ingress_only: bool,
-    _promiscuous_mode: PromiscuousMode,
-    _packet_graph_mode: PacketGraphMode,
-) -> Result<u64, anyhow::Error>
-where
-    T: Flow,
-{
-    Err(anyhow::anyhow!(
-        "Realtime capture on interface {interface:?} is only supported on Linux"
-    ))
+    _config: &ExportConfig,
+    _output: OutputConfig,
+) -> anyhow::Result<u64> {
+    anyhow::bail!(
+        "Realtime capture on interface {:?} is only supported on Linux",
+        args.interface
+    )
 }
 
 /// The replay benchmark drives the realtime pipeline and decodes eBPF events,

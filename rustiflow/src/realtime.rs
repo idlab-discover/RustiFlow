@@ -21,11 +21,11 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::args::FlowType;
+use crate::args::{Backend, ExportConfig, FlowType, OutputConfig, RealtimeArgs};
 use crate::debug;
 use crate::flow_tui::launch_packet_tui;
-use crate::output::FlowSink;
-use crate::realtime_mode::{PacketGraphMode, PromiscuousMode};
+use crate::output::{spawn_output_writer, FlowSink};
+use crate::realtime_mode::{packet_graph_mode, PacketGraphMode, PromiscuousMode};
 use crate::{
     flow_key::ShardSelector,
     flow_table::{finish_shard_workers, BatchCanonicalizer, FlowTable},
@@ -404,48 +404,91 @@ async fn wait_for_stop() -> anyhow::Result<()> {
     interrupt.context("waiting for Ctrl-C")
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn handle_realtime<T>(
-    interface: &str,
-    exporter: impl FlowSink<T>,
-    num_threads: u8,
-    active_timeout: u64,
-    idle_timeout: u64,
-    early_export: Option<NonZeroU64>,
-    expiration_check_interval: u64,
-    ingress_only: bool,
-    promiscuous_mode: PromiscuousMode,
-    packet_graph_mode: PacketGraphMode,
-) -> Result<u64, anyhow::Error>
-where
-    T: Flow,
-{
-    let table_settings = FlowTableSettings {
-        active_timeout,
-        idle_timeout,
-        early_export,
-        expiration_check_interval,
-    };
-    if std::env::var("RUSTIFLOW_EXPERIMENT_INGRESS").as_deref() == Ok("verbs") {
-        #[cfg(not(feature = "verbs-ingress"))]
-        anyhow::bail!("verbs requires a build with --features verbs-ingress");
-        #[cfg(feature = "verbs-ingress")]
-        {
+enum Source {
+    Kernel(attachments::Ingress),
+    Verbs,
+}
+
+impl Source {
+    fn select(
+        args: &RealtimeArgs,
+        output: &OutputConfig,
+        experiment: Option<&std::ffi::OsStr>,
+    ) -> anyhow::Result<Self> {
+        use attachments::EXPERIMENT_ENV;
+        let legacy_verbs = experiment.is_some_and(|value| value == "verbs");
+        if let Some(backend) = args.backend {
             anyhow::ensure!(
-                ingress_only
-                    && promiscuous_mode == PromiscuousMode::Disabled
-                    && packet_graph_mode == PacketGraphMode::Disabled,
-                "verbs requires --ingress-only without promiscuous mode or packet graph"
+                experiment.is_none() || (backend == Backend::Verbs && legacy_verbs),
+                "--backend conflicts with {EXPERIMENT_ENV}. Unset {EXPERIMENT_ENV} to select a backend explicitly"
             );
-            return verbs::run(
-                interface,
+        }
+        if args.backend == Some(Backend::Verbs) || legacy_verbs {
+            anyhow::ensure!(
+                args.backend.is_some() || args.ingress_only,
+                "{EXPERIMENT_ENV}=verbs requires --ingress-only"
+            );
+            anyhow::ensure!(
+                !args.promiscuous && !output.packet_graph,
+                "verbs does not support --promiscuous or --packet-graph"
+            );
+            return Ok(Self::Verbs);
+        }
+        Ok(Self::Kernel(attachments::Ingress::select(
+            args.ingress_only,
+            experiment,
+        )?))
+    }
+}
+
+pub async fn handle_realtime<T: Flow>(
+    args: &RealtimeArgs,
+    num_threads: u8,
+    config: &ExportConfig,
+    output: OutputConfig,
+) -> anyhow::Result<u64> {
+    let table_settings = FlowTableSettings {
+        active_timeout: config.active_timeout,
+        idle_timeout: config.idle_timeout,
+        early_export: config.early_export,
+        expiration_check_interval: config.expiration_check_interval,
+    };
+    let experiment = std::env::var_os(attachments::EXPERIMENT_ENV);
+    match Source::select(args, &output, experiment.as_deref())? {
+        Source::Verbs => {
+            #[cfg(not(feature = "verbs-ingress"))]
+            anyhow::bail!("verbs requires a build with --features verbs-ingress");
+            #[cfg(feature = "verbs-ingress")]
+            verbs::run::<T>(
+                &args.interface,
                 usize::from(num_threads),
                 table_settings,
-                exporter,
+                output,
             )
-            .await;
+            .await
+        }
+        Source::Kernel(ingress) => {
+            crate::interfaces::lookup(&args.interface)?;
+            let graph = packet_graph_mode(&output);
+            let (exporter, writer) = spawn_output_writer::<T>(output, None)?;
+            let result =
+                run_kernel(args, ingress, num_threads, table_settings, graph, exporter).await;
+            writer.await??;
+            result
         }
     }
+}
+
+async fn run_kernel<T: Flow>(
+    args: &RealtimeArgs,
+    ingress: attachments::Ingress,
+    num_threads: u8,
+    table_settings: FlowTableSettings,
+    packet_graph_mode: PacketGraphMode,
+    exporter: impl FlowSink<T>,
+) -> anyhow::Result<u64> {
+    let interface = args.interface.as_str();
+    let promiscuous_mode = PromiscuousMode::from_flag(args.promiscuous);
     let settings = PipelineSettings::from_env(PipelineMode::Capture);
     let shard_count =
         NonZeroUsize::new(usize::from(num_threads)).context("thread count must be at least 1")?;
@@ -472,7 +515,7 @@ where
         PromiscuousMode::Disabled => None,
     };
 
-    let mut capture = Capture::attach(interface, ingress_only)?;
+    let mut capture = Capture::attach(interface, args.ingress_only, ingress)?;
     let (event_sources_v4, event_sources_v6) = capture.take_sources();
 
     let stats = std::env::var_os("RUSTIFLOW_REALTIME_STATS");
@@ -759,6 +802,45 @@ fn bump_memlock_rlimit() {
 mod tests {
     use super::*;
     use crate::flows::rusti_flow::RustiFlow;
+
+    #[test]
+    fn resolves_only_unambiguous_capture_backends() {
+        let output = OutputConfig::default();
+        let select = |backend, ingress_only, env: Option<&str>| {
+            let args = RealtimeArgs {
+                backend,
+                ingress_only,
+                ..Default::default()
+            };
+            Source::select(&args, &output, env.map(std::ffi::OsStr::new))
+        };
+        for backend in [None, Some(Backend::Tc)] {
+            assert!(matches!(
+                select(backend, false, None),
+                Ok(Source::Kernel(attachments::Ingress::SplitTc))
+            ));
+        }
+        for env in ["single-tc", "xdp-driver", "xdp-skb"] {
+            assert!(matches!(
+                select(None, true, Some(env)),
+                Ok(Source::Kernel(attachments::Ingress::Experiment(_)))
+            ));
+            assert!(select(None, false, Some(env)).is_err());
+            assert!(select(Some(Backend::Verbs), true, Some(env)).is_err());
+            assert!(select(Some(Backend::Tc), true, Some(env)).is_err());
+        }
+        assert!(matches!(
+            select(Some(Backend::Verbs), false, None),
+            Ok(Source::Verbs)
+        ));
+        assert!(matches!(
+            select(None, true, Some("verbs")),
+            Ok(Source::Verbs)
+        ));
+        assert!(select(Some(Backend::Tc), true, Some("verbs")).is_err());
+        assert!(select(None, false, Some("verbs")).is_err());
+        assert!(select(None, true, Some("typo")).is_err());
+    }
 
     #[tokio::test]
     async fn shard_accounting_counts_packets_including_the_final_partial_batch() {

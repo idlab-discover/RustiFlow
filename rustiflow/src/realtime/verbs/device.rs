@@ -87,10 +87,7 @@ pub(super) fn open(interface: &str, count: usize) -> anyhow::Result<(Receiver, V
         (1..=32).contains(&count),
         "verbs requires --threads between 1 and 32"
     );
-    ensure!(
-        !interface.contains('/') && !matches!(interface, "" | "." | ".."),
-        "unknown interface"
-    );
+    let info = crate::interfaces::lookup(interface)?;
     let window_ns = match std::env::var("RUSTIFLOW_VERBS_REORDER_NS") {
         Ok(value) => value
             .parse::<u64>()
@@ -108,18 +105,15 @@ pub(super) fn open(interface: &str, count: usize) -> anyhow::Result<(Receiver, V
         Err(error) => return Err(error.into()),
     };
     let net = Path::new("/sys/class/net").join(interface);
-    let clock = Arc::new(Clock::open(&net)?);
-    let name = fs::read_dir(net.join("device/infiniband"))?
-        .next()
-        .context("missing verbs device")??
-        .file_name();
+    let name = info
+        .rdma_port1
+        .context("expected exactly one matching RDMA device on port 1")?;
     let port = net.join("device/infiniband").join(&name).join("ports/1");
-    ensure!(
-        fs::read_to_string(port.join("gid_attrs/ndevs/0"))?.trim() == interface,
-        "verbs port 1 does not match {interface}"
-    );
     let counter = port.join("hw_counters/out_of_buffer");
-    let name = CString::new(name.as_encoded_bytes())?;
+    let name = CString::new(name)?;
+    let clock = Arc::new(Clock::open(
+        &info.clock.context("expected one hardware clock")?,
+    )?);
     let address = fs::read_to_string(net.join("address"))?;
     ensure!(
         address.trim().len() == 17 && address.trim().split(':').count() == 6,
@@ -129,7 +123,7 @@ pub(super) fn open(interface: &str, count: usize) -> anyhow::Result<(Receiver, V
     for (dest, part) in mac.iter_mut().zip(address.trim().split(':')) {
         *dest = u8::from_str_radix(part, 16)?;
     }
-    let mtu = fs::read_to_string(net.join("mtu"))?.trim().parse::<u32>()?;
+    let mtu = info.mtu;
     ensure!(mtu <= 16000, "unsupported MTU");
     let stride = (mtu + 18).next_multiple_of(256);
     // SAFETY: name is NUL terminated. The returned pointer is uniquely owned.
@@ -325,7 +319,10 @@ mod tests {
             let Err(error) = open(name, count) else {
                 panic!("unexpected receiver");
             };
-            assert_eq!(error.to_string(), "unknown interface");
+            assert_eq!(
+                error.to_string(),
+                format!("invalid network interface {name:?}")
+            );
         }
     }
 }

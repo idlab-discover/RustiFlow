@@ -20,28 +20,31 @@ use super::{
     queue_label,
 };
 
-const EXPERIMENT_ENV: &str = "RUSTIFLOW_EXPERIMENT_INGRESS";
+pub(super) const EXPERIMENT_ENV: &str = "RUSTIFLOW_EXPERIMENT_INGRESS";
 
-enum Ingress {
+pub(super) enum Ingress {
     SplitTc,
     Experiment(ExperimentHook),
 }
 
-enum ExperimentHook {
+pub(super) enum ExperimentHook {
     SingleTc,
     Xdp(XdpMode),
 }
 
 impl Ingress {
-    fn select(ingress_only: bool) -> anyhow::Result<Self> {
-        let Some(value) = std::env::var_os(EXPERIMENT_ENV) else {
+    pub(super) fn select(
+        ingress_only: bool,
+        experiment: Option<&std::ffi::OsStr>,
+    ) -> anyhow::Result<Self> {
+        let Some(value) = experiment else {
             return Ok(Self::SplitTc);
         };
         let mode = match value.to_str() {
             Some("single-tc") => ExperimentHook::SingleTc,
             Some("xdp-driver") => ExperimentHook::Xdp(XdpMode::Driver),
             Some("xdp-skb") => ExperimentHook::Xdp(XdpMode::Skb),
-            _ => bail!("{EXPERIMENT_ENV} expects single-tc, xdp-driver, or xdp-skb"),
+            _ => bail!("{EXPERIMENT_ENV} expects verbs, single-tc, xdp-driver, or xdp-skb"),
         };
         ensure!(ingress_only, "{EXPERIMENT_ENV} requires --ingress-only");
         Ok(Self::Experiment(mode))
@@ -61,8 +64,11 @@ pub(super) struct Capture {
 }
 
 impl Capture {
-    pub(super) fn attach(interface: &str, ingress_only: bool) -> anyhow::Result<Self> {
-        let ingress = Ingress::select(ingress_only)?;
+    pub(super) fn attach(
+        interface: &str,
+        ingress_only: bool,
+        ingress: Ingress,
+    ) -> anyhow::Result<Self> {
         let interface_name = CString::new(interface)
             .with_context(|| format!("interface name {interface:?} contains a NUL byte"))?;
         let overrides = super::ring_sizes::map_overrides(ingress_only)?;

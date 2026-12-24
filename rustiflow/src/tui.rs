@@ -16,7 +16,9 @@ use std::error::Error;
 use std::io;
 use std::num::NonZeroU64;
 
-use crate::args::{Commands, ConfigFile, ExportConfig, ExportMethodType, FlowType, OutputConfig};
+use crate::args::{
+    Commands, ConfigFile, ExportConfig, ExportMethodType, FlowType, OutputConfig, RealtimeArgs,
+};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Config {
@@ -31,11 +33,10 @@ impl Config {
         Config {
             config: defaults.config,
             output: defaults.output,
-            command: Commands::Realtime {
+            command: Commands::Realtime(RealtimeArgs {
                 interface: String::from("eth0"),
-                ingress_only: false,
-                promiscuous: false,
-            },
+                ..Default::default()
+            }),
         }
     }
 }
@@ -399,13 +400,13 @@ fn handle_boolean_input(
     match key.code {
         KeyCode::Left | KeyCode::Right => match focus {
             AppFocus::IngressOnlyInput => {
-                if let Commands::Realtime { ingress_only, .. } = &mut app.config.command {
-                    *ingress_only = !*ingress_only;
+                if let Commands::Realtime(args) = &mut app.config.command {
+                    args.ingress_only = !args.ingress_only;
                 }
             }
             AppFocus::PromiscuousInput => {
-                if let Commands::Realtime { promiscuous, .. } = &mut app.config.command {
-                    *promiscuous = !*promiscuous;
+                if let Commands::Realtime(args) = &mut app.config.command {
+                    args.promiscuous = !args.promiscuous;
                 }
             }
             AppFocus::PacketGraphInput => {
@@ -432,13 +433,13 @@ fn handle_boolean_input(
         KeyCode::Esc => {
             match focus {
                 AppFocus::IngressOnlyInput => {
-                    if let Commands::Realtime { ingress_only, .. } = &mut app.config.command {
-                        *ingress_only = false;
+                    if let Commands::Realtime(args) = &mut app.config.command {
+                        args.ingress_only = false;
                     }
                 }
                 AppFocus::PromiscuousInput => {
-                    if let Commands::Realtime { promiscuous, .. } = &mut app.config.command {
-                        *promiscuous = false;
+                    if let Commands::Realtime(args) = &mut app.config.command {
+                        args.promiscuous = false;
                     }
                 }
                 AppFocus::PacketGraphInput => {
@@ -491,11 +492,7 @@ fn handle_selection_input(
         KeyCode::Enter => match focus {
             AppFocus::CommandSelection => match state.selected() {
                 Some(0) => {
-                    app.config.command = Commands::Realtime {
-                        interface: String::new(),
-                        ingress_only: false,
-                        promiscuous: false,
-                    };
+                    app.config.command = Commands::Realtime(RealtimeArgs::default());
                     app.focus = AppFocus::CommandArgumentInput;
                 }
                 Some(1) => {
@@ -537,23 +534,23 @@ fn handle_selection_input(
 fn handle_command_argument_input(key: KeyEvent, app: &mut App) -> Result<(), Box<dyn Error>> {
     match key.code {
         KeyCode::Char(c) => match &mut app.config.command {
-            Commands::Realtime { interface, .. } => {
-                interface.push(c);
+            Commands::Realtime(args) => {
+                args.interface.push(c);
             }
             Commands::Pcap { path } => {
                 path.push(c);
             }
         },
         KeyCode::Backspace => match &mut app.config.command {
-            Commands::Realtime { interface, .. } => {
-                interface.pop();
+            Commands::Realtime(args) => {
+                args.interface.pop();
             }
             Commands::Pcap { path } => {
                 path.pop();
             }
         },
         KeyCode::Enter => match &app.config.command {
-            Commands::Realtime { .. } => {
+            Commands::Realtime(_) => {
                 app.focus = AppFocus::IngressOnlyInput;
             }
             Commands::Pcap { .. } => {
@@ -562,15 +559,7 @@ fn handle_command_argument_input(key: KeyEvent, app: &mut App) -> Result<(), Box
         },
         KeyCode::Left | KeyCode::Esc => {
             match &mut app.config.command {
-                Commands::Realtime {
-                    interface,
-                    ingress_only,
-                    promiscuous,
-                } => {
-                    interface.clear();
-                    *ingress_only = false;
-                    *promiscuous = false;
-                }
+                Commands::Realtime(args) => *args = RealtimeArgs::default(),
                 Commands::Pcap { path } => {
                     path.clear();
                 }
@@ -1054,11 +1043,12 @@ fn render_current_selections(f: &mut Frame, app: &App, area: Rect) {
     ];
 
     let mode_item = match &app.config.command {
-        Commands::Realtime {
+        Commands::Realtime(RealtimeArgs {
             interface,
             ingress_only,
             promiscuous,
-        } => {
+            ..
+        }) => {
             let mut text = Text::from(Line::from(vec![
                 Span::raw("Mode: "),
                 Span::styled("Realtime", Style::default().fg(Color::Yellow)),
@@ -1116,7 +1106,7 @@ fn render_current_selections(f: &mut Frame, app: &App, area: Rect) {
 fn render_popups(f: &mut Frame, app: &App, size: Rect) {
     if matches!(app.focus, AppFocus::CommandArgumentInput) {
         let (input_text, title) = match &app.config.command {
-            Commands::Realtime { interface, .. } => (interface.as_str(), "Enter Interface"),
+            Commands::Realtime(args) => (args.interface.as_str(), "Enter Interface"),
             Commands::Pcap { path } => (path.as_str(), "Enter Pcap File Path"),
         };
         render_popup_input(f, size, input_text, title);
@@ -1134,7 +1124,7 @@ fn render_popups(f: &mut Frame, app: &App, size: Rect) {
 
     if matches!(app.focus, AppFocus::IngressOnlyInput) {
         let is_true_selected = match &app.config.command {
-            Commands::Realtime { ingress_only, .. } => *ingress_only,
+            Commands::Realtime(args) => args.ingress_only,
             _ => false,
         };
 
@@ -1156,7 +1146,7 @@ fn render_popups(f: &mut Frame, app: &App, size: Rect) {
 
     if matches!(app.focus, AppFocus::PromiscuousInput) {
         let is_true_selected = match &app.config.command {
-            Commands::Realtime { promiscuous, .. } => *promiscuous,
+            Commands::Realtime(args) => args.promiscuous,
             Commands::Pcap { .. } => false,
         };
 
@@ -1268,7 +1258,7 @@ fn render_config_file_input(f: &mut Frame, app: &App, area: Rect) {
 #[cfg(test)]
 mod tests {
     use super::{handle_boolean_input, handle_config_file_input, App, AppFocus, Config};
-    use crate::args::Commands;
+    use crate::args::{Commands, RealtimeArgs};
     use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
     fn press(app: &mut App, code: KeyCode) {
@@ -1313,11 +1303,11 @@ mod tests {
         assert_eq!(app.focus, AppFocus::Menu);
         assert_eq!(
             app.config.command,
-            Commands::Realtime {
+            Commands::Realtime(RealtimeArgs {
                 interface: "eth0".to_owned(),
-                ingress_only: false,
                 promiscuous: true,
-            }
+                ..Default::default()
+            })
         );
     }
 }

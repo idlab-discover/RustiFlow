@@ -15,10 +15,14 @@ Choose a fresh output path and 1–32 queues.
 
 ```bash
 cargo build --locked --release -p rustiflow --features verbs-ingress
-sudo -n env RUSTIFLOW_EXPERIMENT_INGRESS=verbs RUSTIFLOW_REALTIME_STATS=bounded \
+sudo -n env RUSTIFLOW_REALTIME_STATS=bounded \
   RUST_LOG=info target/release/rustiflow --threads "$QUEUES" -f rustiflow \
-  --export-path "$OUT" realtime "$RX" --ingress-only
+  --export-path "$OUT" realtime "$RX" --backend verbs
 ```
+
+The legacy `RUSTIFLOW_EXPERIMENT_INGRESS=verbs` selection still requires
+`--ingress-only`. Clear this variable before selecting `--backend tc`.
+Conflicting selections fail before output opens.
 
 Each queue busy-polls one of the first allowed logical CPUs. Choose
 affinity with `taskset`. Each registers 32768 buffers of MTU + 18 rounded

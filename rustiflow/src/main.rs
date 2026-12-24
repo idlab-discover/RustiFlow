@@ -20,6 +20,7 @@ mod realtime;
 #[cfg(not(target_os = "linux"))]
 #[path = "realtime_stub.rs"]
 mod realtime;
+#[cfg(target_os = "linux")]
 mod realtime_mode;
 mod tests;
 mod tui;
@@ -43,7 +44,6 @@ use flows::{
 use log::{debug, error, info};
 use output::spawn_output_writer;
 use profiling::ProfilingSession;
-use realtime_mode::{packet_graph_mode, PromiscuousMode};
 use std::time::Instant;
 
 use tui::{launch_tui, Config};
@@ -166,17 +166,9 @@ async fn run_with_config(config: Config) -> anyhow::Result<()> {
 
 async fn dispatch_capture(config: Config) -> anyhow::Result<()> {
     match config.command {
-        Commands::Realtime {
-            interface,
-            ingress_only,
-            promiscuous,
-        } => {
+        Commands::Realtime(args) => {
             macro_rules! execute_realtime {
                 ($flow_ty:ty) => {{
-                    let packet_graph_mode = packet_graph_mode(&config.output);
-                    let (exporter, output_task) =
-                        spawn_output_writer::<$flow_ty>(config.output, None)?;
-
                     debug!("Starting realtime processing...");
                     let start = Instant::now();
                     let profiling_session = match ProfilingSession::start_from_env("realtime") {
@@ -187,20 +179,12 @@ async fn dispatch_capture(config: Config) -> anyhow::Result<()> {
                         }
                     };
                     let result = handle_realtime::<$flow_ty>(
-                        &interface,
-                        exporter,
+                        &args,
                         resolve_realtime_threads(config.config.threads),
-                        config.config.active_timeout,
-                        config.config.idle_timeout,
-                        config.config.early_export,
-                        config.config.expiration_check_interval,
-                        ingress_only,
-                        PromiscuousMode::from_flag(promiscuous),
-                        packet_graph_mode,
+                        &config.config,
+                        config.output,
                     )
                     .await;
-
-                    output_task.await??;
 
                     if let Some(profiling_session) = profiling_session {
                         if let Err(err) = profiling_session.finish() {

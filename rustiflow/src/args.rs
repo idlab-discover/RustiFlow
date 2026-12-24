@@ -135,20 +135,38 @@ impl Cli {
     }
 }
 
+#[derive(Serialize, Deserialize, clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Backend {
+    /// Linux traffic control (default)
+    Tc,
+    /// Divert ingress from the kernel on isolated mlx5 links
+    Verbs,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, Args)]
+pub struct RealtimeArgs {
+    /// Capture interface
+    pub interface: String,
+
+    /// Select packet acquisition
+    #[arg(long)]
+    pub backend: Option<Backend>,
+
+    /// Skip egress (implicit for --backend verbs)
+    #[arg(long)]
+    pub ingress_only: bool,
+
+    /// Join promiscuous mode during capture (requires CAP_NET_RAW)
+    #[arg(long)]
+    #[serde(default)]
+    pub promiscuous: bool,
+}
+
 #[derive(Serialize, Deserialize, Debug, Subcommand, Clone, PartialEq, Eq)]
 pub enum Commands {
     /// Capture live traffic
-    Realtime {
-        /// Capture interface
-        interface: String,
-        /// Skip egress
-        #[clap(long, action = clap::ArgAction::SetTrue)]
-        ingress_only: bool,
-        /// Join promiscuous mode during capture (requires CAP_NET_RAW)
-        #[clap(long, action = clap::ArgAction::SetTrue)]
-        #[serde(default)]
-        promiscuous: bool,
-    },
+    Realtime(RealtimeArgs),
 
     /// Process a pcap or pcapng file
     Pcap {
@@ -212,14 +230,19 @@ pub const MAX_REPLAY_FLOWS: i64 = 1 << 24;
 impl fmt::Display for Commands {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Commands::Realtime {
-                interface,
-                ingress_only,
-                promiscuous,
-            } => write!(
-                f,
-                "Realtime/Interface: {interface}/Ingress only: {ingress_only}/Promiscuous: {promiscuous}"
-            ),
+            Commands::Realtime(args) => {
+                let RealtimeArgs {
+                    interface,
+                    ingress_only,
+                    promiscuous,
+                    backend,
+                } = args;
+                write!(f, "Realtime/Interface: {interface}/Ingress only: {ingress_only}/Promiscuous: {promiscuous}")?;
+                if let Some(backend) = backend {
+                    write!(f, "/Backend: {backend:?}")?;
+                }
+                Ok(())
+            }
             Commands::Pcap { path } => write!(f, "Pcap/Path: {}", path),
         }
     }
@@ -367,7 +390,7 @@ impl Default for ConfigFile {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, CliCommand, Commands, FlowType};
+    use super::{Backend, Cli, CliCommand, Commands, FlowType, RealtimeArgs};
     use clap::{error::ErrorKind, ValueEnum};
     use serde::Deserialize;
 
@@ -390,19 +413,33 @@ mod tests {
     fn realtime_promiscuous_is_opt_in() {
         assert_eq!(
             parse_capture_command(&["realtime", "eth1"]),
-            Commands::Realtime {
+            Commands::Realtime(RealtimeArgs {
                 interface: "eth1".to_owned(),
                 ingress_only: false,
                 promiscuous: false,
-            }
+                ..Default::default()
+            })
         );
         assert_eq!(
             parse_capture_command(&["realtime", "--promiscuous", "--ingress-only", "eth1"]),
-            Commands::Realtime {
+            Commands::Realtime(RealtimeArgs {
                 interface: "eth1".to_owned(),
                 ingress_only: true,
                 promiscuous: true,
-            }
+                ..Default::default()
+            })
+        );
+    }
+
+    #[test]
+    fn explicit_verbs_selects_the_named_device() {
+        assert_eq!(
+            parse_capture_command(&["realtime", "--backend", "verbs", "data1"]),
+            Commands::Realtime(RealtimeArgs {
+                interface: "data1".into(),
+                backend: Some(Backend::Verbs),
+                ..Default::default()
+            })
         );
     }
 
@@ -417,11 +454,12 @@ mod tests {
                 .unwrap();
         assert_eq!(
             saved.command,
-            Commands::Realtime {
+            Commands::Realtime(RealtimeArgs {
                 interface: "eth1".to_owned(),
                 ingress_only: true,
                 promiscuous: false,
-            }
+                ..Default::default()
+            })
         );
     }
 

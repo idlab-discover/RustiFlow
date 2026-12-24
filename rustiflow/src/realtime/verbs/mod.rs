@@ -5,6 +5,7 @@ mod age;
 mod clock;
 mod device;
 
+use crate::{args::OutputConfig, output::spawn_output_writer};
 use anyhow::{ensure, Context};
 use log::info;
 use std::sync::Arc;
@@ -80,7 +81,7 @@ pub(super) async fn run<T: Flow>(
     interface: &str,
     threads: usize,
     settings: FlowTableSettings,
-    exporter: impl FlowSink<T>,
+    output: OutputConfig,
 ) -> anyhow::Result<u64> {
     let reserve = match std::env::var("RUSTIFLOW_VERBS_RESERVE_PER_QUEUE") {
         Ok(value) => value
@@ -90,7 +91,23 @@ pub(super) async fn run<T: Flow>(
         Err(error) => return Err(error.into()),
     };
     log::info!("Direct verbs capture on {interface} diverts traffic from the kernel, queues={threads} reserve_per_queue={reserve}");
-    let (mut receiver, queues) = device::open(interface, threads)?;
+    let (receiver, queues) = device::open(interface, threads)
+        .with_context(|| format!("preparing direct capture on {interface}"))?;
+    receiver.misses()?;
+    let (exporter, writer) = spawn_output_writer::<T>(output, None)?;
+    let result = run_queues(receiver, queues, reserve, settings, exporter).await;
+    writer.await??;
+    result
+}
+
+async fn run_queues<T: Flow>(
+    mut receiver: device::Receiver,
+    queues: Vec<device::Queue>,
+    reserve: usize,
+    settings: FlowTableSettings,
+    exporter: impl FlowSink<T>,
+) -> anyhow::Result<u64> {
+    let threads = queues.len();
     let latency = std::env::var_os("RUSTIFLOW_REALTIME_STATS")
         .map(|_| Arc::new(CaptureLatency::new(threads, queues[0].clock.offset_us)));
     let (stop, running) = watch::channel(Shutdown::Running);

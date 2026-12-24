@@ -91,8 +91,9 @@ individual timestamps and packet features cannot be recovered.
 
 **[Direct verbs](docs/profiling/verbs.md) diverts traffic away from the kernel.
 Use only isolated test interfaces.** Build with `--features verbs-ingress`.
-Select `RUSTIFLOW_EXPERIMENT_INGRESS=verbs`, `--ingress-only` and
-`--threads` for one to 32 mlx5 queues. See [receiver settings](docs/profiling/experiments.md).
+Run `sudo rustiflow -f rustiflow realtime eth1 --backend verbs` for
+ingress only. Use `--threads` before `realtime` for one to 32 mlx5 queues.
+See [receiver settings](docs/profiling/experiments.md).
 
 ## Installing a release
 

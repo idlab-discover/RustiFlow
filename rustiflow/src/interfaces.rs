@@ -15,19 +15,19 @@ struct Inventory {
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
-struct Interface {
+pub(crate) struct Interface {
     name: String,
     index: u32,
     state: String,
-    mtu: u32,
+    pub(crate) mtu: u32,
     speed_mbps: Option<u32>,
     driver: Option<String>,
     device: Option<String>,
     numa_node: Option<u32>,
     netdev_rx_queues: Option<usize>,
     netdev_tx_queues: Option<usize>,
-    rdma_port1: Option<String>,
-    clock: Option<String>,
+    pub(crate) rdma_port1: Option<String>,
+    pub(crate) clock: Option<String>,
 }
 
 fn read(path: &Path) -> Option<String> {
@@ -97,6 +97,10 @@ fn describe(root: &Path, name: String) -> Result<Interface> {
         clock: unique_entry(&device.join("ptp"), |_| true),
         name,
     })
+}
+
+pub(crate) fn lookup(name: &str) -> Result<Interface> {
+    describe(Path::new("/sys/class/net"), name.to_owned())
 }
 
 fn discover(root: &Path, mut names: Vec<String>) -> Result<Inventory> {
