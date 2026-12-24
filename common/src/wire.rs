@@ -1,8 +1,4 @@
-//! Wire layouts of the link, network and transport headers RustiFlow reads.
-//!
-//! Every header is `Unaligned` and accepts any bit pattern, so it can be
-//! borrowed from untrusted packet bytes with a single length check, and
-//! multi-byte fields carry their network byte order in their type.
+//! Unaligned, network-order headers accept any bit pattern after a length check.
 
 use zerocopy::{
     network_endian::{U16, U32},
@@ -22,7 +18,7 @@ pub struct EthernetHeader {
     pub ether_type: U16,
 }
 
-/// Linux cooked capture (SLL) header, as written by libpcap.
+/// libpcap SLL v1.
 #[derive(Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C)]
 pub struct LinuxCookedHeader {
@@ -33,7 +29,7 @@ pub struct LinuxCookedHeader {
     pub protocol: U16,
 }
 
-/// 802.1Q tag that follows an Ethernet header whose EtherType is VLAN.
+/// 802.1Q tag following the VLAN EtherType.
 #[derive(Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C)]
 pub struct VlanTag {
@@ -58,7 +54,7 @@ pub struct Ipv4Header {
 }
 
 impl Ipv4Header {
-    /// Header length in bytes, as declared by the IHL field.
+    /// Declared length in bytes.
     pub fn header_length(&self) -> usize {
         usize::from(self.version_ihl & 0x0f) * 4
     }
@@ -111,13 +107,12 @@ pub struct TcpHeader {
 }
 
 impl TcpHeader {
-    /// Header length in bytes, as declared by the data offset field.
+    /// Declared length in bytes.
     pub fn header_length(&self) -> u8 {
         (self.data_offset_reserved >> 4) * 4
     }
 }
 
-/// UDP header.
 #[derive(Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C)]
 pub struct UdpHeader {
@@ -127,8 +122,7 @@ pub struct UdpHeader {
     pub checksum: U16,
 }
 
-/// The type, code and checksum shared by every ICMPv4 and ICMPv6 message.
-/// The rest of the header depends on the message type.
+/// Common ICMPv4/v6 prefix.
 #[derive(Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C)]
 pub struct IcmpHeader {
@@ -137,8 +131,7 @@ pub struct IcmpHeader {
     pub checksum: U16,
 }
 
-/// The first eight bytes of an ICMPv4 or ICMPv6 message. The realtime
-/// programs require all eight and count them as transport header.
+/// Realtime capture counts all eight bytes as the transport header.
 #[derive(Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C)]
 pub struct IcmpMessageHeader {

@@ -1,4 +1,4 @@
-//! IANA protocol numbers carried in the IPv4 protocol and IPv6 next-header fields.
+//! IANA protocol and next-header numbers.
 
 pub const HOPOPT: u8 = 0;
 pub const ICMP: u8 = 1;

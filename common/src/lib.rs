@@ -9,10 +9,8 @@ use wire::{IcmpMessageHeader, TcpHeader, UdpHeader};
 pub const REALTIME_EVENT_QUEUE_COUNT: usize = 8;
 pub const REALTIME_EVENT_RINGBUF_BYTES: u32 = 1024 * 1024 * 64;
 
-/// BasicFeaturesIpv4 is a struct collection all ipv4 traffic data.
-///
-/// Addresses are the wire bytes in network order; every other multi-byte
-/// field is in host byte order.
+/// Userspace distinguishes packed eBPF events by size. Addresses retain
+/// wire order. Other fields use host order.
 #[repr(C, packed)]
 #[derive(
     Copy,
@@ -82,13 +80,9 @@ impl EbpfEventIpv4 {
     }
 }
 
-// The eBPF programs and userspace exchange this record by size alone.
 const _: () = assert!(core::mem::size_of::<EbpfEventIpv4>() == 40);
 
-/// BasicFeaturesIpv6 is a struct collection all ipv6 traffic data.
-///
-/// Addresses are the wire bytes in network order; every other multi-byte
-/// field is in host byte order.
+/// Same byte order as [`EbpfEventIpv4`]. Padding preserves the shared ABI size.
 #[repr(C, packed)]
 #[derive(
     Copy,
@@ -160,7 +154,6 @@ impl EbpfEventIpv6 {
     }
 }
 
-// The eBPF programs and userspace exchange this record by size alone.
 const _: () = assert!(core::mem::size_of::<EbpfEventIpv6>() == 72);
 
 pub trait NetworkHeader {
@@ -235,7 +228,6 @@ impl NetworkHeader for UdpHeader {
     }
 }
 
-/// ICMPv4 and ICMPv6 share the type/code layout this crate reads.
 impl NetworkHeader for IcmpMessageHeader {
     fn source_port(&self) -> u16 {
         0
@@ -271,7 +263,6 @@ mod tests {
     use super::*;
     use zerocopy::FromBytes;
 
-    /// Reads a header from wire bytes the way `TcContext::load` does.
     fn load<T: FromBytes>(bytes: &[u8]) -> T {
         T::read_from_bytes(bytes).unwrap()
     }
@@ -293,12 +284,10 @@ mod tests {
     #[test]
     fn tcp_header_fields_are_in_host_order() {
         let tcp: TcpHeader = load(&[
-            0xc3, 0x50, // source port 50000
-            0x01, 0xbb, // destination port 443
-            0x01, 0x02, 0x03, 0x04, // sequence number
-            0x0a, 0x0b, 0x0c, 0x0d, // acknowledgement number
-            0x80, 0x12, // data offset 8 words, SYN and ACK
-            0x72, 0x10, // window 29200
+            0xc3, 0x50, 0x01, 0xbb, // ports
+            0x01, 0x02, 0x03, 0x04, // sequence
+            0x0a, 0x0b, 0x0c, 0x0d, // acknowledgment
+            0x80, 0x12, 0x72, 0x10, // offset, flags, window
             0x00, 0x00, 0x00, 0x00, // checksum, urgent pointer
         ]);
 

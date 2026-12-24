@@ -1,4 +1,3 @@
-/// Extension headers whose layout must be handled before transport parsing.
 #[derive(Clone, Copy)]
 pub enum Ipv6Extension {
     Options,
@@ -19,8 +18,8 @@ impl Ipv6Extension {
         }
     }
 
-    /// Returns the length to skip, or rejects encrypted/non-initial fragments.
-    /// The caller must also check that the complete header is available.
+    /// Reject encrypted headers and noninitial fragments.
+    /// Check the returned byte count against available data.
     #[inline(always)]
     pub fn header_length(self, prefix: [u8; 4]) -> Option<usize> {
         match self {
