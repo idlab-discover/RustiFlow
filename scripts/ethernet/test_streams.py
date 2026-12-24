@@ -3,6 +3,7 @@ from contextlib import redirect_stderr
 from io import BytesIO, StringIO
 from pathlib import Path
 import ipaddress
+import json
 import shutil
 import struct
 import subprocess
@@ -13,6 +14,7 @@ from unittest.mock import patch
 
 from benchmark import csv_summary, parse_args, summarize
 from calibrate import SESSION_PACKETS, assess, control_frames, send_verbs, session_totals, tuple_digest
+from identity_expect import expectations
 from verify_ingress import checksum
 
 
@@ -35,13 +37,44 @@ class StreamsTest(unittest.TestCase):
                         "-I", receiver, Path(__file__).with_name(f"{name}.c"),
                         "-libverbs", "-lmlx5", "-o", exe],
                        check=True)
-        subprocess.run([exe], check=True)
+        return subprocess.check_output([exe], text=True)
 
     def test_multi_packet_requests(self):
         self.run_mlx5_test("test_empw")
 
     def test_striding_receive_completions(self):
         self.run_mlx5_test("test_striding")
+
+    def test_identity_expectations_require_complete_raw_tx_counts(self):
+        tx = dict(counts=[10, 4, 12, 6], payload_bytes=[200, 80, 240, 120],
+                  sent=32, generated=32, completed=32, completion_events=1, post_batch=32,
+                  tagged=True, errors=0, session_packets=0)
+        self.assertEqual(list(expectations(tx)), ["RFTX1 2 0 32", "10 12 200 240", "4 6 80 120"])
+        for invalid in [dict(tagged=False), dict(completed=31), dict(completion_events=2),
+                        dict(counts=[10, 4, 11, 6]), dict(payload_bytes=640), dict(session_packets=31)]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                list(expectations(tx | invalid))
+
+    def test_identity_receiver(self):
+        rows = self.run_mlx5_test("test_identity").splitlines()
+        good, control, gaps, integrity = map(json.loads, rows)
+
+        def fields(row, names):
+            return [row[k] for k in names.split()]
+
+        self.assertEqual(fields(good, "matched queue_by_flow received data controls bidirectional_flows"),
+                         [True, [0, 1, 0, 1], 140, 120, 20, 4])
+        self.assertEqual(fields(control, "matched completed_tx received packet_count_mismatches "
+                                        "missing_controls extra_controls"),
+                         [False, 128, 128, 0, 1, 1])
+        self.assertEqual(fields(gaps, "matched queue_by_flow split_flows duplicates direction_conflicts "
+                                     "reordered missing_data missing_prefix missing_interior "
+                                     "missing_suffix entirely_absent_data extra_data"),
+                         [False, [-2, -1, 0, -1], 1, 1, 1, 1, 7, 1, 1, 3, 2, 1])
+        self.assertEqual(fields(integrity, "matched background unexpected data bad_ip_checksums "
+                                          "bad_transport_checksums bad_tags bad_payloads out_of_range "
+                                          "missing_data packet_count_mismatches payload_byte_mismatches"),
+                         [False, 1, 2, 4, 1, 2, 1, 1, 1, 0, 0, 0])
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "Linux C headers required")
     def test_tag_identifies_each_data_packet_and_covers_the_odd_tail(self):
