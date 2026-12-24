@@ -12,7 +12,7 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use log::info;
-use std::sync::Arc;
+use std::{future::Future, sync::Arc, time::Duration};
 use steering::{Port, Steering};
 use tokio::{sync::watch, task::JoinSet};
 
@@ -31,6 +31,7 @@ async fn process<T: Flow>(
     index: usize,
     queue: device::Queue,
     mut table: FlowTable<T>,
+    ready: tokio::sync::mpsc::Sender<()>,
     control: watch::Receiver<Shutdown>,
     latency: Option<Arc<CaptureLatency>>,
 ) -> anyhow::Result<Totals> {
@@ -42,6 +43,15 @@ async fn process<T: Flow>(
     let mut canonicalizer = BatchCanonicalizer::new(false);
     let mut totals = Totals::default();
     let mut last = None;
+    ensure!(
+        poller.poll(&mut packets)? == 0,
+        "queue {index} received traffic before attachment"
+    );
+    ready
+        .send(())
+        .await
+        .context("capture cancelled before startup")?;
+    drop(ready);
     loop {
         let draining = match control.has_changed() {
             Ok(false) => false,
@@ -146,7 +156,9 @@ pub(super) async fn run<T: Flow>(
         }
         written = written.and(finished);
     }
-    written.and(result)
+    let misses = result?;
+    written?;
+    Ok(misses)
 }
 
 type Workers = JoinSet<Result<(usize, Totals)>>;
@@ -179,12 +191,8 @@ async fn run_queues<T: Flow>(
         tasks.spawn_blocking(move || {
             let _cpu = affinity::Affinity::pin(index)?;
             table.reserve_flows(reserve)?;
-            ready
-                .blocking_send(())
-                .context("capture cancelled before startup")?;
-            drop(ready);
             tokio::runtime::Handle::current()
-                .block_on(process(index, queue, table, running, latency))
+                .block_on(process(index, queue, table, ready, running, latency))
                 .map(|totals| (input, totals))
         });
     }
@@ -201,24 +209,27 @@ async fn run_queues<T: Flow>(
     let mut before = 0;
     let mut shutdown = Shutdown::Abort;
     let result = async {
-        for _ in 0..threads {
-            if started.recv().await.is_none() {
-                return Err(worker_exit(&mut tasks).await);
+        let exit = async {
+            tokio::select! {
+                biased;
+                error = worker_exit(&mut tasks) => Err(error),
+                writer = outputs.join_next() => match writer {
+                    Some(Ok(domain)) => Err(anyhow::anyhow!("domain {domain} output writer stopped")),
+                    Some(Err(error)) => Err(error.into()),
+                    None => Err(anyhow::anyhow!("no active outputs")),
+                },
+                stop = stopping => stop,
             }
-        }
+        };
+        tokio::pin!(exit);
+        wait_for_workers(&mut exit, &mut started, threads, Duration::from_secs(30)).await?;
         for receiver in &receivers {
             initial.push(receiver.misses()?);
         }
-        let mut active = Steering::start(&mut receivers)?;
+        let mut active = Steering::arm(&mut receivers, &mut exit).await?;
         info!("Waiting for Ctrl-C...");
         let result = tokio::select! {
-            stop = stopping => stop,
-            writer = outputs.join_next() => match writer {
-                Some(Ok(domain)) => Err(anyhow::anyhow!("domain {domain} output writer stopped")),
-                Some(Err(error)) => Err(error.into()),
-                None => Err(anyhow::anyhow!("no active outputs")),
-            },
-            error = worker_exit(&mut tasks) => Err(error),
+            result = exit => result,
             status = active.monitor() => status,
         };
         before = latency.as_ref().map_or(0, |stats| stats.completed());
@@ -283,6 +294,39 @@ async fn run_queues<T: Flow>(
     Ok(misses)
 }
 
+async fn check_startup(
+    exit: &mut (impl Future<Output = Result<()>> + Unpin),
+    setup: impl Future<Output = ()>,
+) -> Result<()> {
+    tokio::select! {
+        biased;
+        result = exit => {
+            result?;
+            anyhow::bail!("capture cancelled before readiness")
+        }
+        () = setup => Ok(()),
+    }
+}
+
+async fn wait_for_workers(
+    exit: &mut (impl Future<Output = Result<()>> + Unpin),
+    started: &mut tokio::sync::mpsc::Receiver<()>,
+    threads: usize,
+    limit: Duration,
+) -> Result<()> {
+    let ready = async {
+        for _ in 0..threads {
+            if started.recv().await.is_none() {
+                // A failed worker drops its sender before its join result is visible.
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    tokio::time::timeout(limit, check_startup(exit, ready))
+        .await
+        .context("timed out waiting for receive workers")?
+}
+
 async fn worker_exit(tasks: &mut Workers) -> anyhow::Error {
     match tasks.join_next().await {
         Some(Ok(Err(error))) => error,
@@ -294,6 +338,50 @@ async fn worker_exit(tasks: &mut Workers) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn cancellation_and_failure_take_priority_over_queued_readiness() {
+        let (ready, mut started) = tokio::sync::mpsc::channel(1);
+        ready.send(()).await.unwrap();
+        for (result, expected) in [
+            (Ok(()), "capture cancelled before readiness"),
+            (Err(anyhow::anyhow!("poll failed")), "poll failed"),
+            (Err(anyhow::anyhow!("writer stopped")), "writer stopped"),
+        ] {
+            let error = wait_for_workers(
+                &mut std::future::ready(result),
+                &mut started,
+                1,
+                Duration::from_secs(1),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.to_string(), expected);
+        }
+        assert_eq!(started.len(), 1);
+        let mut exit = std::future::pending();
+        wait_for_workers(&mut exit, &mut started, 1, Duration::from_secs(1))
+            .await
+            .unwrap();
+        let error = wait_for_workers(&mut exit, &mut started, 1, Duration::ZERO)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "timed out waiting for receive workers");
+    }
+
+    #[tokio::test]
+    async fn reports_join_error_after_sender_drops() {
+        let (ready, mut started) = tokio::sync::mpsc::channel(1);
+        drop(ready);
+        let mut tasks = Workers::new();
+        tasks.spawn(async { anyhow::bail!("first poll failed") });
+        let exit = async { Err(worker_exit(&mut tasks).await) };
+        tokio::pin!(exit);
+        let error = wait_for_workers(&mut exit, &mut started, 1, Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "first poll failed");
+    }
+
     #[test]
     fn splits_a_total_budget_without_oversubscribing_or_skipping_ports() {
         assert_eq!(queue_counts(12, 1).unwrap(), [12]);

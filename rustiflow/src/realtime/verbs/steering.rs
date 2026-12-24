@@ -13,7 +13,17 @@ pub(super) struct Steering<'a, P: Port> {
 }
 
 impl<'a, P: Port> Steering<'a, P> {
-    pub(super) fn start(ports: &'a mut [P]) -> Result<Self> {
+    pub(super) async fn arm(
+        ports: &'a mut [P],
+        exit: &mut (impl std::future::Future<Output = Result<()>> + Unpin),
+    ) -> Result<Self> {
+        super::check_startup(exit, tokio::task::yield_now()).await?;
+        let active = Self::start(ports)?;
+        super::check_startup(exit, tokio::task::yield_now()).await?;
+        Ok(active)
+    }
+
+    fn start(ports: &'a mut [P]) -> Result<Self> {
         Self::validate(ports)?;
         let mut group = Self {
             ports,
@@ -110,6 +120,24 @@ mod tests {
             fail: Cell::new(Failure::None),
             events,
         })
+    }
+
+    #[tokio::test]
+    async fn cancellation_before_or_during_attachment_precludes_readiness() {
+        let events = RefCell::default();
+        let mut ports = ports(&events);
+        let mut stop = std::future::ready(Ok(()));
+        assert!(Steering::arm(&mut ports, &mut stop).await.is_err());
+        assert!(events.borrow().is_empty());
+        let mut stop = std::future::poll_fn(|_| {
+            if events.borrow().is_empty() {
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(Ok(()))
+            }
+        });
+        assert!(Steering::arm(&mut ports, &mut stop).await.is_err());
+        assert_eq!(*events.borrow(), [1, 2, 3, -3, -2, -1]);
     }
 
     #[test]
