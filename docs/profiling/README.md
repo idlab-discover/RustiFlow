@@ -42,25 +42,38 @@ after interruptions.
 
 ## Hardware inventory and capture accounting
 
-In the capture namespace, use Python 3.9+, iproute2 and ethtool.
-Record `python3 docs/profiling/nic_inventory.py INTERFACE`.
-In `docs/profiling/accounting/`, run `python3 counters.py snapshot INTERFACE --bracket-rx`
-before and after traffic while capture remains attached. Save both JSON
-outputs. Use `python3 counters.py delta BEFORE AFTER` then
-`python3 ledger.py DELTA --evidence COHORT`. See [the JSON fields](accounting/ledger.py).
-For split ingress maps add `--split-tc` to snapshots after building the helper.
+Use Python 3.10+, iproute2 and ethtool. Run from the repository root in
+the capture namespace. Save both snapshots while capture remains attached.
+
+```bash
+a=docs/profiling/accounting
+python3 docs/profiling/nic_inventory.py "$RX"
+python3 "$a/counters.py" snapshot "$RX" --bracket-rx >"$out/before.json"
+# Run the isolated workload here.
+python3 "$a/counters.py" snapshot "$RX" --bracket-rx >"$out/after.json"
+python3 "$a/counters.py" delta "$out/before.json" "$out/after.json" >"$out/delta.json"
+python3 "$a/ledger.py" "$out/delta.json" --evidence "$COHORT"
+```
+
+Check epochs, background traffic and GRO/GSO. Compare numbered frames,
+TC matches, submissions, ring drops, decoded packets and terminal records
+after drain. Exclude cumulative snapshots. See [evidence fields](accounting/ledger.py).
+
+For the isolated veth accounting driver, build the profiling binary and
+TC objects above. Install perf, libbpf headers and Clang with BPF support.
+Check the CPU masks and perf events in `run.py` against your host.
+Use `--split-tc` on snapshots for the per-CPU ingress maps.
 
 ```bash
 mkdir -p target/accounting
-cc -O2 docs/profiling/accounting/read_maps.c -lbpf -o target/accounting/read_maps
+cc -O2 "$a/read_maps.c" -lbpf -o target/accounting/read_maps
+clang -O2 -g -target bpf -c "$a/shape.bpf.c" -o target/accounting/shape.bpf.o
+cargo build --locked --profile profiling -p rustiflow --example read_export
+sudo "$a/topology.sh" python3 -B "$a/run.py" maps "maps-$(date -u +%Y%m%dT%H%M%SZ)" --reps 0
 ```
 
-Check counter epochs, unrelated traffic and GRO/GSO aggregation. Missing
-observations remain unknown. Compare independently sequenced frames, TC
-matches, submissions, ring drops, decoded packets and terminal records
-after drain. Exclude cumulative snapshots.
-The isolated `accounting/run.py` driver writes named campaigns under
-`report/profiling/accounting/`. Keep compiled helpers in `target/accounting/`.
+The wrapper creates three private namespaces and terminates their processes
+on exit. Results go to a new directory in `report/profiling/accounting/`.
 
 ## Isolated veth throughput
 

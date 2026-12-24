@@ -38,7 +38,7 @@ you added using the same selectors with `del` in place of `add`.
 
 From the repository root in Bash, set SSH aliases `SENDER`, `RECEIVER`,
 test ports `TX`, `RX`, and an existing remote `WORKDIR` on each host.
-Use Python 3, noninteractive sudo, ethtool and mlx5-style physical counters
+Use Python 3.10+, noninteractive sudo, ethtool and mlx5-style physical counters
 including FCS and size buckets. Set `SENDER_LINK_LOCAL` to TX’s link-local
 IPv6 address without the zone, or omit `--prime` when unavailable.
 Skip modprobe if pktgen is already loaded or using verbs TX.

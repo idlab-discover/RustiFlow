@@ -11,7 +11,7 @@ import time
 
 from counters import difference
 from ledger import outcomes, source_events
-from run import BUILD, CAP, SEND, child, local, ready, run, sample, write
+from run import BUILD, CAP, SEND, campaign, child, local, ready, run, sample, write
 
 
 def slice_trace(source, outfile, count):
@@ -39,7 +39,7 @@ def slice_trace(source, outfile, count):
 def export_totals(parquet):
     packets = {"4": 0, "6": 0}
     sizes = dict(packets)
-    rows = run([BUILD / "accounting/read_export", parquet]).splitlines()
+    rows = run([BUILD / "profiling/examples/read_export", parquet]).splitlines()
     for line in rows:
         row = {k: json.loads(v) for k, v in (s.split("=", 1) for s in line.split("\t"))}
         family = str(row["ip_version"])
@@ -79,8 +79,7 @@ def trial(directory, setting, pcap, truth):
 
 
 if __name__ == "__main__":
-    root = BUILD / "accounting" / sys.argv[2]
-    root.mkdir()
+    root = campaign(sys.argv[2])
     pcap = root / "slice.pcap"
     truth = slice_trace(Path(sys.argv[1]), pcap, 32000)
     write(root / "truth.json", truth)

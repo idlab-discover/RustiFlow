@@ -14,7 +14,7 @@ import time
 
 from counters import difference, snapshot
 from ledger import explain, outcomes, source_events
-from run import BUILD, CAP, HERE, PERF, SEND, child, local, process_cpu_ns, ready, run, watch_close, write
+from run import BUILD, CAP, HERE, PERF, SEND, campaign, child, local, process_cpu_ns, ready, run, watch_close, write
 from trace import export_totals
 
 
@@ -133,8 +133,7 @@ if __name__ == "__main__":
         pcap_dir = Path(sys.argv[1]).resolve()
         truth = json.loads((pcap_dir / "truth.json").read_text())
         pcap = pcap_dir / "slice.pcap"
-        out = BUILD / "accounting" / sys.argv[2]
-        out.mkdir()
+        out = campaign(sys.argv[2])
         for ns, dev in ((CAP, "cap0"), (SEND, "send0")):
             run(["ip", "-n", ns, "link", "set", dev, "mtu", "2000"])
             run(local(ns, "sysctl", "-qw", f"net.ipv6.conf.{dev}.disable_ipv6=1"))

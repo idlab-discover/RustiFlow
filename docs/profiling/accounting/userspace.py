@@ -13,7 +13,7 @@ import time
 
 from counters import difference
 from ledger import explain, outcomes, source_events
-from run import BUILD, CAP, SEND, child, local, ready, run, sample, watch_close, write
+from run import BUILD, CAP, SEND, campaign, child, local, ready, run, sample, watch_close, write
 from trace import export_totals
 
 
@@ -136,8 +136,7 @@ def fallback(directory, probe, feature, switch):
 if __name__ == "__main__":
     pcap_dir = Path(sys.argv[1]).resolve()
     probe = Path(sys.argv[2]).resolve()
-    out = BUILD / "accounting" / sys.argv[3]
-    out.mkdir()
+    out = campaign(sys.argv[3])
     for ns, dev in ((CAP, "cap0"), (SEND, "send0")):
         run(["ip", "-n", ns, "link", "set", dev, "mtu", "2000"])
         run(local(ns, "sysctl", "-qw", f"net.ipv6.conf.{dev}.disable_ipv6=1"))

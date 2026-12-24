@@ -27,6 +27,14 @@ CONFIGS = [
 ]
 
 
+def campaign(name):
+    if not name or Path(name).name != name or name == "..":
+        raise ValueError("use a new campaign name without path components")
+    path = ROOT / "report/profiling/accounting" / name
+    path.mkdir(parents=True)
+    return path
+
+
 def run(args, timeout=45, **kw):
     return sp.check_output(args, text=True, timeout=timeout, **kw)
 
@@ -197,7 +205,7 @@ def trial(directory, settings, mode, groups, hook="cap0", vlan_accel=None):
     write(directory / "sender.json", offered)
     write(directory / "times.json", dict(sigint_close=close-stop, send_close=close-offered["start"],
                                          cpu_ns_sender_command_to_exit=cpu_to_exit))
-    (directory / "export.tsv").write_text(run([BUILD / "accounting/read_export", parquet]))
+    (directory / "export.tsv").write_text(run([BUILD / "profiling/examples/read_export", parquet]))
 
 
 if __name__ == "__main__":
@@ -209,8 +217,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.groups < 1 or args.reps < 0:
         parser.error("expected positive groups and nonnegative repetitions")
-    out = ROOT / "report/profiling/accounting" / args.campaign
-    out.mkdir(parents=True)
+    out = campaign(args.campaign)
     for rep in range(args.reps + 1):
         if args.stage == "vlan":
             for vlan in ("tag", "stack"):
