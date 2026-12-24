@@ -96,6 +96,22 @@ class ParquetReadbackTest(unittest.TestCase):
             with checked_projection(self.case, self.out, self.metrics, self.ssh):
                 self.fail("unexpectedly read an incomplete schema")
 
+    @patch("parquet_readback.archive_series")
+    def test_rotated_projection_checks_each_schema_before_aggregating(self, archive):
+        first = self.out / "first.parquet"
+        self.make_source(packet_count=7)
+        self.source.rename(first)
+        archive.return_value = [first, self.source]
+        self.case.update(rotate_mib=1, projection="parquet")
+        self.make_source(packet_count=11)
+        with checked_projection(self.case, self.out, self.metrics, self.ssh) as fields:
+            self.assertEqual(csv_summary(fields, None), dict(csv_packets=18, exported=18))
+        for change in (dict(width=202), dict(field100="1::DOUBLE")):
+            self.make_source(**change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "schema"):
+                with checked_projection(self.case, self.out, self.metrics, self.ssh):
+                    self.fail("accepted inconsistent schemas")
+
     @patch("parquet_readback.subprocess.run")
     def test_rejects_unexpected_trial_name_before_transfer(self, run):
         self.metrics["remote_dir"] = "/home/user/lab/.."

@@ -2,13 +2,16 @@
 """Tier 1 local pktgen worker and shared Ethernet trial helpers."""
 import argparse
 from contextlib import ExitStack
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import signal
+import stat
 import subprocess
 import sys
+import tarfile
 import time
 
 from metrics import LoadWindow, wait_usage
@@ -152,12 +155,71 @@ def export_path(args):
     return args.out / f"flows.{extension}"
 
 
+def rotation_size(value):
+    mib = int(value)
+    if not 0 < mib < 1 << 44:
+        raise argparse.ArgumentTypeError("expected a positive MiB target fitting in u64 bytes")
+    return mib
+
+
+def member_path(base, index):
+    return base.with_name(f"flows.{index:06d}{base.suffix}")
+
+
+def series_paths(base):
+    found = set(base.parent.glob("flows.*"))
+    paths = [member_path(base, i + 1) for i in range(len(found))]
+    if not paths or set(paths) != found:
+        raise ValueError("missing, unexpected or unfinished export member")
+    return paths
+
+
+def open_member(path):
+    file = open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK))
+    info = os.fstat(file.fileno())
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size == 0:
+        file.close()
+        raise ValueError(f"expected a nonempty regular export member: {path}")
+    return file
+
+
+def manifest_digest(members):
+    return hashlib.sha256(json.dumps(members, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def export_manifest(base):
+    members = []
+    for path in series_paths(base):
+        with open_member(path) as file:
+            members.append(dict(name=path.name, bytes=os.fstat(file.fileno()).st_size,
+                                sha256=hashlib.file_digest(file, "sha256").hexdigest()))
+    return dict(export_members=members, export_bytes=sum(m["bytes"] for m in members),
+                export_sha256=manifest_digest(members))
+
+
+def stream_archive(trial, kind):
+    if kind not in ("csv", "parquet") or not re.fullmatch(r"trial-[A-Za-z0-9_-]+", trial):
+        raise ValueError("unexpected archive request")
+    directory = Path(__file__).resolve().parent / trial
+    if directory.is_symlink():
+        raise ValueError("unexpected receiver directory link")
+    paths = series_paths(directory / f"flows.{kind}")
+    with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
+        for path in paths:
+            with open_member(path) as file:
+                entry = tarfile.TarInfo(path.name)
+                entry.size = os.fstat(file.fileno()).st_size
+                archive.addfile(entry, file)
+
+
 def capture_command(args):
     flags = EXPORTS[args.export]
     threads = ["--threads", str(args.verbs_queues)] if getattr(args, "verbs_queues", None) else []
     timeout = getattr(args, "active_timeout", None)
     expiry = ["--active-timeout", str(timeout)] if timeout is not None else []
-    return [args.binary, *threads, *expiry, *flags, "--export-path", str(export_path(args)),
+    mib = getattr(args, "rotate_mib", None)
+    rotation = ["--rotate-mib", str(mib)] if mib is not None else []
+    return [args.binary, *threads, *expiry, *flags, *rotation, "--export-path", str(export_path(args)),
             "realtime", args.rx] + ([] if getattr(args, "send_to_peer", False) else ["--ingress-only"])
 
 
@@ -182,16 +244,18 @@ def capture_summary(args):
         return {}
     log = (args.out / "capture.log").read_text(errors="replace")
     counters = re.findall(r"matched_packets=(\d+), submitted_events=(\d+), dropped_packets=(\d+)", log)
-    export_bytes = export_path(args).stat().st_size
+    base = export_path(args)
+    export = (export_manifest(base) if getattr(args, "rotate_mib", None)
+              else dict(export_bytes=base.stat().st_size))
     verbs = re.search(r"Verbs received_frames=(\d+), processed_packets=(\d+), port_buffer_misses=(\d+)", log)
-    if "Total dropped packets:" not in log or not (counters or verbs) or not export_bytes:
+    if "Total dropped packets:" not in log or not (counters or verbs) or not export["export_bytes"]:
         raise RuntimeError("missing final capture counters or export")
     totals = dict(zip(("matched", "submitted", "ring_dropped"),
                       map(sum, zip(*(map(int, row) for row in counters)))))
     if verbs:
         totals = dict(received_frames=int(verbs[1]), processed_packets=int(verbs[2]),
                       port_buffer_misses=int(verbs[3]))
-    return {**totals, "export_bytes": export_bytes,
+    return {**totals, **export,
             **json.loads((args.out / "capture-usage.json").read_text())}
 
 
@@ -288,11 +352,14 @@ def main():
     trial.add_argument("--rate", type=float, required=True, choices=RATES)
     trial.add_argument("--size", required=True, choices=SIZES)
     trial.add_argument("--export", required=True, choices=EXPORTS)
+    trial.add_argument("--rotate-mib", type=rotation_size, help="soft size target for numbered files")
     trial.add_argument("--binary", default="target/release/rustiflow")
     trial.add_argument("--seconds", type=int, default=15)
     args = parser.parse_args()
     if args.seconds < 1:
         parser.error("--seconds must be positive")
+    if args.rotate_mib and args.export == "baseline":
+        parser.error("--rotate-mib requires capture output")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     import fcntl
     with open("/run/rustiflow-pktgen.lock", "a") as lock:

@@ -16,7 +16,8 @@ class ParallelTests(unittest.TestCase):
                        "--verbs-flows 100 --lane a0 b0 - 0,1 0,2 1").split()
 
     def test_disjoint_lane_masks(self):
-        settings = lanes(self.shared + "--lane a1 b1 fe80::1 2,3 3,4 5".split())
+        settings = lanes(self.shared + "--rotate-mib 64 --lane a1 b1 fe80::1 2,3 3,4 5".split())
+        self.assertEqual([a.rotate_mib for a in settings], [64, 64])
         self.assertEqual([(a.cpus, a.receiver_mask, a.prime) for a in settings],
                          [([0, 1], [0, 2, 1], None), ([2, 3], [3, 4, 5], "fe80::1")])
 

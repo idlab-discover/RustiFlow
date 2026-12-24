@@ -219,7 +219,19 @@ when counts agree. Aggregate counts cannot establish identity.
   `--require-complete` also fails incomplete trials (4). Inspect every
   result when several fail. A failed calibration skips live capture.
 
-### Parquet readback
+### Rotation and readback
+
+For either format `--rotate-mib 256` enables [numbered files](configuration.md#file-rotation).
+Allow space on both hosts. After capture, the controller archives each lane's
+complete series in its trial directory and runs packet checks across members.
+Use matching scripts and binaries. Omit `--csv-visibility-ms` and
+`--calibrate-only` for rotation.
+
+For rotated files `export_members` lists each name, byte count and SHA-256
+in numeric order. `export_sha256` hashes this list as compact JSON with
+sorted keys. For a single unrotated file the hash covers its bytes.
+Live size samples include the open member. Reject missing or unfinished
+files, changed schemas, failed transfers and nonzero exits.
 
 Install DuckDB on the controller and add `--export parquet`. Allow space
 for both copies and a temporary CSV projection. The controller verifies

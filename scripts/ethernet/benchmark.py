@@ -2,7 +2,7 @@
 """Tier 2 physical benchmark. Qualify the split-host sender before each RustiFlow run."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 import csv
 import hashlib
 from importlib.util import find_spec
@@ -22,7 +22,8 @@ import time
 
 from calibrate import (SESSION_PACKETS, STREAM_PROFILES, assess, counters, delta, port_sample,
                        tuple_digest, verbs_device, wire_intervals)
-from gauntlet import NET, SIZES, capture_summary, export_path, frame_mix, start_capture, write_json
+from gauntlet import (NET, SIZES, capture_summary, export_path, frame_mix, member_path, open_member,
+                      rotation_size, series_paths, start_capture, stream_archive, write_json)
 
 MAX_VERBS_FLOWS = 1_000_000
 
@@ -168,16 +169,39 @@ def place_receiver(pid, queues, rx_cpus, separate_aux, poll_nice=None):
     return placement
 
 
-def observe_window(case, export=None):
+def export_counter(path, rotating):
+    """Count each closed file once, including while both hard-link names exist."""
+    completed = 0
+    index = 1
+
+    def size():
+        nonlocal index, completed
+        if not rotating:
+            return path.stat().st_size
+        while True:
+            current = member_path(path, index)
+            try:
+                completed += current.stat().st_size
+                index += 1
+            except FileNotFoundError:
+                try:
+                    return completed + Path(str(current) + ".partial").stat().st_size
+                except FileNotFoundError:
+                    if not current.exists():
+                        return completed
+    return size
+
+
+def observe_window(case, export_size=None):
     """Sample the same port around either window. Only live windows have an export."""
     samples = []
     port = []
-    track_live_file = export is not None and (
+    track_live_file = export_size is not None and (
         case.get("active_timeout") is not None or case.get("verbs_profile") == "mixed-sessions")
     start = time.monotonic()
     if case.get("wire_samples"):
         misses = (verbs_device(case["rx"]) / "ports/1/hw_counters/out_of_buffer"
-                  if export is not None and case.get("verbs_queues") else None)
+                  if export_size is not None and case.get("verbs_queues") else None)
         port.append(port_sample(case["rx"], start, misses))
     print("ready", flush=True)
     deadline = start + case["seconds"] + 75
@@ -192,7 +216,7 @@ def observe_window(case, export=None):
         if port:
             port.append(port_sample(case["rx"], start, misses))
         if track_live_file:
-            samples.append([round(time.monotonic() - start, 3), export.stat().st_size])
+            samples.append([round(time.monotonic() - start, 3), export_size()])
     sys.stdin.readline()
     if port:
         port.append(port_sample(case["rx"], start, misses))
@@ -277,7 +301,7 @@ def receive(case):
         os.environ.pop("RUSTIFLOW_PARQUET_QUEUE_CAPACITY", None)
     projection = case.get("projection", "csv")
     args = argparse.Namespace(verbs_queues=case.get("verbs_queues"), binary=str(work / case["binary"]),
-                              active_timeout=case.get("active_timeout"),
+                              active_timeout=case.get("active_timeout"), rotate_mib=case.get("rotate_mib"),
                               rx=case["rx"], export=f"full-{projection}",
                               out=Path(tempfile.mkdtemp(dir=work, prefix="trial-")))
     print(f"Receiver artifacts: {args.out}", file=sys.stderr)
@@ -290,8 +314,9 @@ def receive(case):
                                        case.get("separate_aux"), case.get("poll_nice"))
         if interval := case.get("csv_visibility_ms"):
             visible = probes.enter_context(watch_csv(args.rx, export_path(args), interval))
-        window = observe_window(case, export_path(args))
-        live_bytes = export_path(args).stat().st_size
+        size = export_counter(export_path(args), args.rotate_mib)
+        window = observe_window(case, size)
+        live_bytes = size()
     summary = capture_summary(args)
     summary.update(placement)
     summary["bytes_before_stop"] = live_bytes
@@ -325,18 +350,20 @@ def receive(case):
             summary["age_bounds"] = bounds
     if case.get("synchronized"):
         start = time.monotonic()
-        with export_path(args).open("rb") as file:
-            os.fsync(file.fileno())
+        base = export_path(args)
+        for path in series_paths(base) if args.rotate_mib else [base]:
+            with open_member(path) as file:
+                os.fsync(file.fileno())
         directory = os.open(args.out, os.O_DIRECTORY)
         try:
             os.fsync(directory)
         finally:
             os.close(directory)
         summary["sync_seconds"] = time.monotonic() - start
-    if projection == "parquet" or case.get("synchronized"):
+    if not args.rotate_mib and (projection == "parquet" or case.get("synchronized")):
         with export_path(args).open("rb") as file:
             summary["export_sha256"] = hashlib.file_digest(file, "sha256").hexdigest()
-    if projection != "parquet":
+    if projection != "parquet" and not args.rotate_mib:
         summary.update(export_summary(export_path(args), case))
     summary.update(remote_dir=str(args.out),
                    binary_sha256=hashlib.sha256(Path(args.binary).read_bytes()).hexdigest())
@@ -358,6 +385,30 @@ def payload_total(value):
     return int(total)
 
 
+def csv_rows(path):
+    rotated = isinstance(path, list)
+    header = None
+    for member in path if rotated else [path]:
+        with member.open(newline="") as stream:
+            rows = csv.reader(stream, strict=True)
+            columns = next(rows, None)
+            if not columns or (rotated and (len(columns) != 203 or len(set(columns)) != 203)):
+                raise ValueError(f"unexpected CSV schema in {member.name}")
+            if header is None:
+                header = columns
+                yield header
+            elif columns != header:
+                raise ValueError(f"CSV schema changed in {member.name}")
+            has_rows = False
+            for row in rows:
+                if len(row) != len(header):
+                    raise ValueError(f"incomplete CSV row in {member.name}")
+                has_rows = True
+                yield row
+            if rotated and len(path) > 1 and not has_rows:
+                raise ValueError(f"empty CSV member {member.name}")
+
+
 def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets=SESSION_PACKETS,
                 tcp_options=None, udp_frame=None):
     total = test = 0
@@ -372,8 +423,7 @@ def csv_summary(path, flows, profile="udp", active_timeout=None, session_packets
     peers = {"198.19.0.1", "2001:db8:19::1"} if streams else {"198.19.0.1"}
     first_v6 = int(ipaddress.IPv6Address("2001:db8:18::1"))
     tcp_packets = retransmissions = invalid_rows = ipv6_packets = 0
-    with path.open() as stream:
-        rows = csv.reader(stream)
+    with closing(csv_rows(path)) as rows:
         header = next(rows)
         src, dst, proto, sport, count = [header.index(k) for k in
             ("source_ip", "destination_ip", "protocol", "source_port", "packet_count")]
@@ -672,6 +722,10 @@ def summarize(case, out, tx, rx, metrics, refresh=None):
             from parquet_readback import checked_projection
             with checked_projection(case, out, metrics, ssh) as fields:
                 metrics.update(export_summary(fields, case))
+        elif case.get("rotate_mib"):
+            from parquet_readback import archive_series
+            paths = archive_series(case, out, metrics, ssh)
+            metrics.update(export_summary(paths, case))
         summary.update(metrics, sent=tx["sent"], coverage=metrics["exported"] / tx["sent"])
         if "received_frames" in metrics:
             # Raw receive queues bypass the kernel netdev counters.
@@ -871,6 +925,8 @@ def parse_args(argv):
                         help="request prefetch on a staged-flow-lookup build")
     parser.add_argument("--export", dest="projection", choices=("csv", "parquet"), default="csv",
                         help="full output format (Parquet readback needs local DuckDB)")
+    parser.add_argument("--rotate-mib", type=rotation_size,
+                        help="rotate and archive complete output files at this soft MiB target")
     parser.add_argument("--csv-queue-capacity", type=int, help="pending CSV records per encoder")
     parser.add_argument("--parquet-queue-capacity", type=int,
                         help="pending Parquet records per shard, default inline projection")
@@ -993,6 +1049,8 @@ def parse_args(argv):
             parser.error("reverse refresh requires --prime and a one-way live trial")
         if not 0 < interval < args.seconds:
             parser.error("reverse refresh must fall inside the live window")
+    if args.rotate_mib and (args.calibrate_only or args.csv_visibility_ms is not None):
+        parser.error("--rotate-mib requires live capture without --csv-visibility-ms")
     if args.csv_visibility_ms is not None:
         if (not args.verbs_queues or args.projection != "csv" or args.calibrate_only
                 or not 1 <= args.csv_visibility_ms <= 1000):
@@ -1005,6 +1063,8 @@ def parse_args(argv):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--receive"]:
         receive(json.loads(sys.argv[2]))
+    elif sys.argv[1:2] == ["--archive"]:
+        stream_archive(*sys.argv[2:])
     elif sys.argv[1:2] == ["--wire-only"]:
         print(json.dumps(observe_window(json.loads(sys.argv[2]))))
     else:

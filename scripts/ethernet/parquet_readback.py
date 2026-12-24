@@ -1,12 +1,14 @@
-"""Verify the finalized Tier 2 Parquet file on the controller, after capture."""
+"""Archive Tier 2 files on the controller and project Parquet for packet checks."""
 from contextlib import contextmanager
 import hashlib
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import tarfile
 import tempfile
 
-import duckdb
+from gauntlet import manifest_digest, member_path
 
 # Project only the fields used by the same per-flow checks as CSV. Preserve the
 # full file for independent feature checks without installing DuckDB on RX.
@@ -20,12 +22,71 @@ FIELDS = (
 ).split()
 
 
-@contextmanager
-def checked_projection(case, out, metrics, ssh):
+def trial_name(metrics):
     trial = Path(metrics["remote_dir"]).name
     if not re.fullmatch(r"trial-[A-Za-z0-9_-]+", trial):
         raise ValueError("unexpected receiver directory")
-    remote = Path(case["workdir"]) / trial / "flows.parquet"
+    return trial
+
+
+def checked_members(base, metrics):
+    members = metrics.get("export_members")
+    if not isinstance(members, list) or not members:
+        raise ValueError("missing export manifest")
+    paths = [member_path(base, i + 1) for i in range(len(members))]
+    for path, entry in zip(paths, members, strict=True):
+        if (not isinstance(entry, dict) or set(entry) != {"name", "bytes", "sha256"}
+                or entry["name"] != path.name or type(entry["bytes"]) is not int or entry["bytes"] <= 0
+                or not isinstance(entry["sha256"], str) or not re.fullmatch("[0-9a-f]{64}", entry["sha256"])):
+            raise ValueError("invalid export member")
+    if (type(metrics.get("export_bytes")) is not int
+            or sum(m["bytes"] for m in members) != metrics["export_bytes"]
+            or manifest_digest(members) != metrics.get("export_sha256")):
+        raise ValueError("invalid export manifest")
+    return paths
+
+
+def receive_members(stream, members, directory):
+    with tarfile.open(fileobj=stream, mode="r|") as archive:
+        for item, entry in zip(archive, members, strict=True):
+            if (item.type != tarfile.REGTYPE or item.linkname or item.sparse is not None
+                    or item.name != entry["name"] or item.size != entry["bytes"]):
+                raise ValueError("unexpected archive member")
+            with archive.extractfile(item) as source, (directory / entry["name"]).open("x+b") as draft:
+                shutil.copyfileobj(source, draft)
+                draft.seek(0)
+                if hashlib.file_digest(draft, "sha256").hexdigest() != entry["sha256"]:
+                    raise ValueError(f"damaged export member {item.name}")
+        # The iterator consumes the first zero block. Include tarfile's read-ahead.
+        padding = archive.fileobj.read(tarfile.RECORDSIZE + 1)
+        if not padding or len(padding) % tarfile.BLOCKSIZE or padding.strip(b"\0"):
+            raise ValueError("invalid archive trailer")
+
+
+def archive_series(case, out, metrics, ssh):
+    kind = case["projection"]
+    if kind not in ("csv", "parquet"):
+        raise ValueError("unexpected export format")
+    paths = checked_members(out / f"flows.{kind}", metrics)
+    if any(out.glob("flows.*")):
+        raise FileExistsError(f"export already exists in {out}")
+    worker = str(Path(case["workdir"]) / "benchmark.py")
+    command = ssh(case["receiver"], "sudo", "-n", "python3", "-B", worker,
+                  "--archive", trial_name(metrics), kind)
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as proc:
+            receive_members(proc.stdout, metrics["export_members"], Path(tmp))
+        if proc.returncode:
+            raise RuntimeError("archive transfer failed")
+        for path in paths:
+            path.hardlink_to(Path(tmp) / path.name)
+    return paths
+
+
+def archive_parquet(case, out, metrics, ssh):
+    if case.get("rotate_mib"):
+        return archive_series(case, out, metrics, ssh)
+    remote = Path(case["workdir"]) / trial_name(metrics) / "flows.parquet"
     destination = out / "flows.parquet"
     if destination.exists():
         raise FileExistsError(destination)
@@ -38,14 +99,33 @@ def checked_projection(case, out, metrics, ssh):
             digest = hashlib.file_digest(file, "sha256").hexdigest()
         if draft.stat().st_size != metrics["export_bytes"] or digest != metrics["export_sha256"]:
             raise ValueError("incomplete Parquet transfer")
-        draft.rename(destination)
+        destination.hardlink_to(draft)
+    return [destination]
 
+
+@contextmanager
+def checked_projection(case, out, metrics, ssh):
+    import duckdb
+
+    files = archive_parquet(case, out, metrics, ssh)
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
         fields = Path(tmp) / "fields.csv"
         with duckdb.connect(config={"threads": 4}) as db:
-            data = db.read_parquet(str(destination))
-            columns = data.columns
+            data = db.read_parquet(str(files[0]))
+            columns, types = data.columns, data.types
             if len(columns) != 203 or len(set(columns)) != 203 or not set(FIELDS).issubset(columns):
                 raise ValueError("unexpected RustiFlow Parquet schema")
+            for path in files[1:]:
+                part = db.read_parquet(str(path))
+                if part.columns != columns or part.types != types:
+                    raise ValueError(f"Parquet schema changed in {path.name}")
+            if len(files) > 1:
+                paths = [str(path) for path in files]
+                empty = db.execute("SELECT file_name FROM parquet_file_metadata(?) WHERE num_rows = 0",
+                                   [paths]).fetchone()
+                if empty:
+                    raise ValueError(f"empty Parquet member {empty[0]}")
+                data = db.read_parquet(paths)
             metrics["parquet_columns"] = len(columns)
             metrics["parquet_schema_sha256"] = hashlib.sha256(",".join(columns).encode()).hexdigest()
             data.project(",".join(FIELDS)).write_csv(str(fields), header=True)
