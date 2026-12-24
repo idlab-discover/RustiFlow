@@ -227,7 +227,8 @@ direction. This measures two receivers.
 
 | Field | Check |
 | --- | --- |
-| `qualified` | Zero generator errors. Rate, Mpps and mean size within 1%. Counts within 0.1% per hop from successful sends to physical TX and RX. All RX size buckets sum to total and each is within 0.5 percentage points. |
+| `qualified` | Zero generator errors and no delivery shortfalls. Rate, Mpps and mean size within 1%. Counts within 0.1% per physical hop. RX size buckets sum to total and each is within 0.5 percentage points. |
+| `delivery_shortfalls` | Deficits below successful sends in available physical and unicast vport counters. Fixed-size tests also require enough octets and target RX size-bin packets. |
 | `reconciled` | TC matches equal submissions plus ring drops. Exported packets equal submissions. Direct verbs bypasses the ring. Exports must equal parsed updates and cannot exceed completed receives. |
 | `tx_complete` | Verbs only. Demand matches the requested pacing unit. Ordered batch completions, per-worker CPU and packet counts, elapsed time and drain accounting agree. Required for qualification. |
 | `coverage` | Finalized test packets divided by successful sends. Review requested, generated, submitted and completed work separately. Ordered completions retire batches. |

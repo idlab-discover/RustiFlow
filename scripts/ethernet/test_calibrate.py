@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 from contextlib import ExitStack
 
-from calibrate import assess, check_histogram, default_cpus, delta
+from calibrate import assess, check_histogram, default_cpus, delivery_shortfalls, delta
 from gauntlet import configure_pktgen, frame_mix, target_pps
 
 
@@ -59,6 +59,42 @@ class CalibrationTest(unittest.TestCase):
                 result = assess(case, tx, self.rx)
                 self.assertEqual(result["qualified"], expected)
                 self.assertEqual(result["issues"], [] if expected else ["unexpected payload mode"])
+
+    def test_delivery_floor_rejects_small_localized_deficits(self):
+        for key, observed in (
+            ("tx_packets_phy", self.sent - 1), ("rx_packets_phy", self.sent - 1),
+            ("tx_bytes_phy", self.sent * 512 - 1), ("rx_bytes_phy", self.sent * 512 - 1),
+            ("tx_vport_unicast_packets", self.sent - 1), ("rx_vport_unicast_packets", self.sent - 1),
+            ("tx_vport_unicast_bytes", self.sent * 508 - 1), ("rx_vport_unicast_bytes", self.sent * 508 - 1),
+            ("rx_512_to_1023_bytes_phy", self.sent - 1),
+        ):
+            with self.subTest(key=key):
+                rx, tx = self.rx.copy(), dict(self.tx, counters=self.tx["counters"].copy())
+                (rx if key.startswith("rx_") else tx["counters"])[key] = observed
+                if key == "rx_packets_phy":
+                    rx["rx_512_to_1023_bytes_phy"] -= 1
+                if key == "rx_512_to_1023_bytes_phy":
+                    rx["rx_256_to_511_bytes_phy"] = 1
+                result = assess(self.case, tx, rx)
+                self.assertFalse(result["qualified"])
+                expected = {key: 1}
+                if key == "rx_packets_phy":
+                    expected["rx_512_to_1023_bytes_phy"] = 1
+                self.assertEqual(result["delivery_shortfalls"], expected)
+
+    def test_delivery_floor_allows_unrelated_surplus(self):
+        rx = dict(self.rx, rx_packets_phy=self.sent + 1, rx_bytes_phy=512*self.sent + 64,
+                  rx_64_bytes_phy=1, rx_vport_unicast_packets=self.sent,
+                  rx_vport_unicast_bytes=self.sent*508)
+        result = assess(self.case, self.tx, rx)
+        self.assertEqual((result["qualified"], result["delivery_shortfalls"]), (True, {}))
+
+    def test_mixed_lengths_still_require_delivery_of_each_packet(self):
+        rx = dict(self.rx, rx_bytes_phy=300*self.sent, rx_512_to_1023_bytes_phy=0,
+                  rx_vport_unicast_packets=self.sent - 2)
+        for size, controls in (("mix-364", []), ("512", [(64, .5)])):
+            self.assertEqual(delivery_shortfalls(size, self.tx, rx, controls),
+                             {"rx_vport_unicast_packets": 2})
 
     def test_wire_overhead_and_host_loss_are_separate(self):
         self.rx.update(rx_packets=900000, rx_out_of_buffer=100000)
@@ -159,12 +195,14 @@ class CalibrationTest(unittest.TestCase):
         self.tx["counters"]["tx_packets_phy"] = 500000
         self.rx.update(rx_packets_phy=500000, rx_512_to_1023_bytes_phy=500000, rx_bytes_phy=256000000, rx_packets=500000)
         self.assertEqual(assess(self.case, self.tx, self.rx)["issues"],
-                         ["pktgen to TX gap", "wire rate", "packet rate"])
+                         ["pktgen to TX gap", "wire rate", "packet rate",
+                          "test traffic exceeds observed counters"])
 
     def test_wrong_profile_at_correct_wire_rate(self):
         self.rx.update(rx_packets_phy=500000, rx_bytes_phy=522000000)
         self.assertEqual(assess(self.case, self.tx, self.rx)["issues"],
-                         ["frame histogram", "TX to RX gap", "packet rate", "mean frame size"])
+                         ["frame histogram", "TX to RX gap", "packet rate", "mean frame size",
+                          "test traffic exceeds observed counters"])
 
     def test_histogram_requires_consistent_totals_and_checks_unexpected_buckets(self):
         mix = dict(rx_packets_phy=10000, rx_65_to_127_bytes_phy=5000, rx_128_to_255_bytes_phy=2000,
@@ -205,7 +243,8 @@ class CalibrationTest(unittest.TestCase):
 
     def test_histogram_rejects_mismatched_bins_even_when_mean_is_correct(self):
         self.rx["rx_512_to_1023_bytes_phy"] = self.sent // 2
-        self.assertEqual(assess(self.case, self.tx, self.rx)["issues"], ["frame histogram"])
+        self.assertEqual(assess(self.case, self.tx, self.rx)["issues"],
+                         ["frame histogram", "test traffic exceeds observed counters"])
 
     def test_mixed_profile_merges_large_frame_bins(self):
         histogram = dict(rx_packets_phy=100, rx_65_to_127_bytes_phy=43,

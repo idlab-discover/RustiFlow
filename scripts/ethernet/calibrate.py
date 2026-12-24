@@ -110,22 +110,48 @@ def wire_intervals(samples):
     return intervals
 
 
+RX_BINS = {64: "64", 127: "65_to_127", 255: "128_to_255", 511: "256_to_511",
+           1023: "512_to_1023", 1518: "1024_to_1518", 2047: "1519_to_2047",
+           4095: "2048_to_4095", 8191: "4096_to_8191", 10239: "8192_to_10239"}
+
+
+def frame_counter(frame):
+    bucket = next(label for upper, label in RX_BINS.items() if frame <= upper)
+    return f"rx_{bucket}_bytes_phy"
+
+
+def delivery_shortfalls(size, tx, rx, controls):
+    """Unfiltered counters must cover at least the submitted unicast workload."""
+    sent = tx["sent"]
+    mix = frame_mix(size)
+    minimums = dict(tx_packets_phy=sent, rx_packets_phy=sent,
+                    tx_vport_unicast_packets=sent, rx_vport_unicast_packets=sent)
+    if len(mix) == 1 and not controls:
+        frame = mix[0][0]
+        minimums[frame_counter(frame)] = sent
+        for side in ("tx", "rx"):
+            minimums[f"{side}_bytes_phy"] = sent * frame
+            minimums[f"{side}_vport_unicast_bytes"] = sent * (frame - 4)
+    shortfalls = {}
+    for key, minimum in minimums.items():
+        counters = tx["counters"] if key.startswith("tx_") else rx
+        if key in counters and counters[key] < minimum:
+            shortfalls[key] = minimum - counters[key]
+    return shortfalls
+
+
 def check_histogram(size, rx, controls=()):
-    bins = {64: "64", 127: "65_to_127", 255: "128_to_255", 511: "256_to_511",
-            1023: "512_to_1023", 1518: "1024_to_1518", 2047: "1519_to_2047",
-            4095: "2048_to_4095", 8191: "4096_to_8191", 10239: "8192_to_10239"}
     expected = {}
     data_share = 1 - sum(share for _, share in controls)
     shares = [(frame, share * data_share) for frame, share in frame_mix(size)]
     shares.extend((frame, 100 * share) for frame, share in controls)
     for frame, share in shares:
-        bucket = next(label for upper, label in bins.items() if frame <= upper)
-        key = f"rx_{bucket}_bytes_phy"
+        key = frame_counter(frame)
         expected[key] = expected.get(key, 0) + share
     count = rx["rx_packets_phy"]
     # Also bound aggregate error across disjoint buckets.
     observed = {f"rx_{label}_bytes_phy": rx.get(f"rx_{label}_bytes_phy", 0)
-                for label in bins.values()}
+                for label in RX_BINS.values()}
     return (count > 0 and sum(observed.values()) == count and expected.keys() <= rx.keys()
             and all(abs(frames * 100 / count - expected.get(key, 0)) <= .5
                     for key, frames in observed.items()))
@@ -214,8 +240,11 @@ def assess(case, tx, rx):
         issues.append("packet rate")
     if received and abs((rx["rx_bytes_phy"] / received + 20) / mean - 1) > .01:
         issues.append("mean frame size")
+    shortfalls = delivery_shortfalls(case["size"], tx, rx, controls)
+    if shortfalls:
+        issues.append("test traffic exceeds observed counters")
     summary = dict(gbps=gbps, mpps=mpps, issues=issues, host_gap=received - rx["rx_packets"],
-                   buffer_misses=rx["rx_out_of_buffer"], qualified=not issues)
+                   delivery_shortfalls=shortfalls, buffer_misses=rx["rx_out_of_buffer"], qualified=not issues)
     priority = [value for key, value in rx.items() if PRIORITY_DISCARD.fullmatch(key)]
     if priority:
         summary["priority_discards"] = sum(priority)
