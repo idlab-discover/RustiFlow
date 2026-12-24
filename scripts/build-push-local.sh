@@ -20,8 +20,6 @@ echo "Using existing Docker login for $GHCR_REGISTRY as $GHCR_USER"
 docker buildx create --name "$BUILDER_NAME" --use >/dev/null 2>&1 || docker buildx use "$BUILDER_NAME"
 docker buildx inspect --bootstrap
 
-# Build the release bundle once, then install that exact bundle into both
-# variants, as the GHCR workflow does.
 BUNDLE_DIR="$(mktemp -d)"
 trap 'rm -rf -- "$BUNDLE_DIR"' EXIT
 echo "Building the release bundle for $PLATFORM"

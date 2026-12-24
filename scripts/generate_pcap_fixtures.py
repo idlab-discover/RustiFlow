@@ -159,7 +159,6 @@ def committed_fixtures(packets):
             [(s, u, sll(f, vlan_tag=i % 2 == 1)) for i, (s, u, f) in enumerate(packets)],
             LINKTYPE_LINUX_SLL),
         f"{BASE}_vlan.pcap": classic([(s, u, vlan(f)) for s, u, f in packets], LINKTYPE_ETHERNET),
-        # Cut inside the extra record's frame bytes.
         f"{BASE}_truncated.pcap": with_extra[:-20],
     }
 
@@ -169,14 +168,12 @@ def edge_case_fixtures(packets):
     eth = LINKTYPE_ETHERNET
     files = {}
 
-    # Snapshot length shorter than the stored frames: libpcap cuts them.
+    # libpcap truncates to snaplen.
     files["snaplen_shorter_than_caplen.pcap"] = classic(packets, eth, snaplen=54)
 
-    # A corrupt capture length in the middle of the file.
     good = classic(packets, eth)
     record = bytearray(classic(packets[:1], eth)[24:])
     struct.pack_into("<I", record, 8, 0x00100000)
-    # Insert it on a record boundary halfway, so complete records surround it.
     pos, cut = 24, len(good) // 2
     while True:
         caplen = struct.unpack_from("<I", good, pos + 8)[0]
@@ -185,7 +182,6 @@ def edge_case_fixtures(packets):
         pos += 16 + caplen
     files["corrupt_caplen_mid_file.pcap"] = good[:pos] + bytes(record) + good[pos:]
 
-    # Big-endian pcapng with if_tsoffset, binary if_tsresol, and an SPB.
     offset_seconds = 1_000_000
     ng = bytearray(ng_shb(">"))
     ng += ng_idb(eth, tsresol=0x80 | 20, tsoffset=offset_seconds, endian=">")
@@ -194,7 +190,7 @@ def edge_case_fixtures(packets):
     ng += ng_block(3, struct.pack(">I", len(packets[0][2])) + packets[0][2], ">")
     files["pcapng_be_binary_tsresol_tsoffset_spb.pcapng"] = bytes(ng)
 
-    # Two sections; the second restarts interface numbering.
+    # Section boundaries reset interface numbering.
     two_sections = bytearray()
     half = len(packets) // 2
     for chunk, resol in ((packets[:half], 3), (packets[half:], 9)):
@@ -203,10 +199,8 @@ def edge_case_fixtures(packets):
             two_sections += ng_epb(0, to_units(sec, usec, 10**resol), frame)
     files["pcapng_two_sections.pcapng"] = bytes(two_sections)
 
-    # pcapng cut inside the last block.
     files["pcapng_truncated.pcapng"] = committed_fixtures(packets)[f"{BASE}_two_if.pcapng"][:-10]
 
-    # Header only, and no capture header at all.
     files["header_only.pcap"] = classic([], eth)
     files["not_a_capture.pcap"] = b"this is not a capture file\n" * 4
     return files
