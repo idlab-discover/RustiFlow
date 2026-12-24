@@ -1,18 +1,22 @@
 diff --git a/rustiflow/src/output.rs b/rustiflow/src/output.rs
+index 4ca12e2..b2d432c 100644
 --- a/rustiflow/src/output.rs
 +++ b/rustiflow/src/output.rs
-@@ -1,5 +1,7 @@
- mod connection_order;
+@@ -2,6 +2,9 @@ mod connection_order;
  mod parquet;
-+
-+pub(crate) use parquet::{accounting_requested, appended_counts};
+ mod rotation;
 
++#[cfg(target_os = "linux")]
++pub(crate) use parquet::{accounting_requested, appended_counts};
++
  use crate::{
      args::{ExportMethodType, OutputConfig},
+     export_profile,
 diff --git a/rustiflow/src/output/parquet.rs b/rustiflow/src/output/parquet.rs
+index fcc2295..4fd3ac7 100644
 --- a/rustiflow/src/output/parquet.rs
 +++ b/rustiflow/src/output/parquet.rs
-@@ -4,7 +4,7 @@
+@@ -3,7 +3,7 @@ use std::{
      net::Ipv4Addr,
      sync::{
          atomic::{AtomicBool, Ordering},
@@ -21,11 +25,11 @@ diff --git a/rustiflow/src/output/parquet.rs b/rustiflow/src/output/parquet.rs
      },
      time::Instant,
  };
-@@ -39,7 +39,19 @@
+@@ -41,7 +41,19 @@ use crate::{
  const FIRST_GROUP_ROWS: usize = 512;
  const MAX_GROUP_ROWS: usize = 4096;
 
-+// Profiling build: one file per CLI. Publish only successfully appended groups.
++// One CLI export. Count appended groups across all members of its series.
 +static APPENDED: Mutex<Option<[u64; 3]>> = Mutex::new(None);
 +
 +pub(crate) fn accounting_requested() -> bool {
@@ -41,7 +45,7 @@ diff --git a/rustiflow/src/output/parquet.rs b/rustiflow/src/output/parquet.rs
      bytes: Bytes,
      columns: Vec<ColumnCloseResult>,
  }
-@@ -124,7 +136,30 @@
+@@ -130,7 +142,30 @@ impl Record for BatchRow<'_> {
      }
  }
 
@@ -72,7 +76,7 @@ diff --git a/rustiflow/src/output/parquet.rs b/rustiflow/src/output/parquet.rs
      descriptors: Vec<ColumnDescPtr>,
      properties: Arc<WriterProperties>,
      interrupted: AtomicBool,
-@@ -139,6 +174,7 @@
+@@ -149,6 +184,7 @@ impl Encoder {
      }
 
      fn encode(&self, columns: Vec<Column>) -> Result<EncodedGroup> {
@@ -80,7 +84,7 @@ diff --git a/rustiflow/src/output/parquet.rs b/rustiflow/src/output/parquet.rs
          let mut bytes = TrackedWrite::new(Vec::new());
          let mut chunks = Vec::with_capacity(columns.len());
          for (column, descriptor) in columns.into_iter().zip(&self.descriptors) {
-@@ -159,6 +195,7 @@
+@@ -169,6 +205,7 @@ impl Encoder {
              chunks.push(writer.close()?);
          }
          Ok(EncodedGroup {
@@ -88,10 +92,10 @@ diff --git a/rustiflow/src/output/parquet.rs b/rustiflow/src/output/parquet.rs
              bytes: bytes.into_inner()?.into(),
              columns: chunks,
          })
-@@ -258,6 +295,16 @@
-             group.append_column(&encoded.bytes, column)?;
-         }
-         group.close()?;
+@@ -366,6 +403,16 @@ fn write_groups(
+                 Ok(())
+             },
+         )?;
 +        if encoder.accounting_columns.is_some() {
 +            let mut totals = APPENDED.lock().expect("accounting lock");
 +            *totals = totals.zip(encoded.counts).and_then(|(a, b)| {
@@ -105,20 +109,20 @@ diff --git a/rustiflow/src/output/parquet.rs b/rustiflow/src/output/parquet.rs
          export_profile::record_write(start.elapsed());
      }
      let start = Instant::now();
-@@ -266,6 +313,9 @@
+@@ -374,6 +421,9 @@ fn write_groups(
          "Parquet shard stopped before its final flush"
      );
-     file.finish()?;
+     files.finish()?;
 +    if encoder.accounting_columns.is_some() {
 +        log::info!("Accounting footer appended={:?}", appended_counts());
 +    }
      export_profile::record_write(start.elapsed());
-     export_profile::record_file_bytes(file.bytes_written());
      Ok(())
-@@ -316,7 +366,17 @@
-     let properties = Arc::new(properties);
-     let physical = ArrowSchemaConverter::new().convert(&schema)?;
-     let file = SerializedFileWriter::new(file, physical.root_schema_ptr(), properties.clone())?;
+ }
+@@ -426,7 +476,17 @@ pub(super) fn spawn<T: Flow>(
+     let root = physical.root_schema_ptr();
+     let file = SerializedFileWriter::new(file, root.clone(), properties.clone())?;
+     let files = Series::new(file, rotation);
 +    let accounting_columns = if accounting_requested() {
 +        schema
 +            .index_of("ip_version")
@@ -134,43 +138,58 @@ diff --git a/rustiflow/src/output/parquet.rs b/rustiflow/src/output/parquet.rs
          properties,
          interrupted: AtomicBool::new(false),
 diff --git a/rustiflow/src/realtime.rs b/rustiflow/src/realtime.rs
+index 397c384..95d8764 100644
 --- a/rustiflow/src/realtime.rs
 +++ b/rustiflow/src/realtime.rs
-@@ -474,6 +474,38 @@
-     .start(reactor_count, &mut handle_set, sources)
-     .await?;
+@@ -392,6 +392,42 @@ impl SourceBatcher {
+     }
+ }
+
++fn start_accounting(
++    tasks: &mut JoinSet<()>,
++    source_stats: &[(String, Option<Arc<RealtimeSourceStats>>)],
++) {
++    let families = ["ingress-ipv4-q", "ingress-ipv6-q"].map(|prefix| {
++        source_stats
++            .iter()
++            .filter(|(label, _)| label.starts_with(prefix))
++            .filter_map(|(_, stats)| stats.clone())
++            .collect::<Vec<_>>()
++    });
++    if families
++        .iter()
++        .all(|family| family.len() == common::REALTIME_EVENT_QUEUE_COUNT)
++    {
++        match signal::unix::signal(signal::unix::SignalKind::user_defined1()) {
++            Ok(mut requests) => {
++                tasks.spawn(async move {
++                    while requests.recv().await.is_some() {
++                        let decoded = families.each_ref().map(|family| {
++                            family
++                                .iter()
++                                .map(|stats| stats.events.load(Ordering::Relaxed))
++                                .sum::<u64>()
++                        });
++                        let appended = crate::output::appended_counts();
++                        info!("Accounting sample decoded={decoded:?} appended={appended:?}");
++                    }
++                });
++                info!("Accounting probe listening for SIGUSR1");
++            }
++            Err(error) => log::warn!("Accounting signal unavailable: {error}"),
++        }
++    }
++}
++
+ async fn wait_for_stop() -> anyhow::Result<()> {
+     let interrupt = signal::ctrl_c();
+     #[cfg(feature = "gpu-fold")]
+@@ -538,6 +574,9 @@ where
+     }
+     .start(&mut handle_set, sources)?;
 
 +    if crate::output::accounting_requested() && enable_source_stats && ingress_only {
-+        let families = ["ingress-ipv4-q", "ingress-ipv6-q"].map(|prefix| {
-+            source_stats
-+                .iter()
-+                .filter(|(label, _)| label.starts_with(prefix))
-+                .filter_map(|(_, stats)| stats.clone())
-+                .collect::<Vec<_>>()
-+        });
-+        if families
-+            .iter()
-+            .all(|family| family.len() == common::REALTIME_EVENT_QUEUE_COUNT)
-+        {
-+            match signal::unix::signal(signal::unix::SignalKind::user_defined1()) {
-+                Ok(mut requests) => {
-+                    graph_tasks.spawn(async move {
-+                        while requests.recv().await.is_some() {
-+                            let decoded = families.each_ref().map(|family| {
-+                                family
-+                                    .iter()
-+                                    .map(|stats| stats.events.load(Ordering::Relaxed))
-+                                    .sum::<u64>()
-+                            });
-+                            let appended = crate::output::appended_counts();
-+                            info!("Accounting sample decoded={decoded:?} appended={appended:?}");
-+                        }
-+                    });
-+                    info!("Accounting probe listening for SIGUSR1");
-+                }
-+                Err(error) => log::warn!("Accounting signal unavailable: {error}"),
-+            }
-+        }
++        start_accounting(&mut graph_tasks, &source_stats);
 +    }
      info!("Waiting for Ctrl-C...");
 
